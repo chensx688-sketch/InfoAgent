@@ -46,7 +46,13 @@ sdk.dir=C:\\path\\to\\Android\\Sdk
 ./gradlew.bat assembleRelease
 ```
 
-Gradle wrapper 默认走腾讯云镜像（国内网络更稳）；海外网络可把 `gradle/wrapper/gradle-wrapper.properties` 的 `distributionUrl` 换回 `https://services.gradle.org/distributions/gradle-8.9-bin.zip`。
+Gradle wrapper 默认走腾讯云镜像；依赖默认走官方仓库（保证 CI 可解析）。本地拉 `dl.google.com` 超时时加 `-PcnMirror=1` 使用阿里云镜像：
+
+```powershell
+./gradlew.bat -PcnMirror=1 testDebugUnitTest assembleDebug
+```
+
+海外网络可把 `gradle/wrapper/gradle-wrapper.properties` 的 `distributionUrl` 换回官方地址。
 
 ### 签名（可选）
 
