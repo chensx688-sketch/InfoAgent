@@ -93,11 +93,26 @@ class NoiseAndGroupNameTest {
     @Test
     fun `垃圾内容被过滤`() {
         assertTrue(NoiseFilter.isNoise("产品交流群", "帮忙砍一刀谢谢"))
-        assertTrue(NoiseFilter.isNoise("福利优惠群", "今天下午有活动"))
         assertTrue(NoiseFilter.isNoise("王总", "[图片]"))
         assertTrue(NoiseFilter.isNoise("王总", "https://example.com/a"))
         assertTrue(NoiseFilter.isNoise("王总", "。。"))
         assertTrue(NoiseFilter.isNoise("王总", "😂😂😂"))
+    }
+
+    @Test
+    fun `英文与确认短消息不再被当噪音`() {
+        assertFalse(NoiseFilter.isNoise("王总", "ok"))
+        assertFalse(NoiseFilter.isNoise("同事", "meeting at 3pm"))
+        assertFalse(NoiseFilter.isNoise("家人", "1"))
+        assertFalse(NoiseFilter.isNoise("妈妈", "好"))
+        assertTrue(NoiseFilter.isNoise("王总", "限时特价 9.9 包邮"))
+    }
+
+    @Test
+    fun `营销会话只降权不再整会话丢弃`() {
+        assertFalse("营销群里的正常内容应保留", NoiseFilter.isNoise("福利优惠群", "今天下午有活动"))
+        assertTrue("会话名命中营销词只作为排序降权", NoiseFilter.isLowPriorityPeer("福利优惠群"))
+        assertFalse(NoiseFilter.isLowPriorityPeer("产品交流群"))
     }
 
     @Test

@@ -38,11 +38,11 @@ $adb = "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe"
 
 ## 当前状态（2026-11-27，1.4.6）
 
-- 版本：以仓库 `app/build.gradle.kts` 为准（当前 `versionName=1.4.6` / `versionCode=29`）
+- 版本：以仓库 `app/build.gradle.kts` 为准（当前 `versionName=1.4.8` / `versionCode=31`）
 - 构建产物：由 CI 或本地 `./gradlew assembleRelease` 生成；**不在此固定 SHA**，避免文档与代码漂移
 - 本版重点：DB v6（记忆只增 + 时间有效性）、简报增量片段、外部信息（天气/搜索）与错误码、采集保活
 - 仓库：https://github.com/chensx688-sketch/InfoAgent
-- 单测：205 项全绿（CI 每次 push 校验）
+- 单测：209 项全绿（CI 每次 push 校验）
 - 说明：签名证书与 keystore 只在本机，不入库；发布包请以 CI/本地构建结果为准
 
 ## 历史记录（0.9.4）

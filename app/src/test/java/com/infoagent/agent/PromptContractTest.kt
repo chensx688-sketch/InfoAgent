@@ -41,6 +41,13 @@ class PromptContractTest {
     }
 
     @Test
+    fun `素材格式与素材范围写清楚（避免两套说法）`() {
+        assertTrue("要声明素材只含对方消息", Prompts.BRIEF_SYSTEM.contains("素材范围"))
+        assertTrue("要给出推定语气要求", Prompts.BRIEF_SYSTEM.contains("如果还没回"))
+        assertTrue("格式必须与实际行格式一致", Prompts.BRIEF_SYSTEM.contains("{conv="))
+    }
+
+    @Test
     fun `提示词长度守在上限内`() {
         // 超过 2200 字符就该回头删，而不是继续往里加
         assertTrue(

@@ -1,3 +1,11 @@
+## 1.4.8 (2026-11-27) — 采集与简报准确性补丁
+
+- **NoiseFilter**：不再按语言/长度判噪音——英文消息（ok / meeting at 3pm）与单字确认（好 / 嗯 / 1）保留；营销会话只通过 `isLowPriorityPeer()` 降权，不再整会话丢弃。
+- **Prompts**：`BRIEF_SYSTEM` 的素材格式描述与真实输出（`[#id] {conv=…|sender=…|time=…}`）统一；refs 必须来自素材真实编号；新增「素材只含对方消息」的声明，涉及“是否已回复/已答应”一律标「推断」。
+- **NotificationParser**：占位符从 `startsWith` 改为包含匹配 + 取最长键，`[图片]晚上一起吃饭？` 这类图文混排正确识别为 `image`。
+- **BriefingPipeline**：素材排序接入营销会话降权（关注会话 > 普通会话 > 营销会话 > 时间新）。
+- 测试：209 项全绿（新增英文/确认、营销降权、图文类型、提示词一致性用例）。
+
 ## 1.4.7 (2026-11-27) — 审查修复（P0/P1/P3 第一批）
 
 - **P0-1** 和风天气城市查询：老 host（devapi/api.qweather.com）改走 `geoapi.qweather.com/v2/city/lookup`（无 `/geo`）；新 host 保留 `/geo`；完整 URL（代理/Mock）原样拼接。

@@ -187,7 +187,10 @@ object NotificationParser {
             }
             if (content.isEmpty() || content == peerName) return@mapNotNull null
             // QQ 群@前缀保留原文（规则见 §13 FR-28）
-            val msgType = TYPE_PLACEHOLDERS.entries.firstOrNull { content.startsWith(it.key) }?.value ?: "text"
+            // 微信经常把「[图片]晚上一起吃饭？」放同一条，用包含匹配 + 取最长键，避免图文混排被当成纯文本
+            val msgType = TYPE_PLACEHOLDERS.entries
+                .filter { content.contains(it.key) }
+                .maxByOrNull { it.key.length }?.value ?: "text"
             IncomingMessage(
                 appSource = if (isQQ) "qq" else "wechat",
                 peerId = peerName,

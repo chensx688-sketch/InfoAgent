@@ -652,6 +652,7 @@ class BriefingPipeline(
 
         val candidates = filtered.sortedWith(
             compareByDescending<WechatMessageEntity> { if (it.peerName in focus) 1 else 0 }
+                .thenBy { if (com.infoagent.capture.NoiseFilter.isLowPriorityPeer(it.peerName)) 1 else 0 }
                 .thenByDescending { it.ts },
         )
         val perConv = mutableMapOf<String, Int>()

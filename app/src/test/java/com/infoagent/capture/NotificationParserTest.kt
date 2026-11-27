@@ -41,6 +41,14 @@ class NotificationParserTest {
     }
 
     @Test
+    fun `图文混排按包含匹配识别类型`() {
+        val m = (NotificationParser.parse(wechat("王总", "[图片]晚上一起吃饭？")) as ParseOutcome.Messages)
+            .messages.single()
+        assertEquals("image", m.msgType)
+        assertEquals("[图片]晚上一起吃饭？", m.content)
+    }
+
+    @Test
     fun `折叠通知生成占位`() {
         val out = NotificationParser.parse(wechat("产品交流群", "10条新消息"))
         assertTrue(out is ParseOutcome.Folded)
