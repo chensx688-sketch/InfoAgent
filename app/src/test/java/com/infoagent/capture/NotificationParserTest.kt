@@ -51,6 +51,15 @@ class NotificationParserTest {
     }
 
     @Test
+    fun `群消息没有发送者前缀时不把群名当人`() {
+        val m = (NotificationParser.parse(wechat("群A", "[68条]存步名刀定")) as ParseOutcome.Messages)
+            .messages.single()
+        assertTrue(m.isGroup)
+        assertEquals("群成员", m.sender)
+        assertEquals("存步名刀定", m.content)
+    }
+
+    @Test
     fun `图文混排按包含匹配识别类型`() {
         val m = (NotificationParser.parse(wechat("王总", "[图片]晚上一起吃饭？")) as ParseOutcome.Messages)
             .messages.single()

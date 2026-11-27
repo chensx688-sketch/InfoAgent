@@ -25,14 +25,16 @@ object DedupKeys {
         content: String,
         notificationKey: String,
         tsMillis: Long,
+        salt: String = "",
     ): String = sha256Hex(
-        listOf(
+        listOfNotNull(
             appSource,
             peerId,
             sender,
             content,
             notificationKey.ifEmpty { "none" },
             timeBucket(tsMillis).toString(),
+            salt.takeIf { it.isNotBlank() },
         ),
     )
 

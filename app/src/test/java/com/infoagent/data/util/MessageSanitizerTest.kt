@@ -29,7 +29,7 @@ class MessageSanitizerTest {
             content = "[277条][位置] 南海区悦汇广场 A 区",
             isGroup = true,
         )
-        assertNull(c.sender)
+        assertEquals("群成员", c.sender)
         assertEquals("[位置] 南海区悦汇广场 A 区", c.content)
     }
 
@@ -43,7 +43,7 @@ class MessageSanitizerTest {
     @Test
     fun `群里字段名同样不拆`() {
         val c = MessageSanitizer.clean("项目群", "项目群", "预算: 5 万", isGroup = true)
-        assertNull(c.sender)
+        assertEquals("群成员", c.sender)
         assertEquals("预算: 5 万", c.content)
     }
 
@@ -74,6 +74,26 @@ class MessageSanitizerTest {
     }
 
     @Test
+    fun `表情发送者归一为群成员`() {
+        val c = MessageSanitizer.clean("群A", "表情", "绷不住", isGroup = true)
+        assertEquals("群成员", c.sender)
+        assertEquals("绷不住", c.content)
+    }
+
+    @Test
+    fun `群内没有发送者时记为群成员而不是群名`() {
+        val c = MessageSanitizer.clean("yt弟存步[狗]定", "yt弟存步[狗]定", "存步名刀定", isGroup = true)
+        assertEquals("群成员", c.sender)
+        assertEquals("存步名刀定", c.content)
+    }
+
+    @Test
+    fun `表情不是人名`() {
+        val c = MessageSanitizer.clean("群A", "群A", "表情: 绷不住", isGroup = true)
+        assertEquals("群成员", c.sender)
+        assertEquals("表情: 绷不住", c.content)
+    }
+    @Test
     fun `群动作句也能拆出发送者`() {
         val c = MessageSanitizer.clean("群A", "群A", "陈英钿在群聊中发了一个表情", isGroup = true)
         assertEquals("陈英钿", c.sender)
@@ -93,4 +113,6 @@ class MessageSanitizerTest {
         assertEquals("周末回家吃饭", c.content)
     }
 }
+
+
 

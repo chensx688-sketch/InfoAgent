@@ -11,6 +11,14 @@ package com.infoagent.data.util
  */
 object MessageSanitizer {
 
+    /** 群聊里拿不到发送者时的统一占位，避免把群名当成人 */
+    const val UNKNOWN_SENDER = "群成员"
+
+    private val CONTENT_WORDS = setOf(
+        "表情", "动画表情", "图片", "照片", "视频", "语音", "文件", "链接",
+        "红包", "转账", "位置", "名片", "视频通话", "语音通话",
+    )
+
     private val COUNT_PREFIX = Regex("""^\s*\[\s*\d+\s*条\s*\]\s*""")
     private val URL_LIKE = Regex("""^(https?://|www\.)""", RegexOption.IGNORE_CASE)
     private val LABELS = setOf(
@@ -46,7 +54,8 @@ object MessageSanitizer {
             !head.contains("://") &&
             !URL_LIKE.matches(head) &&
             head !in LABELS &&
-            !PLACEHOLDER.matches(head)
+            !PLACEHOLDER.matches(head) &&
+            head !in CONTENT_WORDS
         return if (looksLikeName && tail.isNotEmpty()) head else null
     }
 
@@ -83,7 +92,7 @@ object MessageSanitizer {
         // 「陈英钿在群聊中发了一个表情」：无冒号，但发送者明确，且只可能来自群聊
         cleanAction(peerName, content)?.let { return it }
 
-        val isUnsenderd = sender.isBlank() || sender == peerName
+        val isUnsenderd = sender.isBlank() || sender == peerName || sender in CONTENT_WORDS
         if (isGroup && isUnsenderd) {
             SENDER_SPLIT.matchEntire(text)?.let { m ->
                 val head = m.groupValues[1].trim()
@@ -93,12 +102,18 @@ object MessageSanitizer {
                     head.none { it.isDigit() } &&
                     !head.contains("://") &&
                     !URL_LIKE.matches(head) &&
-                    head !in LABELS
+                    head !in LABELS &&
+                    !PLACEHOLDER.matches(head) &&
+                    head !in CONTENT_WORDS
                 if (looksLikeName && tail.isNotEmpty()) {
                     text = stripCountPrefix(tail)
                     return Cleaned(head, text)
                 }
             }
+        }
+        // 群聊里没有 sender 前缀：不要把群名当发送者
+        if (isGroup && isUnsenderd) {
+            return Cleaned(UNKNOWN_SENDER, text)
         }
         return Cleaned(null, text)
     }

@@ -1,8 +1,11 @@
 package com.infoagent.capture
 
 import android.app.Notification
+import android.app.Person
 import android.content.ComponentName
 import android.content.Context
+import android.os.Build
+import android.os.Bundle
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
@@ -83,15 +86,20 @@ class NotifyCaptureService : NotificationListenerService() {
         val extras = n.extras ?: return
 
         val isSummary = n.flags and Notification.FLAG_GROUP_SUMMARY != 0
+        // MessagingStyle 语义：CONVERSATION_TITLE 才是会话名，TITLE 可能是最后发言人/应用名
+        val conversationTitle = extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)
+            ?.toString()?.takeIf { it.isNotBlank() }
+        val structured = runCatching { readMessages(extras, sbn.postTime) }.getOrDefault(emptyList())
         val raw = RawNotification(
             packageName = sbn.packageName,
-            title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
-                ?: extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString(),
+            title = conversationTitle ?: extras.getCharSequence(Notification.EXTRA_TITLE)?.toString(),
             text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
             bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString(),
             tag = sbn.tag,
             category = n.category,
             postTime = sbn.postTime,
+            messages = structured,
+            isGroupConversation = conversationTitle != null,
         )
 
         // A5：先查会话是否群聊，再决定是否按「发送者: 内容」切分（查询放到 IO 协程）
@@ -101,17 +109,15 @@ class NotifyCaptureService : NotificationListenerService() {
             val conv = runCatching { db.messageDao().conversation(peer) }.getOrNull()
             // N1：群聊判定不再依赖「会话表已标记」（否则新群永远判成单聊）
             val systemGroup = runCatching {
-                (android.os.Build.VERSION.SDK_INT >= 30 &&
+                (Build.VERSION.SDK_INT >= 30 &&
                     extras.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION, false)) ||
-                    (extras.getParcelableArray(Notification.EXTRA_MESSAGES)
-                        ?.mapNotNull { (it as? android.os.Bundle)?.getCharSequence("sender")?.toString() }
-                        ?.filter { it.isNotBlank() }
-                        ?.distinct()?.size ?: 0) >= 2
+                    structured.mapNotNull { it.sender?.trim()?.takeIf { s -> s.isNotBlank() } }
+                        .distinct().size >= 2
             }.getOrDefault(false)
             val knownGroup = conv?.isGroup == 1L || systemGroup
             val knownSenders = if (knownGroup) emptySet() else runCatching {
                 db.messageDao().senderNames(peer)
-                    .filterNot { it.isBlank() || it.length > 12 || NotificationParser.isLabelWord(it) }
+                    .filterNot { it.isBlank() || it.length > 20 || NotificationParser.isLabelWord(it) }
                     .toSet()
             }.getOrDefault(emptySet())
             val effective = raw.copy(knownGroup = knownGroup, knownSenders = knownSenders)
@@ -137,6 +143,30 @@ class NotifyCaptureService : NotificationListenerService() {
                 }
             }
         }
+    }
+
+    /**
+     * 读取 MessagingStyle 的结构化消息（text / sender / time）。
+     * API 28+ 发送者在 sender_person；老 ROM / QQ 可能只有 sender 字符串，读不到就回退文本解析。
+     */
+    @Suppress("DEPRECATION")
+    private fun readMessages(extras: Bundle, fallbackTs: Long): List<RawMessage> {
+        val arr = extras.getParcelableArray(Notification.EXTRA_MESSAGES) ?: return emptyList()
+        return arr.mapNotNull { item ->
+            val b = item as? Bundle ?: return@mapNotNull null
+            val text = b.getCharSequence("text")?.toString()?.takeIf { it.isNotBlank() }
+                ?: return@mapNotNull null
+            val sender = run {
+                val person = if (Build.VERSION.SDK_INT >= 28) {
+                    b.getParcelable("sender_person") as? Person
+                } else {
+                    null
+                }
+                person?.name?.toString() ?: b.getCharSequence("sender")?.toString()
+            }?.toString()?.takeIf { it.isNotBlank() }
+            val time = b.getLong("time", 0L).takeIf { it > 0L } ?: fallbackTs
+            RawMessage(sender = sender, text = text, time = time)
+        }.sortedBy { it.time }
     }
 
     private fun writeOutcome(outcome: String) {

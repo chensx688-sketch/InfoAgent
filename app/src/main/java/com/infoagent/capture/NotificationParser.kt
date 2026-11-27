@@ -4,6 +4,13 @@ import com.infoagent.data.util.MessageSanitizer
 
 import com.infoagent.data.repo.IncomingMessage
 
+/** MessagingStyle 里的结构化消息：sender/text/time 由系统给出，不再从文本猜 */
+data class RawMessage(
+    val sender: String?,
+    val text: String,
+    val time: Long,
+)
+
 /** 通知的原始快照（由 NotificationListenerService 组装，便于纯逻辑测试） */
 data class RawNotification(
     val packageName: String,
@@ -18,6 +25,10 @@ data class RawNotification(
     val knownGroup: Boolean = false,
     /** N1：历史出现过的发送者前缀（用于新群首条消息也能正确切分） */
     val knownSenders: Set<String> = emptySet(),
+    /** P0：EXTRA_MESSAGES 的结构化消息（为空则回退文本解析） */
+    val messages: List<RawMessage> = emptyList(),
+    /** EXTRA_CONVERSATION_TITLE 非空：系统明确这是群会话 */
+    val isGroupConversation: Boolean = false,
 )
 
 sealed interface ParseOutcome {
@@ -46,6 +57,9 @@ object NotificationParser {
     const val QQ = "com.tencent.mobileqq"
 
     private val SUPPORTED = setOf(WECHAT, QQ)
+
+    /** 折叠摘要/应用名不能拿来建会话，否则会出现一个叫「微信」的假会话 */
+    private val APP_TITLES = setOf("微信", "WeChat", "QQ", "通知", "消息")
 
     private val FOLDED = Regex("""(?:你?收到)?(?:\[)?(\d+)\s*条(?:新)?消息""")
 
@@ -101,6 +115,13 @@ object NotificationParser {
         if (!isSupported(raw.packageName)) return ParseOutcome.Ignored
         var peerName = raw.title?.trim().orEmpty()
         if (peerName.isEmpty()) return ParseOutcome.Ignored
+        if (peerName in APP_TITLES) return ParseOutcome.Ignored
+
+        // P0：有结构化消息就按条走，消息边界/发送者/时间都由系统给定
+        if (raw.messages.isNotEmpty()) {
+            val structured = parseStructured(raw, peerName)
+            if (structured.isNotEmpty()) return ParseOutcome.Messages(structured)
+        }
 
         var body = (raw.bigText?.takeIf { it.isNotBlank() } ?: raw.text?.takeIf { it.isNotBlank() }).orEmpty()
         // 微信群通知自带「[18条]」计数前缀；微信只对群聊加这个前缀，因此它本身是群聊证据
@@ -139,7 +160,7 @@ object NotificationParser {
             append(':').append(raw.category.orEmpty())
         }
 
-        val lines = body.split('\n', '\r').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val lines = body.split('\n', '\r').map { it.trim() }.filter { it.isNotEmpty() }
         if (lines.isEmpty()) return ParseOutcome.Ignored
 
         val prefixes = distinctPrefixes(lines)
@@ -150,7 +171,7 @@ object NotificationParser {
         //  3) 并集累计 ≥3 个不同人名。
         // 仅"本批多行两个前缀"只算疑似：会切 sender 但不写 isGroup，等下一次命中再升级，避免单聊里
         // 「预算：5万 / 工期：2周」这种两行被永久标成群。
-        val history = raw.knownSenders.filterNot { it.isBlank() || it.length > 12 }
+        val history = raw.knownSenders.filterNot { it.isBlank() || it.length > 20 }
         val union = (history + prefixes).toSet()
         val historyHits = prefixes.intersect(history.toSet())
         val groupEvidence = countPrefixed ||
@@ -173,8 +194,8 @@ object NotificationParser {
             val prefix = m?.groupValues?.get(1)?.trim()
             val looksLikeSender = m != null && prefix != null &&
                 prefix != peerName &&
-                prefix.length in 1..12 &&
-                prefix.none { it.isDigit() } &&
+                prefix.length in 1..20 &&
+                !prefix.all { it.isDigit() } &&
                 !prefix.contains("://") &&
                 !prefix.lowercase().startsWith("http") &&
                 prefix !in LABELS
@@ -184,20 +205,23 @@ object NotificationParser {
             val sender: String
             val content: String
             val group: Boolean
+            val rawSender: String
             if (split && m != null && prefix != null) {
-                sender = prefix
+                rawSender = prefix
                 content = m.groupValues[2].trim()
                 // B2：疑似多发送者只切 sender，不把会话标成群（等下一次命中再升级）
                 group = groupEvidence
             } else if (m != null && prefix == peerName) {
-                sender = peerName
+                rawSender = peerName
                 content = m.groupValues[2].trim()
                 group = groupEvidence
             } else {
-                sender = peerName
+                rawSender = peerName
                 content = line
                 group = groupEvidence
             }
+            // 群聊里没有发送者前缀时不要把群名当人，用统一占位
+            sender = if (group && rawSender == peerName) MessageSanitizer.UNKNOWN_SENDER else rawSender
             if (content.isEmpty() || content == peerName) return@mapNotNull null
             // QQ 群@前缀保留原文（规则见 §13 FR-28）
             // 微信经常把「[图片]晚上一起吃饭？」放同一条，用包含匹配 + 取最长键，避免图文混排被当成纯文本
@@ -219,5 +243,51 @@ object NotificationParser {
         }
         return if (messages.isEmpty()) ParseOutcome.Ignored else ParseOutcome.Messages(messages)
     }
+
+    /**
+     * EXTRA_MESSAGES 结构化解析：一条 = 一条，不按 \n 拆、不 distinct、不靠冒号猜 sender。
+     * 群判定优先用系统信号（会话标题/群标记），避免单聊「备注名 ≠ 资料名」被误判成群。
+     */
+    private fun parseStructured(raw: RawNotification, peerName: String): List<IncomingMessage> {
+        val senders = raw.messages
+            .mapNotNull { it.sender?.trim()?.takeIf { s -> s.isNotBlank() } }
+            .distinct()
+        val group = raw.knownGroup || raw.isGroupConversation || senders.size >= 2
+        val key = buildString {
+            if (!raw.tag.isNullOrBlank()) append(raw.tag)
+            append(':').append(raw.category.orEmpty())
+        }
+        val isQQ = raw.packageName == QQ
+        return raw.messages.mapIndexedNotNull { index, m ->
+            val text = MessageSanitizer.stripCountPrefix(m.text).trim()
+            if (text.isEmpty() || text == peerName) return@mapIndexedNotNull null
+            // 折叠摘要、撤回、系统提示不进入正文（与文本路径同规则）
+            if (FOLDED.containsMatchIn(text) && text.length <= 20) return@mapIndexedNotNull null
+            if (WITHDRAW.containsMatchIn(text)) return@mapIndexedNotNull null
+            if (SYSTEM_HINTS.any { text.contains(it) }) return@mapIndexedNotNull null
+
+            val sender = m.sender?.trim()?.takeIf { it.isNotBlank() }
+                ?: if (group) MessageSanitizer.UNKNOWN_SENDER else peerName
+            val msgType = TYPE_PLACEHOLDERS.entries
+                .filter { text.contains(it.key) }
+                .maxByOrNull { it.key.length }?.value ?: "text"
+            IncomingMessage(
+                appSource = if (isQQ) "qq" else "wechat",
+                peerId = peerName,
+                peerName = peerName,
+                sender = sender,
+                direction = "IN",
+                msgType = msgType,
+                content = text,
+                ts = m.time,
+                notificationKey = key,
+                isGroup = group,
+                // 结构化消息用数组下标做去重盐：同分钟同内容的两条不会被分钟桶吞掉
+                dedupSalt = "#$index",
+            )
+        }
+    }
 }
+
+
 

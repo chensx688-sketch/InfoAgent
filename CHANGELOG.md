@@ -1,3 +1,12 @@
+## 1.5.3 (2026-11-28) — 结构化采集（EXTRA_MESSAGES）+ 群名/发送者纠正
+
+- **P0 结构化解析**：读 `EXTRA_MESSAGES` 的 `text/sender/time`，一条就是一条：多行不再拆、重复不再吞、连发各用各的时间；为空自动回退文本路径。
+- **群判定**：优先 `EXTRA_CONVERSATION_TITLE` / `EXTRA_IS_GROUP_CONVERSATION` / 会话表，单聊「备注名 ≠ 资料名」不再误判成群。
+- **群名顺序**：`CONVERSATION_TITLE` 优先于 `TITLE`；标题是应用名（微信/QQ）的折叠摘要不再建假会话。
+- **发送者**：长度放宽到 20、纯数字才排除；群内无发送者前缀记「群成员」，不再拿群名当人。
+- **去重**：结构化消息带数组下标盐 + 精确时间，同分钟同内容的两条不会互相吞；文本回退仍按分钟桶。
+- **提示词**：`Prompts.VERSION` brief_p5 → brief_p6（1.4.8 起提示词已变，版本号补上）。
+- 测试：234 项全绿（结构化边界、单聊不误判、去重盐、v11 群成员迁移）。
 ## 1.5.2 (2026-11-28) — 群动作句纠正
 
 - **DB v10 `MIGRATION_9_10`**：`陈英钿在群聊中发了一个表情` 这类无冒号行，sender 从群名改为人名，正文归一为 `[表情]` 等占位符，并补标群聊。
@@ -393,6 +402,7 @@
 - 阶段 2 进行中：24 表 Room 实体（@ColumnInfo 蛇形列名=§7 DDL）、五大 DAO、MessageFtsStore（应用层 bigram 写入，P0-1）、DedupKeys/DayBoundary、P2-19 资产（time_patterns/memory_synonyms/qq_parse_cases）、JVM+Robolectric 单测基建。
 - 有意延迟（随对应阶段随类声明，避免空类占位）：NotificationListener / Worker / 前台服务等组件声明。
 - 图标暂用 vector drawable（阶段 9 更换正式图标）。
+
 
 
 

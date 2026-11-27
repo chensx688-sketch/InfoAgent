@@ -150,6 +150,11 @@ class MigrationTest {
                 "source,app_source,dedup_key,recalled,archived,flagged) " +
                 "VALUES('表情群','表情群','表情群','IN','text','钅在群聊中发了一个表情',3030,3030,3030,'wechat','wechat','mig-d7',0,0,0)",
         )
+        raw.execSQL(
+            "INSERT INTO wechat_message(peer_id,peer_name,sender,direction,msg_type,content,ts,first_ts,last_ts," +
+                "source,app_source,dedup_key,recalled,archived,flagged) " +
+                "VALUES('群A','群A','群A','IN','text','存步名刀定',1010,1010,1010,'wechat','wechat','mig-d8',0,0,0)",
+        )
         raw.execSQL("CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY, identity_hash TEXT)")
         raw.execSQL("INSERT OR REPLACE INTO room_master_table (id, identity_hash) VALUES(42, '$identity')")
         raw.version = 1
@@ -242,6 +247,15 @@ class MigrationTest {
                 assertEquals("钅", c.getString(0))
                 assertEquals("[表情]", c.getString(1))
             }
+
+            // v10→v11：群内无发送者前缀的行，sender 改「群成员」而不是群名
+            opened.openHelper.readableDatabase.query(
+                "SELECT sender, content FROM wechat_message WHERE dedup_key = 'mig-d8'",
+            ).use { c ->
+                assertTrue(c.moveToFirst())
+                assertEquals("群成员", c.getString(0))
+                assertEquals("存步名刀定", c.getString(1))
+            }
         } finally {
             opened.close()
             file.delete()
@@ -306,6 +320,11 @@ class MigrationTest {
                 "source,app_source,dedup_key,recalled,archived,flagged) " +
                 "VALUES('表情群','表情群','表情群','IN','text','钅在群聊中发了一个表情',3030,3030,3030,'wechat','wechat','mig-d7',0,0,0)",
         )
+        raw.execSQL(
+            "INSERT INTO wechat_message(peer_id,peer_name,sender,direction,msg_type,content,ts,first_ts,last_ts," +
+                "source,app_source,dedup_key,recalled,archived,flagged) " +
+                "VALUES('群A','群A','群A','IN','text','存步名刀定',1010,1010,1010,'wechat','wechat','mig-d8',0,0,0)",
+        )
         raw.execSQL("CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY, identity_hash TEXT)")
         raw.execSQL("INSERT OR REPLACE INTO room_master_table (id, identity_hash) VALUES(42, '$identity')")
         raw.version = 5
@@ -333,5 +352,6 @@ class MigrationTest {
     private fun readResource(path: String): String =
         javaClass.classLoader!!.getResourceAsStream(path)!!.bufferedReader().use { it.readText() }
 }
+
 
 

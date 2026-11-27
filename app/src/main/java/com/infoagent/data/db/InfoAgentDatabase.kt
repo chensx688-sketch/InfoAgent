@@ -35,7 +35,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         BriefSliceEntity::class,
         EnrichCacheEntity::class,
     ],
-    version = 10,
+    version = 11,
     exportSchema = true,
 )
 abstract class InfoAgentDatabase : RoomDatabase() {
@@ -337,6 +337,33 @@ abstract class InfoAgentDatabase : RoomDatabase() {
             }
         }
 
+        /** v10→v11：群内没有发送者前缀的历史行，sender 从群名改为「群成员」，不再冒充某个人 */
+        val MIGRATION_10_11 = object : androidx.room.migration.Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                data class Row(val id: Long, val peerName: String, val sender: String, val content: String)
+
+                val rows = mutableListOf<Row>()
+                db.query(
+                    "SELECT m.id, m.peer_name, m.sender, m.content FROM wechat_message m " +
+                        "JOIN conversation c ON c.peer_id = m.peer_id WHERE c.is_group = 1",
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        rows += Row(c.getLong(0), c.getString(1).orEmpty(), c.getString(2).orEmpty(), c.getString(3).orEmpty())
+                    }
+                }
+                rows.forEach { r ->
+                    val cleaned = com.infoagent.data.util.MessageSanitizer.clean(r.peerName, r.sender, r.content, true)
+                    val nextSender = cleaned.sender ?: r.sender
+                    if (nextSender != r.sender || cleaned.content != r.content) {
+                        db.execSQL(
+                            "UPDATE wechat_message SET sender = ?, content = ? WHERE id = ?",
+                            arrayOf(nextSender, cleaned.content, r.id),
+                        )
+                    }
+                }
+            }
+        }
+
         /** 统一入口：任何 builder 都必须挂 FTS 建表 Callback（P0-1） */
         fun build(context: Context, name: String): InfoAgentDatabase =
             Room.databaseBuilder(
@@ -344,7 +371,7 @@ abstract class InfoAgentDatabase : RoomDatabase() {
                 InfoAgentDatabase::class.java,
                 name,
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11)
                 .addCallback(Callback)
                 .build()
 
@@ -367,6 +394,7 @@ abstract class InfoAgentDatabase : RoomDatabase() {
         }
     }
 }
+
 
 
 

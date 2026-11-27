@@ -18,6 +18,8 @@ data class IncomingMessage(
     val ts: Long,
     val notificationKey: String = "", // tag:category，空按 none
     val isGroup: Boolean = false,
+    /** 结构化消息的去重盐（如 #0/#1），让同分钟同内容的多条消息各自保留 */
+    val dedupSalt: String = "",
 )
 
 sealed interface IngestResult {
@@ -48,6 +50,7 @@ class MessageRepository(private val db: InfoAgentDatabase) {
             content = msg.content,
             notificationKey = msg.notificationKey,
             tsMillis = msg.ts,
+            salt = msg.dedupSalt,
         )
         val existing = dao.findByDedupKey(dedupKey)
         if (existing != null) {
