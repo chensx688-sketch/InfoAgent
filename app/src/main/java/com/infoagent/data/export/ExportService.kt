@@ -14,7 +14,7 @@ import org.json.JSONObject
 class ExportService(private val db: InfoAgentDatabase) {
 
     companion object {
-        const val CURRENT_SCHEMA = 2
+        const val CURRENT_SCHEMA = 6
 
         /** A10：版本号取构建产物，避免导出文件头永远是 0.1.0 */
         val APP_VERSION: String = com.infoagent.BuildConfig.VERSION_NAME
@@ -29,7 +29,7 @@ class ExportService(private val db: InfoAgentDatabase) {
             "memo_source" to listOf("memo_id", "msg_id"),
             "memo_archive" to listOf("id", "memo_id", "archived_date", "text", "done", "origin", "source_conv"),
             "repeat_rule" to listOf("id", "memo_text", "freq", "weekdays", "active", "created_at"),
-            "memory_fact" to listOf("id", "category", "subject", "fact_text", "confidence", "evidence_count", "feedback_sum", "last_seen", "source_refs", "period_hint", "status", "created_at", "updated_at"),
+            "memory_fact" to listOf("id", "category", "subject", "fact_text", "confidence", "evidence_count", "feedback_sum", "last_seen", "source_refs", "period_hint", "valid_from", "valid_to", "status", "created_at", "updated_at"),
             "reminder" to listOf("id", "kind", "memo_id", "run_id", "title", "fire_at", "fired", "fired_at"),
             "streak" to listOf("date", "plan_total", "done_total", "temp_total", "done_rate", "updated_at"),
             "message_archive" to listOf("day", "conv", "data_blob", "sha", "count"),

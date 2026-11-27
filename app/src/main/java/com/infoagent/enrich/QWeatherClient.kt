@@ -24,18 +24,41 @@ class QWeatherClient(private val http: OkHttpClient = shared()) {
             .callTimeout(12, TimeUnit.SECONDS)
             .build()
 
-        private val HOSTILE = setOf("穿衣", "紫外线", "雨伞", "舒适度", "交通", "旅游", "运动", "过敏")
+        private val KEEP_INDICES = setOf("穿衣", "紫外线", "雨伞", "舒适度", "交通", "旅游", "运动", "过敏")
     }
 
     /** 城市名 → 和风 LocationID（失败返回 null，不抛给上层） */
     fun cityId(cfg: EnrichConfig, city: String): String? {
-        val url = "${geoBase(cfg.weatherHost)}/geo/v2/city/lookup?location=${enc(city)}&key=${enc(cfg.weatherKey)}&lang=zh"
+        val url = cityLookupUrl(cfg.weatherHost, city, cfg.weatherKey)
         val json = getJson(url) ?: return null
         if (json.optString("code") != "200") return null
         val arr = json.optJSONArray("location") ?: return null
         if (arr.length() == 0) return null
         val first = arr.optJSONObject(0) ?: return null
         return first.optString("id").takeIf { it.isNotBlank() }
+    }
+
+    /**
+     * 城市查询地址（P0-1）：`/geo` 前缀不是所有 host 都有。
+     * - 新账号专属 host（*.re.qweatherapi.com）：/geo/v2/city/lookup
+     * - 老 host（devapi / api.qweather.com）：换成 geoapi 且路径是 /v2/city/lookup（没有 /geo）
+     * - 用户填了完整 URL（自建代理/Mock）：原样作为 base，拼 /v2/city/lookup
+     */
+    internal fun cityLookupUrl(host: String, city: String, key: String): String {
+        val h = host.trim().trimEnd('/')
+        val fullUrl = h.startsWith("http://") || h.startsWith("https://")
+        val isLegacy = h.contains("devapi") || h.contains("api.qweather.com")
+        val origin = when {
+            fullUrl -> h
+            isLegacy -> "https://geoapi.qweather.com"
+            else -> "https://$h"
+        }
+        val path = when {
+            fullUrl -> "/v2/city/lookup"
+            isLegacy -> "/v2/city/lookup"
+            else -> "/geo/v2/city/lookup"
+        }
+        return "$origin$path?location=${enc(city)}&key=${enc(key)}&lang=zh"
     }
 
     /** 实况 + 目标日预报 + 生活指数，全部拼成可直接引用的句子 */
@@ -90,7 +113,7 @@ class QWeatherClient(private val http: OkHttpClient = shared()) {
                 for (i in 0 until arr.length()) {
                     val it2 = arr.optJSONObject(i) ?: continue
                     val name = it2.optString("name")
-                    if (name !in HOSTILE) continue
+                    if (name !in KEEP_INDICES) continue
                     val category = it2.optString("category")
                     val text = it2.optString("text").take(60)
                     if (category.isBlank()) continue
@@ -104,21 +127,6 @@ class QWeatherClient(private val http: OkHttpClient = shared()) {
     private fun base(host: String): String {
         val h = host.trim().trimEnd('/')
         return if (h.startsWith("http://") || h.startsWith("https://")) h else "https://$h"
-    }
-
-    /**
-     * 城市查询的 host：新账号的专属 Host（xxx.re.qweatherapi.com）同一个域名即可；
-     * 老的 devapi/api 需要换成 geoapi。给了完整地址时原样使用。
-     */
-    private fun geoBase(host: String): String {
-        val h = host.trim().trimEnd('/')
-        if (h.startsWith("http://") || h.startsWith("https://")) return h
-        val bare = h
-        return when {
-            bare.contains("re.qweatherapi.com") -> "https://$bare"
-            bare.contains("devapi") || bare.contains("api.qweather.com") -> "https://geoapi.qweather.com"
-            else -> "https://$bare"
-        }
     }
 
     private fun getJson(url: String): JSONObject? = runCatching {

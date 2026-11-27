@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.infoagent.data.db.InfoAgentDatabase
 import com.infoagent.data.db.MemoItemEntity
+import com.infoagent.data.db.MemoryFactEntity
 import com.infoagent.data.repo.IncomingMessage
 import com.infoagent.data.repo.IngestResult
 import com.infoagent.data.repo.MessageRepository
@@ -82,6 +83,40 @@ class ExportImportTest {
         assertEquals(1, first.messagesImported)
         assertEquals(1, second.messagesSkipped)
         assertEquals(1L, dst.messageDao().countAll())
+    }
+
+    @Test
+    fun `记忆的时间有效性在导出导入后保留（P0-2）`() = runBlocking {
+        val src = db("exp-mem-src.db")
+        src.memoryDao().insertFact(
+            MemoryFactEntity(
+                category = "HABIT", subject = "住址", factText = "以前住城西",
+                confidence = 60, evidenceCount = 2, status = "ACTIVE",
+                validFrom = 100L, validTo = 200L, createdAt = 100L, updatedAt = 200L,
+            ),
+        )
+        src.memoryDao().insertFact(
+            MemoryFactEntity(
+                category = "HABIT", subject = "住址", factText = "现在住滨江",
+                confidence = 70, evidenceCount = 3, status = "ACTIVE",
+                validFrom = 200L, validTo = null, createdAt = 200L, updatedAt = 200L,
+            ),
+        )
+        val backup = ExportService(src).export()
+        assertTrue("schema_version 应升到 6：$backup", backup.contains("\"schema_version\": 6"))
+
+        val dst = db("exp-mem-dst.db")
+        ImportService(dst).restore(backup)
+        val rows = mutableListOf<Pair<Long, Long?>>()
+        dst.openHelper.readableDatabase.query("SELECT valid_from, valid_to FROM memory_fact ORDER BY id").use { c ->
+            while (c.moveToNext()) {
+                val to = if (c.isNull(1)) null else c.getLong(1)
+                rows += c.getLong(0) to to
+            }
+        }
+        assertEquals(2, rows.size)
+        assertEquals(100L to 200L, rows[0])
+        assertEquals(200L to null, rows[1])
     }
 
     @Test

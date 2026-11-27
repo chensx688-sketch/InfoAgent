@@ -166,14 +166,19 @@ class ImportService(private val db: InfoAgentDatabase) {
 
         // 4) 记忆/提醒/统计/归档
         rows("memory_fact").forEach { r ->
+            // v6：valid_from/valid_to 缺省时按 created_at / null 兜底，兼容旧导出包
+            val createdAt = r.optLong("created_at")
+            val validFrom = if (r.has("valid_from")) r.optLong("valid_from", createdAt) else createdAt
+            val validTo = if (r.has("valid_to")) r.optLongOrNull("valid_to") else null
             sqldb.execSQL(
-                "INSERT OR REPLACE INTO memory_fact(id,category,subject,fact_text,confidence,evidence_count,feedback_sum,last_seen,source_refs,period_hint,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT OR REPLACE INTO memory_fact(id,category,subject,fact_text,confidence,evidence_count,feedback_sum,last_seen,source_refs,period_hint,valid_from,valid_to,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 arrayOf(
                     r.optLong("id"), r.optString("category"), r.optStringOrNull("subject"), r.optStringOrNull("fact_text"),
                     r.optLong("confidence"), r.optLong("evidence_count"), r.optLong("feedback_sum", 0L),
                     r.optLongOrNull("last_seen"),
-                    r.optStringOrNull("source_refs"), r.optStringOrNull("period_hint"), r.optString("status"),
-                    r.optLong("created_at"), r.optLong("updated_at"),
+                    r.optStringOrNull("source_refs"), r.optStringOrNull("period_hint"),
+                    validFrom, validTo, r.optString("status"),
+                    createdAt, r.optLong("updated_at"),
                 ),
             )
         }

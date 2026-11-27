@@ -1,20 +1,10 @@
 package com.infoagent.enrich
 
-import com.infoagent.agent.AgentClient
-import com.infoagent.agent.ApiConfig
-
 /**
- * 「查证层」抽象：pipeline 只依赖这个接口，测试里可以塞假实现，
- * 真机上则是 [ContextEnricher]（天气 + 搜索 + 缓存）。
+ * P1-1：接口已上移到 agent 包（调用方）；这里保留别名，
+ * ContextEnricher 与测试仍可写 `: Enricher`，但依赖方向是 enrich → agent。
  */
-interface Enricher {
-    suspend fun enrich(
-        client: AgentClient?,
-        config: ApiConfig?,
-        wechatLines: String,
-        bizDate: String,
-    ): ExternalFacts
-}
+typealias Enricher = com.infoagent.agent.Enricher
 
 /** 配置来源抽象：真机是 DataStore + Keystore，测试里给内存实现 */
 interface EnrichConfigSource {

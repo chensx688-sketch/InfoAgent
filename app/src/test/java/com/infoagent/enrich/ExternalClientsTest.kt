@@ -4,6 +4,7 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -41,6 +42,37 @@ class ExternalClientsTest {
         searchKey = "sk",
         searchEndpoint = "http://${server.hostName}:${server.port}/search",
     )
+
+    @Test
+    fun `城市查询路径按 host 分支（P0-1）`() {
+        val c = QWeatherClient()
+        // 老账号：换成 geoapi，且路径没有 /geo
+        assertEquals(
+            "https://geoapi.qweather.com/v2/city/lookup?location=beijing&key=k&lang=zh",
+            c.cityLookupUrl("devapi.qweather.com", "beijing", "k"),
+        )
+        assertEquals(
+            "https://geoapi.qweather.com/v2/city/lookup?location=beijing&key=k&lang=zh",
+            c.cityLookupUrl("api.qweather.com", "beijing", "k"),
+        )
+        // 新账号专属 host：保留 /geo
+        assertTrue(
+            c.cityLookupUrl("abc.re.qweatherapi.com", "beijing", "k")
+                .startsWith("https://abc.re.qweatherapi.com/geo/v2/city/lookup"),
+        )
+        // 完整 URL（代理/Mock）：原样作为 base，不再加 /geo
+        val full = c.cityLookupUrl("http://127.0.0.1:8080", "beijing", "k")
+        assertEquals("http://127.0.0.1:8080/v2/city/lookup?location=beijing&key=k&lang=zh", full)
+    }
+
+    @Test
+    fun `完整 URL 的城市查询实际请求不带 geo 前缀`() {
+        server.enqueue(json("""{"code":"200","location":[{"id":"101210101"}]}"""))
+        assertEquals("101210101", QWeatherClient().cityId(cfg(), "杭州"))
+        val path = server.takeRequest().path.orEmpty()
+        assertTrue("实际路径：$path", path.startsWith("/v2/city/lookup"))
+        assertFalse("不应再出现 /geo 前缀：$path", path.contains("/geo/"))
+    }
 
     @Test
     fun `实况与目标日预报只取当天那条`() {

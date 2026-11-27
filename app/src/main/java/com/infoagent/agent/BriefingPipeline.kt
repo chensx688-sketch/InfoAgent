@@ -63,14 +63,14 @@ class BriefingPipeline(
     private val dateProvider: () -> String = { DayBoundary.today() },
     private val boundsProvider: () -> WindowBounds = { WindowBounds() },
     /** 外部信息（天气/搜索）：为 null 表示未启用，pipeline 就直接跳过这一层 */
-    private val enricher: com.infoagent.enrich.Enricher? = null,
+    private val enricher: Enricher? = null,
 ) {
 
     // 预算日期必须与 pipeline 的业务日期一致（否则跨零点/测试固定日期时会绕过额度）
     private val budget = BudgetGuard(db.agentDao(), dateProvider)
 
     /** 追加/替换外部信息层（构造器带尾随 lambda，UI 侧用这个更清晰） */
-    fun withEnricher(enricher: com.infoagent.enrich.Enricher?): BriefingPipeline =
+    fun withEnricher(enricher: Enricher?): BriefingPipeline =
         BriefingPipeline(db, client, configProvider, clock, dateProvider, boundsProvider, enricher)
 
     private data class Gathered(
