@@ -45,7 +45,7 @@ class MemoryWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         val settings = SettingsRepository(applicationContext)
         if (settings.config() == null) return Result.success()
         val owner = "memory-" + UUID.randomUUID()
-        val outcome = AgentLockGuard.withLock(db, owner) {
+        val outcome = com.infoagent.data.util.AgentLockGuard.withLock(db, owner, com.infoagent.data.util.AgentLockGuard.MEMORY) {
             MemoryPipeline(
                 applicationContext,
                 db,
@@ -59,3 +59,4 @@ class MemoryWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         }
     }
 }
+

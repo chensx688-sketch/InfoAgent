@@ -36,16 +36,14 @@ $adb = "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe"
 & $adb exec-out screencap -p > screenshot.png
 ```
 
-## 当前状态（2026-11-05，1.0.0）
+## 当前状态（2026-11-27，1.4.6）
 
-- 版本：`versionCode=18` / `versionName=1.0.0`
-- release APK：12.57 MB，SHA256 `51E9E10CD1FEE9ACFAC1300D75C3B9B834F25FB6CF1D34FBDE479B0CB6F834D4`
-- 签名证书：`CN=InfoAgent...`，SHA-256 `a24eaec36e6c5a13b46404c32da93530a1e8bbcfe3b01650f94e03ff9e00de31`
-- 本版：简报改版——DB v3 `brief_slice` + `MIGRATION_2_3` 回填、增量生成 `generateSlice`（上一条 to_ts → now，<5 分钟跳过）、时间轴页面（日期切换/折叠展开/未读/失败重试/空态/现在补一份）、通知带 `slice_id` 深链、导出导入支持新表
-- 未做：日历选择器（P1）、继续项分区/全天总览（P2）；`catchUp` 仍按 `scheduled_run` 投递（未预建 PENDING slice）
-- 岛的口径：**尝试让系统把通知显示为岛/胶囊，不支持时保持普通通知**；ColorOS 无真机验证
-- 单测：125 项全绿（`SlicePipelineTest` 首尾相接/间隔跳过、`MigrationTest` v2→v3）
-- 待真机确认：时间轴视觉、迁移后历史片段、通知点击滚动（当前手机锁屏，未能截图验证）
+- 版本：以仓库 `app/build.gradle.kts` 为准（当前 `versionName=1.4.6` / `versionCode=29`）
+- 构建产物：由 CI 或本地 `./gradlew assembleRelease` 生成；**不在此固定 SHA**，避免文档与代码漂移
+- 本版重点：DB v6（记忆只增 + 时间有效性）、简报增量片段、外部信息（天气/搜索）与错误码、采集保活
+- 仓库：https://github.com/chensx688-sketch/InfoAgent
+- 单测：205 项全绿（CI 每次 push 校验）
+- 说明：签名证书与 keystore 只在本机，不入库；发布包请以 CI/本地构建结果为准
 
 ## 历史记录（0.9.4）
 

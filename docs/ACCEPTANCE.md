@@ -5,7 +5,7 @@
 - debug：`D:\InfoAgent\app\build\outputs\apk\debug\app-debug.apk`
 
 签名材料（请自行备份，**丢失后无法覆盖升级**）：
-- keystore：`C:\Users\a\keystores\infoagent-release.jks`
+- keystore：`<你的 keystore 路径>`
 - 口令与别名：写在 **本机 `local.properties`**（`RELEASE_STORE_PASSWORD` / `RELEASE_KEY_ALIAS`），不随仓库提交
 
 ## 一、安装与首启

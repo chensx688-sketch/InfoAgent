@@ -769,6 +769,7 @@ private fun EnrichSettingsSection(context: android.content.Context) {
     var searchEndpoint by remember { mutableStateOf("https://api.tavily.com/search") }
     var homeCity by remember { mutableStateOf("") }
     var hint by remember { mutableStateOf<String?>(null) }
+    var testing by remember { mutableStateOf(false) }
 
     androidx.compose.runtime.LaunchedEffect(Unit) {
         if (!loaded) {
@@ -861,6 +862,49 @@ private fun EnrichSettingsSection(context: android.content.Context) {
                 }
             }
         }) { Text("保存外部接口") }
+        Spacer(Modifier.width(10.dp))
+        OutlinedButton(
+            enabled = !testing,
+            onClick = {
+                scope.launch {
+                    // 先落盘，保证测的是屏幕上的值
+                    val wKey = weatherKey.takeIf { it != "已保存" }
+                    val sKey = searchKey.takeIf { it != "已保存" }
+                    settings.save(wKey, weatherHost, sKey, searchEndpoint, homeCity)
+                    val cfg = settings.load()
+                    weatherKey = if (cfg.weatherKey.isBlank()) "" else "已保存"
+                    searchKey = if (cfg.searchKey.isBlank()) "" else "已保存"
+                    testing = true
+                    val lines = mutableListOf<String>()
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        if (cfg.weatherEnabled) {
+                            val city = cfg.homeCity.ifBlank { "北京" }
+                            val r = com.infoagent.enrich.QWeatherClient().factsDetailed(
+                                cfg,
+                                com.infoagent.enrich.PlaceQuery(city, java.time.LocalDate.now().toString()),
+                            )
+                            lines += if (r.lines.isNotEmpty()) {
+                                "天气：OK（${r.lines.first().take(40)}）"
+                            } else {
+                                "天气：${r.error ?: "失败"}"
+                            }
+                        } else if (weatherHost.isNotBlank()) {
+                            lines += "天气：未填写 Key"
+                        }
+                        if (cfg.searchEnabled) {
+                            val r = com.infoagent.enrich.SearchClient().searchDetailed(cfg, "杭州 天气")
+                            lines += if (!r.line.isNullOrBlank()) {
+                                "搜索：OK（${r.line.take(40)}）"
+                            } else {
+                                "搜索：${r.error ?: "失败"}"
+                            }
+                        }
+                    }
+                    hint = lines.joinToString("\n").ifBlank { "没有可测试的 Key" }
+                    testing = false
+                }
+            },
+        ) { Text(if (testing) "测试中…" else "测试连接") }
         Spacer(Modifier.width(10.dp))
         Text(
             if (enabled) "开启时会消耗你自己的接口额度" else "关闭状态不产生任何外部请求",

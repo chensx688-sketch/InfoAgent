@@ -75,6 +75,28 @@ class ExternalClientsTest {
     }
 
     @Test
+    fun `搜索 401 与 404 都带可读原因（P1-4）`() {
+        server.enqueue(MockResponse().setResponseCode(401).setBody("""{"error":"invalid key"}"""))
+        val unauthorized = SearchClient().searchDetailed(cfg(), "杭州 限行")
+        assertNull(unauthorized.line)
+        assertTrue("401：${unauthorized.error}", unauthorized.error.orEmpty().contains("401"))
+
+        server.enqueue(MockResponse().setResponseCode(404).setBody("""{"error":"not found"}"""))
+        val wrongEndpoint = SearchClient().searchDetailed(cfg(), "杭州 限行")
+        assertNull(wrongEndpoint.line)
+        assertTrue("404：${wrongEndpoint.error}", wrongEndpoint.error.orEmpty().contains("404"))
+    }
+
+    @Test
+    fun `城市不存在时 factsDetailed 返回原因`() {
+        server.enqueue(json("""{"code":"404","location":[]}"""))
+        val r = QWeatherClient().factsDetailed(cfg(), PlaceQuery("不存在", "2026-11-07"))
+        assertTrue(r.lines.isEmpty())
+        assertTrue("要说明是城市查不到：" + r.error, r.error.orEmpty().contains("没查到城市"))
+        assertTrue("要带 code=404：" + r.error, r.error.orEmpty().contains("404"))
+    }
+
+    @Test
     fun `实况与目标日预报只取当天那条`() {
         // geo
         server.enqueue(json("""{"code":"200","location":[{"id":"101210101","name":"杭州"}]}"""))

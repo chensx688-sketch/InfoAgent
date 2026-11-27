@@ -157,6 +157,9 @@ class OpenAiCompatibleClient(
             .post(body.toRequestBody("application/json".toMediaType()))
             .build()
 
+    /** 粗略估算：中文约 1.5 字/token，英文偏差可接受；只用于「端点不给 usage」时的预算兜底 */
+    private fun estimateTokens(chars: Int): Long = (chars * 2L / 3).coerceAtLeast(1)
+
     private suspend fun nonStreaming(config: ApiConfig, messages: List<ChatMessage>): ChatResult {
         // C7 兼容链：标准 → 去掉 response_format → 换 max_completion_tokens；仅 400 时降级
         val variants = listOf(
@@ -168,7 +171,13 @@ class OpenAiCompatibleClient(
         variants.forEachIndexed { index, (jsonMode, maxKey) ->
             val body = requestBody(config, messages, stream = false, jsonMode = jsonMode, maxTokensKey = maxKey)
             try {
-                return executeWithRetry(config, body)
+                val r = executeWithRetry(config, body)
+                // P3-4：端点不返回 usage 时按字符数估算，避免预算统计恒为 0
+                val promptChars = messages.sumOf { it.content.length }
+                return r.copy(
+                    tokensIn = if (r.tokensIn > 0L) r.tokensIn else estimateTokens(promptChars),
+                    tokensOut = if (r.tokensOut > 0L) r.tokensOut else estimateTokens(r.content.length),
+                )
             } catch (e: ApiHttpException) {
                 last = e
                 // A6：上下文超限也是 400，但重发同样的超长 prompt 三次毫无意义
@@ -249,7 +258,14 @@ class OpenAiCompatibleClient(
                     onDelta(piece)
                 }
             }
-            return ChatResult(buffer.toString(), tokensIn, tokensOut, finish)
+            // P3-4：流式端点常不返回 usage（依赖 stream_options.include_usage），按字符估算兜底
+            val promptChars = messages.sumOf { it.content.length }
+            return ChatResult(
+                buffer.toString(),
+                if (tokensIn > 0L) tokensIn else estimateTokens(promptChars),
+                if (tokensOut > 0L) tokensOut else estimateTokens(buffer.length),
+                finish,
+            )
         }
     }
 }

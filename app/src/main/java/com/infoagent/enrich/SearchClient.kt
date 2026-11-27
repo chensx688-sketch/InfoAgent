@@ -15,8 +15,11 @@ import org.json.JSONObject
 class SearchClient(private val http: OkHttpClient = QWeatherClient.shared()) {
 
     /** 一条查询 → 一句话摘要（带来源域名，方便用户自己核） */
-    fun search(cfg: EnrichConfig, query: String): String? {
-        if (query.isBlank()) return null
+    fun search(cfg: EnrichConfig, query: String): String? = searchDetailed(cfg, query).line
+
+    /** 同 [search]，但失败时带回可读原因（P1-4） */
+    fun searchDetailed(cfg: EnrichConfig, query: String): SearchResult {
+        if (query.isBlank()) return SearchResult(error = "搜索词为空")
         val payload = JSONObject()
             .put("api_key", cfg.searchKey)
             .put("query", query)
@@ -27,12 +30,13 @@ class SearchClient(private val http: OkHttpClient = QWeatherClient.shared()) {
             .url(cfg.searchEndpoint)
             .post(payload.toString().toRequestBody("application/json".toMediaType()))
             .build()
-        return runCatching {
+        return try {
             http.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return null
+                if (!resp.isSuccessful) return SearchResult(error = describeHttp(resp.code))
                 val body = resp.body?.string().orEmpty()
-                if (body.isBlank()) return null
-                val json = JSONObject(body)
+                if (body.isBlank()) return SearchResult(error = "搜索接口返回空响应")
+                val json = runCatching { JSONObject(body) }.getOrNull()
+                    ?: return SearchResult(error = "搜索接口返回不是 JSON")
                 val answer = json.optString("answer").take(200)
                 val results = json.optJSONArray("results")
                 val top = results?.optJSONObject(0)
@@ -41,8 +45,16 @@ class SearchClient(private val http: OkHttpClient = QWeatherClient.shared()) {
                 val domain = top?.optString("url").orEmpty()
                     .substringAfter("://").substringBefore("/").removePrefix("www.")
                 val core = answer.ifBlank { listOf(title, snippet).filter { it.isNotBlank() }.joinToString("：") }
-                if (core.isBlank()) null else "搜「$query」：$core" + if (domain.isNotBlank()) "（来源 $domain）" else ""
+                if (core.isBlank()) {
+                    SearchResult(error = "没有搜到「$query」的结果")
+                } else {
+                    SearchResult(
+                        line = "搜「$query」：$core" + if (domain.isNotBlank()) "（来源 $domain）" else "",
+                    )
+                }
             }
-        }.getOrNull()
+        } catch (e: Exception) {
+            SearchResult(error = describeThrowable(e))
+        }
     }
 }

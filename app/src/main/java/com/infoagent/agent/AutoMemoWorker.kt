@@ -23,7 +23,7 @@ class AutoMemoWorker(context: Context, params: WorkerParameters) : CoroutineWork
         val pipeline = AutoMemoPipeline(db, OpenAiCompatibleClient(), { settings.config() })
         // B2：与简报/记忆共用 agent_lock，拿不到锁说明有任务在跑 → 稍后重试
         val owner = "automemo-" + java.util.UUID.randomUUID()
-        val outcome = com.infoagent.data.util.AgentLockGuard.withLock(db, owner) { pipeline.run() }
+        val outcome = com.infoagent.data.util.AgentLockGuard.withLock(db, owner, com.infoagent.data.util.AgentLockGuard.AUTOMEMO) { pipeline.run() }
             ?: return Result.retry()
         return when (outcome) {
             is AutoMemoPipeline.Outcome.Created -> {
@@ -79,3 +79,4 @@ class AutoMemoWorker(context: Context, params: WorkerParameters) : CoroutineWork
         }
     }
 }
+

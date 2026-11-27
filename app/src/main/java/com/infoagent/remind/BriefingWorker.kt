@@ -65,7 +65,7 @@ class BriefingWorker(context: Context, params: WorkerParameters) : CoroutineWork
         ).withEnricher(com.infoagent.enrich.ContextEnricher.forApp(db, applicationContext))
         // B2：与自动整理共用 agent_lock；拿不到锁则等下一轮（避免并发调用抢配额）
         val owner = "brief-" + java.util.UUID.randomUUID()
-        val run = com.infoagent.data.util.AgentLockGuard.withLock(db, owner) {
+        val run = com.infoagent.data.util.AgentLockGuard.withLock(db, owner, com.infoagent.data.util.AgentLockGuard.BRIEF) {
             pipeline.generateSlice(window)
         } ?: return Result.retry()
         val now = System.currentTimeMillis()
@@ -132,3 +132,4 @@ class BriefingWorker(context: Context, params: WorkerParameters) : CoroutineWork
         java.time.Instant.ofEpochMilli(ts).atZone(java.time.ZoneId.systemDefault())
             .toLocalTime().toString().take(5)
 }
+

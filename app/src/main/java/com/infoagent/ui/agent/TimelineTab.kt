@@ -83,19 +83,23 @@ fun TimelineTab(
     }
 
     var expandedId by remember { mutableStateOf<Long?>(null) }
-    // 默认展开最近一条 OK（或最新一条）
-    LaunchedEffect(slices) {
-        if (expandedId == null || slices.none { it.id == expandedId }) {
+    // P3-8①：默认展开只做一次，用户手动收起后不再被列表刷新弹回
+    var autoExpanded by remember(date) { mutableStateOf(false) }
+    LaunchedEffect(slices, date) {
+        if (!autoExpanded && slices.isNotEmpty()) {
             expandedId = slices.lastOrNull { it.state == "OK" }?.id ?: slices.lastOrNull()?.id
+            autoExpanded = true
         }
     }
-    // 通知点击：滚到指定片段并展开（取一次即清空）
-    LaunchedEffect(slices) {
-        val target = initialSliceId ?: return@LaunchedEffect
+    // P3-8②：深链目标消费一次即清空，避免每次刷新都抢滚动
+    var pendingTarget by remember { mutableStateOf(initialSliceId) }
+    LaunchedEffect(slices, pendingTarget) {
+        val target = pendingTarget ?: return@LaunchedEffect
         val index = slices.indexOfFirst { it.id == target }
         if (index >= 0) {
             expandedId = target
             listState.animateScrollToItem(index)
+            pendingTarget = null
         }
     }
 
@@ -106,7 +110,7 @@ fun TimelineTab(
             onPrev = { vm.shiftDate(-1) },
             onNext = { vm.shiftDate(1) },
             nextAuto = if (date == com.infoagent.data.util.DayBoundary.today()) {
-                "下次自动：${nextAutoText()}"
+                "下次自动：${nextAutoText(androidx.compose.ui.platform.LocalContext.current)}"
             } else {
                 null
             },
@@ -363,6 +367,8 @@ private fun SliceCard(
                     color = MaterialTheme.colorScheme.error,
                     modifier = Modifier.padding(start = 16.dp, top = 6.dp),
                 )
+                // P3-8④：解析失败但 state=OK 时也要能重试
+                TextButton(onClick = onRetry, modifier = Modifier.padding(start = 8.dp)) { Text("重试") }
             }
         }
     }
@@ -386,9 +392,13 @@ private fun clock(ts: Long): String =
     java.time.Instant.ofEpochMilli(ts).atZone(java.time.ZoneId.systemDefault())
         .toLocalTime().toString().take(5)
 
-private fun nextAutoText(): String {
+private fun nextAutoText(context: android.content.Context): String {
     val now = java.time.LocalTime.now()
-    val slots = listOf(10 to 0, 13 to 30, 22 to 0).map { java.time.LocalTime.of(it.first, it.second) }
+    // P3-8③：跟随设置里的三段时点，不再写死 10:00/13:30/22:00
+    val slots = com.infoagent.remind.BriefingPrefs.slots(context)
+        .map { java.time.LocalTime.of(it.hour, it.minute) }
+        .sorted()
+    if (slots.isEmpty()) return "—"
     val next = slots.firstOrNull { it.isAfter(now) } ?: slots.first()
     val prefix = if (next.isAfter(now)) "" else "明天 "
     return "$prefix${"%02d:%02d".format(next.hour, next.minute)}"

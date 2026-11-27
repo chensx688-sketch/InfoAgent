@@ -1,3 +1,19 @@
+## 1.4.7 (2026-11-27) — 审查修复（P0/P1/P3 第一批）
+
+- **P0-1** 和风天气城市查询：老 host（devapi/api.qweather.com）改走 `geoapi.qweather.com/v2/city/lookup`（无 `/geo`）；新 host 保留 `/geo`；完整 URL（代理/Mock）原样拼接。
+- **P0-2** 导出/导入补齐 `memory_fact.valid_from / valid_to`，旧备份包按 `created_at / null` 兜底，记忆的“时间有效性”不再被还原抹平。
+- **P0-3** 导出 `CURRENT_SCHEMA` 2 → 6，与 DB v6 对齐。
+- **P1-1** `Enricher` / `ExternalFacts` 上移到 agent 包，enrich 仅保留实现与 typealias，解除 agent ⇄ enrich 循环依赖。
+- **P1-4** 天气/搜索失败不再吞成 null：区分 401/403、404、429、超时、空结果；ContextEnricher 把原因透传到 `ExternalFacts.error`；设置页新增「测试连接」直接回显。
+- **P1-6** `agent_lock` 按任务分锁（brief / memory / automemo），记忆与自动整理不再被长简报阻塞。
+- **P1-8** 核查确认：v3 `generateSlice` 路径不读缓存，外部信息不参与缓存键的问题当前不存在；legacy `generate` 已无生产调用。
+- **P3-2** 文档与 CHANGELOG 中本机路径脱敏（keystore/JDK/Gradle 分发包）。
+- **P3-3** `HOSTILE` → `KEEP_INDICES`（生活指数白名单，原名误导）。
+- **P3-4** 流式/非流式端点未返回 usage 时按字符数估算 token，预算不再恒为 0。
+- **P3-8** 时间轴 UI 四修：默认展开只做一次、深链目标消费即清空、“下次自动”读设置时点、解析失败也有重试。
+- **构建**：Gradle 增加阿里云镜像优先，规避 `dl.google.com` 读超时。
+- 测试：205 项全绿（新增天气路径、错误码、记忆有效性用例）。
+
 ## 1.4.6
 
 只加了一件小事：**界面上终于能看见版本号了**。
@@ -304,7 +320,7 @@
 ## 0.6.0 (2026-11-04) — 阶段 9 打磨 + 阶段 10 出包
 - 首启向导 4 步（欢迎/通知使用权/API/完成），完成标记落 DataStore，之后不再出现。
 - 设置页接通「导出备份 / 导入恢复」（SAF 文件选择 + ExportService/ImportService，A04 全链路可点）。
-- Release 签名：keystore `C:\Users\a\keystores\infoagent-release.jks`（口令在 local.properties，不提交）；`assembleRelease` 出签名包 12.46 MB。
+- Release 签名：keystore `<你的 keystore 路径>`（口令在 local.properties，不提交）；`assembleRelease` 出签名包 12.46 MB。
 - 真机验收清单：`docs/ACCEPTANCE.md`（33 条，含已知未实现项）。
 - 遗留（记录在验收清单）：拖拽排序、岛实验室、倒计时胶囊、P1 扩展未做。
 
@@ -338,7 +354,7 @@
 
 ## 0.1.0 (2026-11-04) — 阶段 0/1 环境与脚手架
 - 批准并落盘 v6.1 计划（docs/PLAN-v6.1.md）。
-- 阶段 0 工具链：Temurin JDK 17.0.21（C:\Users\a\.jdks\jdk-17）+ Gradle 8.9（本地分发包 C:\Users\a\tools）；SDK=android-35；`android.overridePathCheck=true`（中文工作区路径）。
+- 阶段 0 工具链：Temurin JDK 17.0.21（<JDK_HOME>）+ Gradle 8.9（本地分发包 <本地 Gradle 分发包目录>）；SDK=android-35；`android.overridePathCheck=true`（中文工作区路径）。
 - 工程骨架：Gradle Kotlin DSL + version catalog、Compose M3、Room/KSP、DataStore、Security-Crypto、WorkManager；三页抽屉骨架 + 主题 token。
 - 阶段 2 进行中：24 表 Room 实体（@ColumnInfo 蛇形列名=§7 DDL）、五大 DAO、MessageFtsStore（应用层 bigram 写入，P0-1）、DedupKeys/DayBoundary、P2-19 资产（time_patterns/memory_synonyms/qq_parse_cases）、JVM+Robolectric 单测基建。
 - 有意延迟（随对应阶段随类声明，避免空类占位）：NotificationListener / Worker / 前台服务等组件声明。

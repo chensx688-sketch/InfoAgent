@@ -25,11 +25,13 @@ class ContextEnricher(
     private val settings: EnrichConfigSource,
     private val budget: BudgetGuard,
     /** 天气取数（默认真实客户端；测试里可替换，避免打网络） */
-    private val weatherFacts: (EnrichConfig, PlaceQuery) -> List<String> = { cfg, place ->
-        QWeatherClient().facts(cfg, place)
+    private val weatherFacts: (EnrichConfig, PlaceQuery) -> WeatherResult = { cfg, place ->
+        QWeatherClient().factsDetailed(cfg, place)
     },
     /** 搜索取数（同上） */
-    private val searchOne: (EnrichConfig, String) -> String? = { cfg, q -> SearchClient().search(cfg, q) },
+    private val searchOne: (EnrichConfig, String) -> SearchResult = { cfg, q ->
+        SearchClient().searchDetailed(cfg, q)
+    },
     private val clock: () -> Long = { System.currentTimeMillis() },
 ) : Enricher {
 
@@ -77,14 +79,13 @@ class ContextEnricher(
                 lines.addAll(hit)
             } else {
                 val got = runCatching { weatherFacts(cfg, place) }.getOrElse { e ->
-                    error = "天气查询失败：${e.message?.take(60)}"
-                    emptyList()
+                    WeatherResult(error = "天气查询异常：${e.message?.take(60)}")
                 }
-                if (got.isNotEmpty()) {
-                    putCache(key, got)
-                    lines.addAll(got)
+                if (got.lines.isNotEmpty()) {
+                    putCache(key, got.lines)
+                    lines.addAll(got.lines)
                 } else if (error == null) {
-                    error = "没查到 ${place.city} 的天气（城市名或 key 不对？）"
+                    error = got.error ?: "没查到 ${place.city} 的天气（城市名或 key 不对？）"
                 }
             }
         }
@@ -97,10 +98,14 @@ class ContextEnricher(
                 cached = true
                 lines.addAll(hit)
             } else {
-                val got = runCatching { searchOne(cfg, q) }.getOrNull()
-                if (!got.isNullOrBlank()) {
-                    putCache(key, listOf(got))
-                    lines.add(got)
+                val got = runCatching { searchOne(cfg, q) }.getOrElse { e ->
+                    SearchResult(error = "搜索异常：${e.message?.take(60)}")
+                }
+                if (!got.line.isNullOrBlank()) {
+                    putCache(key, listOf(got.line))
+                    lines.add(got.line)
+                } else if (error == null) {
+                    error = got.error ?: "没有搜到「$q」的结果"
                 }
             }
         }

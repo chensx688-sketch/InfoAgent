@@ -71,7 +71,7 @@ class ContextEnricherTest {
             db = db,
             settings = settings(enabled = false, wx = weatherCfg),
             budget = com.infoagent.agent.BudgetGuard(db.agentDao()) { bizDate },
-            weatherFacts = { _, _ -> weatherCalled++; listOf("不该出现") },
+            weatherFacts = { _, _ -> weatherCalled++; WeatherResult(listOf("不该出现")) },
             clock = { now },
         )
         val facts = e.enrich(plannerClient("""{"places":[{"city":"杭州","date":"2026-11-07"}],"queries":[]}"""), apiConfig, "素材", bizDate)
@@ -89,7 +89,7 @@ class ContextEnricherTest {
             budget = com.infoagent.agent.BudgetGuard(db.agentDao()) { bizDate },
             weatherFacts = { _, place ->
                 weatherCalled++
-                listOf("${place.date} 杭州：多云，12~19℃，北风 3 级")
+                WeatherResult(listOf("${place.date} 杭州：多云，12~19℃，北风 3 级"))
             },
             clock = { now },
         )
@@ -112,7 +112,7 @@ class ContextEnricherTest {
             db = db,
             settings = settings(true, weatherCfg.copy(homeCity = "杭州")),
             budget = com.infoagent.agent.BudgetGuard(db.agentDao()) { bizDate },
-            weatherFacts = { _, p -> asked = p; listOf("兜底天气") },
+            weatherFacts = { _, p -> asked = p; WeatherResult(listOf("兜底天气")) },
             clock = { now },
         )
         val facts = e.enrich(plannerClient("模型今天不太聪明"), apiConfig, "素材", bizDate)
@@ -122,12 +122,29 @@ class ContextEnricherTest {
     }
 
     @Test
+    fun `天气 key 无效时把错误码透传到 facts 的错误里`() = runBlocking {
+        val e = ContextEnricher(
+            db = db,
+            settings = settings(true, weatherCfg),
+            budget = com.infoagent.agent.BudgetGuard(db.agentDao()) { bizDate },
+            weatherFacts = { _, _ -> WeatherResult(error = "天气 key 无效或无权限（HTTP 401）") },
+            clock = { now },
+        )
+        val facts = e.enrich(
+            plannerClient("""{"places":[{"city":"杭州","date":"2026-11-07"}],"queries":[]}"""),
+            apiConfig, "素材", bizDate,
+        )
+        assertTrue(facts.isEmpty)
+        assertTrue("要能看到 401 而不是『没查到』：" + facts.error, facts.error.orEmpty().contains("401"))
+    }
+
+    @Test
     fun `城市名写错导致查不到时给出可读原因且不留假数据`() = runBlocking {
         val e = ContextEnricher(
             db = db,
             settings = settings(true, weatherCfg),
             budget = com.infoagent.agent.BudgetGuard(db.agentDao()) { bizDate },
-            weatherFacts = { _, _ -> emptyList() },
+            weatherFacts = { _, _ -> WeatherResult() },
             clock = { now },
         )
         val facts = e.enrich(

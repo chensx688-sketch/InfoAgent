@@ -31,6 +31,10 @@ jobs:
       - name: Unit tests
         run: ./gradlew testDebugUnitTest --no-daemon
 
+      - name: Lint (non-blocking)
+        continue-on-error: true
+        run: ./gradlew lintDebug --no-daemon
+
       - name: Assemble debug
         run: ./gradlew assembleDebug --no-daemon
 
