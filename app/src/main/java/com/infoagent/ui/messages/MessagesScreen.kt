@@ -527,11 +527,23 @@ private fun MessageDetail(
     val showJumpToLatest by remember { derivedStateOf { listState.firstVisibleItemIndex > 2 } }
     val scope = rememberCoroutineScope()
 
+    // 历史数据可能带着微信自带的 `[N条]` 前缀（迁移前入库），渲染前再兜底清洗一次
+    val displayMessages = remember(messages, isGroup) {
+        messages.map { m ->
+            val cleaned = com.infoagent.data.util.MessageSanitizer.clean(m.peerName, m.sender, m.content, isGroup)
+            if (cleaned.sender != null || cleaned.content != m.content) {
+                m.copy(sender = cleaned.sender ?: m.sender, content = cleaned.content)
+            } else {
+                m
+            }
+        }
+    }
+
     // 分组规则在 ChatRows 里（有测试）；这里只负责把「时间升序的行」反过来喂给 reverseLayout
-    val rows = remember(messages, isGroup) { ChatRows.build(messages, isGroup).asReversed() }
-    val summary = remember(messages) {
-        val last = messages.maxByOrNull { it.ts }
-        if (last == null) "还没有消息" else "已加载 ${messages.size} 条 · 最近 ${TimeFormat.clock(last.ts)}"
+    val rows = remember(displayMessages, isGroup) { ChatRows.build(displayMessages, isGroup).asReversed() }
+    val summary = remember(displayMessages) {
+        val last = displayMessages.maxByOrNull { it.ts }
+        if (last == null) "还没有消息" else "已加载 ${displayMessages.size} 条 · 最近 ${TimeFormat.clock(last.ts)}"
     }
     var pointExpanded by remember(point) { mutableStateOf(false) }
 

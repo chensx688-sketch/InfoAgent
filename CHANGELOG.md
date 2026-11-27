@@ -1,3 +1,10 @@
+## 1.4.9 (2026-11-28) — 消息列表显示修复
+
+- **会话详情分页**：`observeMessages` 从「最旧 N 条」改为「最新 N 条、按时间升序返回」；7194 条的群不会再停在早期消息，“加载更早”现在真的向更早扩展。
+- **历史文案清洗**：DB v7 `MIGRATION_6_7` 剥掉微信自带的 `[N条]` 前缀；群聊里把 `名字: 内容` 拆回 sender（字段名白名单不拆）。
+- **解析入口**：`NotificationParser` 在解析前逐行剥 `[N条]`，新消息不再把前缀写进正文。
+- **UI 兜底**：`MessageDetail` 渲染前再清洗一次，导入/旧库残留也不会显示脏前缀。
+- 测试：216 项全绿（新增分页回归、清洗规则、迁移清洗用例）。
 ## 1.4.8 (2026-11-27) — 采集与简报准确性补丁
 
 - **NoiseFilter**：不再按语言/长度判噪音——英文消息（ok / meeting at 3pm）与单字确认（好 / 嗯 / 1）保留；营销会话只通过 `isLowPriorityPeer()` 降权，不再整会话丢弃。
@@ -369,3 +376,4 @@
 - 阶段 2 进行中：24 表 Room 实体（@ColumnInfo 蛇形列名=§7 DDL）、五大 DAO、MessageFtsStore（应用层 bigram 写入，P0-1）、DedupKeys/DayBoundary、P2-19 资产（time_patterns/memory_synonyms/qq_parse_cases）、JVM+Robolectric 单测基建。
 - 有意延迟（随对应阶段随类声明，避免空类占位）：NotificationListener / Worker / 前台服务等组件声明。
 - 图标暂用 vector drawable（阶段 9 更换正式图标）。
+

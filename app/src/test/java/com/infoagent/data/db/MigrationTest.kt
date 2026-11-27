@@ -111,6 +111,13 @@ class MigrationTest {
             }
         }
         val identity = schema2.getJSONObject("database").getString("identityHash")
+        // v6→v7 迁移用例：模拟旧版本入库的脏文案（微信自带的 [N条] 前缀 + 群名当 sender）
+        raw.execSQL("INSERT INTO conversation(peer_id,name,is_group,last_ts,priority,muted) VALUES('群A','群A',1,1000,0,0)")
+        raw.execSQL(
+            "INSERT INTO wechat_message(peer_id,peer_name,sender,direction,msg_type,content,ts,first_ts,last_ts," +
+                "source,app_source,dedup_key,recalled,archived,flagged) " +
+                "VALUES('群A','群A','群A','IN','text','[273条]淑芬姐: [动画表情]',1000,1000,1000,'wechat','wechat','mig-d1',0,0,0)",
+        )
         raw.execSQL("CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY, identity_hash TEXT)")
         raw.execSQL("INSERT OR REPLACE INTO room_master_table (id, identity_hash) VALUES(42, '$identity')")
         raw.version = 1
@@ -155,6 +162,15 @@ class MigrationTest {
                 ),
             )
             assertTrue(opened.memoryDao().topActiveFacts(5).any { it.factText == "迁移后可写" })
+
+            // v6→v7：旧数据里的 [273条] 前缀与“群名当发送者”必须被清洗
+            opened.openHelper.readableDatabase.query(
+                "SELECT sender, content FROM wechat_message WHERE dedup_key = 'mig-d1'",
+            ).use { c ->
+                assertTrue("迁移后应还能查到那条消息", c.moveToFirst())
+                assertEquals("淑芬姐", c.getString(0))
+                assertEquals("[动画表情]", c.getString(1))
+            }
         } finally {
             opened.close()
             file.delete()

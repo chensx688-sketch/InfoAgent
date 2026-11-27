@@ -1,5 +1,7 @@
 package com.infoagent.capture
 
+import com.infoagent.data.util.MessageSanitizer
+
 import com.infoagent.data.repo.IncomingMessage
 
 /** 通知的原始快照（由 NotificationListenerService 组装，便于纯逻辑测试） */
@@ -98,6 +100,10 @@ object NotificationParser {
         if (peerName.isEmpty()) return ParseOutcome.Ignored
 
         var body = (raw.bigText?.takeIf { it.isNotBlank() } ?: raw.text?.takeIf { it.isNotBlank() }).orEmpty()
+        // 微信群通知自带「[273条]」计数前缀，先剥掉再做后续解析
+        body = body.split('\n', '\r')
+            .joinToString("\n") { MessageSanitizer.stripCountPrefix(it) }
+            .trim()
 
         // 少数版本把「发送者: 内容」塞进标题：拆开，避免把会话名当正文
         SENDER_PREFIX.matchEntire(peerName)?.let { m ->

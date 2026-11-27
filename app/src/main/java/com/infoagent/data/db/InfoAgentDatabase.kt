@@ -35,7 +35,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         BriefSliceEntity::class,
         EnrichCacheEntity::class,
     ],
-    version = 6,
+    version = 7,
     exportSchema = true,
 )
 abstract class InfoAgentDatabase : RoomDatabase() {
@@ -180,6 +180,38 @@ abstract class InfoAgentDatabase : RoomDatabase() {
             }
         }
 
+        /** v6→v7：清洗历史通知文案——剥掉微信自带的 `[N条]` 前缀，群聊里把 `名字: 内容` 拆回 sender */
+        val MIGRATION_6_7 = object : androidx.room.migration.Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                data class Row(val id: Long, val peerName: String, val sender: String, val content: String, val isGroup: Long)
+
+                val rows = mutableListOf<Row>()
+                db.query(
+                    "SELECT m.id, m.peer_name, m.sender, m.content, IFNULL(c.is_group, 0) " +
+                        "FROM wechat_message m LEFT JOIN conversation c ON c.peer_id = m.peer_id",
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        rows += Row(c.getLong(0), c.getString(1).orEmpty(), c.getString(2).orEmpty(), c.getString(3).orEmpty(), c.getLong(4))
+                    }
+                }
+                rows.forEach { r ->
+                    val cleaned = com.infoagent.data.util.MessageSanitizer.clean(
+                        peerName = r.peerName,
+                        sender = r.sender,
+                        content = r.content,
+                        isGroup = r.isGroup == 1L,
+                    )
+                    val nextSender = cleaned.sender ?: r.sender
+                    if (nextSender != r.sender || cleaned.content != r.content) {
+                        db.execSQL(
+                            "UPDATE wechat_message SET sender = ?, content = ? WHERE id = ?",
+                            arrayOf(nextSender, cleaned.content, r.id),
+                        )
+                    }
+                }
+            }
+        }
+
         /** 统一入口：任何 builder 都必须挂 FTS 建表 Callback（P0-1） */
         fun build(context: Context, name: String): InfoAgentDatabase =
             Room.databaseBuilder(
@@ -187,7 +219,7 @@ abstract class InfoAgentDatabase : RoomDatabase() {
                 InfoAgentDatabase::class.java,
                 name,
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                 .addCallback(Callback)
                 .build()
 

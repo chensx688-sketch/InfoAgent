@@ -50,7 +50,17 @@ interface MessageDao {
     @Query("UPDATE wechat_message SET archived = 1 WHERE id = :id")
     suspend fun markArchived(id: Long)
 
-    @Query("SELECT * FROM wechat_message WHERE peer_id = :peerId AND ts >= :since ORDER BY ts ASC LIMIT :limit")
+    /**
+     * 会话消息分页：**取最新 N 条**（limit 从 300 递增到 3000），再按时间升序返回。
+     * 旧实现是 `ORDER BY ts ASC LIMIT :limit`——拿到的是最旧的 N 条，
+     * 于是群聊永远显示早期消息、点“加载更早”也加不进今天的内容。
+     */
+    @Query(
+        "SELECT * FROM (" +
+            "SELECT * FROM wechat_message WHERE peer_id = :peerId AND ts >= :since " +
+            "ORDER BY ts DESC, id DESC LIMIT :limit" +
+            ") ORDER BY ts ASC, id ASC",
+    )
     fun observeMessages(peerId: String, since: Long, limit: Int = 200): Flow<List<WechatMessageEntity>>
 
     @Query("SELECT * FROM wechat_message ORDER BY ts DESC LIMIT :limit")
