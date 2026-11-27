@@ -4,6 +4,8 @@
 - **P0-2** 导出/导入补齐 `memory_fact.valid_from / valid_to`，旧备份包按 `created_at / null` 兜底，记忆的“时间有效性”不再被还原抹平。
 - **P0-3** 导出 `CURRENT_SCHEMA` 2 → 6，与 DB v6 对齐。
 - **P1-1** `Enricher` / `ExternalFacts` 上移到 agent 包，enrich 仅保留实现与 typealias，解除 agent ⇄ enrich 循环依赖。
+- **P1-2** `ApiConfig` / `EndpointSecurity` 下沉到 `com.infoagent.core`，data 层不再反向依赖 agent（agent 保留别名）。
+- **P1-3** `CaptureWatchdogWorker` 移入 `capture` 包，采集层不再依赖 remind 调度层。
 - **P1-4** 天气/搜索失败不再吞成 null：区分 401/403、404、429、超时、空结果；ContextEnricher 把原因透传到 `ExternalFacts.error`；设置页新增「测试连接」直接回显。
 - **P1-6** `agent_lock` 按任务分锁（brief / memory / automemo），记忆与自动整理不再被长简报阻塞。
 - **P1-8** 核查确认：v3 `generateSlice` 路径不读缓存，外部信息不参与缓存键的问题当前不存在；legacy `generate` 已无生产调用。
