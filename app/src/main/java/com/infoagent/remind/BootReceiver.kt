@@ -4,6 +4,7 @@ import android.app.NotificationManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import com.infoagent.capture.CaptureWatchdogWorker
 import kotlinx.coroutines.launch
 
 /** 开机重建：通知渠道 + 三段简报定时 + 未触发提醒（§10）；C2：不阻塞主线程 */

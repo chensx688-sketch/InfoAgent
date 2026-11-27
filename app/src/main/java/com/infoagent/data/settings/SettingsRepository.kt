@@ -9,8 +9,8 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
-import com.infoagent.agent.ApiConfig
-import com.infoagent.agent.EndpointSecurity
+import com.infoagent.core.ApiConfig
+import com.infoagent.core.EndpointSecurity
 import kotlinx.coroutines.flow.first
 
 private val Context.settingsDataStore by preferencesDataStore(name = "info_agent_settings")

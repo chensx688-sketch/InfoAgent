@@ -17,16 +17,9 @@ import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-/** OpenAI 兼容接口调用参数（§4 ProviderConfig） */
-data class ApiConfig(
-    val baseUrl: String,
-    val endpoint: String = "/chat/completions",
-    val apiKey: String,
-    val model: String,
-    val temperature: Double = 0.3,
-    /** 简报输出（怎么办/要点/时间线/推荐）用 2048 会被截断，默认给 3072 */
-    val maxTokens: Int = 3072,
-)
+/** P1-2：配置模型下沉到 core；保留别名，agent 内现有代码无需改 import */
+typealias ApiConfig = com.infoagent.core.ApiConfig
+typealias EndpointSecurity = com.infoagent.core.EndpointSecurity
 
 data class ChatMessage(val role: String, val content: String)
 
@@ -47,26 +40,6 @@ interface AgentClient {
     /** 非流式补全；[onDelta] 不为 null 时尝试流式增量回调（失败则整体回退非流式） */
     suspend fun complete(config: ApiConfig, messages: List<ChatMessage>, onDelta: ((String) -> Unit)? = null): ChatResult
     fun cancel()
-}
-
-/** §6 URL 校验：强制 HTTPS；HTTP 仅允许 localhost/局域网字面量 */
-object EndpointSecurity {
-
-    private val privateHost = Regex("""^(localhost|127\.0\.0\.1|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)$""")
-
-    fun validate(baseUrl: String): String? {
-        val trimmed = baseUrl.trim().trimEnd('/')
-        if (trimmed.isEmpty()) return "接口地址不能为空"
-        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return "接口地址格式不正确"
-        val scheme = uri.scheme?.lowercase()
-        val host = uri.host ?: return "接口地址缺少域名"
-        if (scheme == "https") return null
-        if (scheme == "http") {
-            return if (privateHost.matches(host)) null
-            else "出于安全，仅允许 https 或局域网 http 地址"
-        }
-        return "接口地址必须以 http(s) 开头"
-    }
 }
 
 /**

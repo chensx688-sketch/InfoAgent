@@ -1,4 +1,4 @@
-package com.infoagent.remind
+package com.infoagent.capture
 
 import android.content.Context
 import androidx.work.CoroutineWorker
