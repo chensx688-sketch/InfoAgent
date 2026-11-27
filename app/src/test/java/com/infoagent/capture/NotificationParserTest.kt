@@ -1,6 +1,7 @@
 package com.infoagent.capture
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -38,6 +39,15 @@ class NotificationParserTest {
         assertEquals(2, msgs.size)
         assertEquals("李四", msgs[0].sender)
         assertEquals("王五", msgs[1].sender)
+    }
+
+    @Test
+    fun `计数前缀视为群聊证据并拆出发送者`() {
+        val m = (NotificationParser.parse(wechat("yt弟存步[狗]定", "[18条]钅: [表情]: 其实我现在 skz 吸经济不多")) as ParseOutcome.Messages)
+            .messages.single()
+        assertTrue("带 [N条] 的通知应判成群", m.isGroup)
+        assertEquals("钅", m.sender)
+        assertFalse("[N条] 前缀不应留在正文", m.content.contains("[18条]"))
     }
 
     @Test

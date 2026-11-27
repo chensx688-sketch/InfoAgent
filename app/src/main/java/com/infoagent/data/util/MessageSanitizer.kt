@@ -18,11 +18,59 @@ object MessageSanitizer {
         "主题", "项目", "需求", "安排", "状态", "进度", "原因", "结果", "结论", "问题",
     )
     private val SENDER_SPLIT = Regex("""^([^\s:：]{1,12})[:：]\s*(.+)$""")
+    private val PLACEHOLDER = Regex("""^\[[^\]]{1,8}\]$""")
+
+    /** 微信群的「谁在群聊中发了什么」：没有冒号，但发送者与内容都很明确 */
+    private val GROUP_ACTION = Regex("""^(.{1,12}?)在群聊中发了(?:一个|一条|一张|一段)?(.{1,6})$""")
+    private val ACTION_KIND = mapOf(
+        "表情" to "[表情]", "动画表情" to "[动画表情]", "图片" to "[图片]", "照片" to "[图片]",
+        "视频" to "[视频]", "语音" to "[语音]", "链接" to "[链接]", "文件" to "[文件]",
+        "红包" to "[红包]", "转账" to "[转账]", "位置" to "[位置]", "名片" to "[名片]",
+    )
 
     /** 只去掉微信自带的 `[N条]` 计数前缀 */
     fun stripCountPrefix(text: String): String = COUNT_PREFIX.replace(text.trim(), "").trim()
 
+    /**
+     * 从 `名字: 内容` 里取人名；不像人名的（字段名、URL、图片占位符、含数字）返回 null。
+     * 供「群里发送者没拆开」的历史数据判断用。
+     */
+    fun namePrefix(content: String): String? {
+        val text = stripCountPrefix(content)
+        val m = SENDER_SPLIT.matchEntire(text) ?: return null
+        val head = m.groupValues[1].trim()
+        val tail = m.groupValues[2].trim()
+        val looksLikeName = head.isNotEmpty() &&
+            head.length in 1..12 &&
+            head.none { it.isDigit() } &&
+            !head.contains("://") &&
+            !URL_LIKE.matches(head) &&
+            head !in LABELS &&
+            !PLACEHOLDER.matches(head)
+        return if (looksLikeName && tail.isNotEmpty()) head else null
+    }
+
+    /**
+     * 会话是不是群：已有群标记、出现过不同发送者，或正文里出现 ≥2 个不同人名前缀。
+     * 最后一条专门救「历史入库时 sender 全落成群名」的数据。
+     */
+    fun looksLikeGroup(peerName: String, senders: List<String>, contents: List<String>): Boolean {
+        if (senders.any { it.isNotBlank() && it != peerName }) return true
+        if (contents.any { GROUP_ACTION.containsMatchIn(stripCountPrefix(it)) }) return true
+        return contents.mapNotNull { namePrefix(it) }.distinct().size >= 2
+    }
+
     data class Cleaned(val sender: String?, val content: String)
+
+    /** 只处理「谁在群聊中发了什么」这一类；不依赖会话是否已判群 */
+    fun cleanAction(peerName: String, content: String): Cleaned? {
+        val text = stripCountPrefix(content)
+        val m = GROUP_ACTION.matchEntire(text) ?: return null
+        val who = m.groupValues[1].trim()
+        val kind = m.groupValues[2].trim()
+        val ok = who.isNotEmpty() && who != peerName && who.none { it.isDigit() } && who !in LABELS
+        return if (ok) Cleaned(who, ACTION_KIND[kind] ?: "[$kind]") else null
+    }
 
     /**
      * @param isGroup 只有群聊才把 `名字: 内容` 拆回发送者；单聊里的「会议地点：A 座」不动。
@@ -31,6 +79,9 @@ object MessageSanitizer {
     fun clean(peerName: String, sender: String, content: String, isGroup: Boolean): Cleaned {
         var text = stripCountPrefix(content)
         if (text.isEmpty()) return Cleaned(null, text)
+
+        // 「陈英钿在群聊中发了一个表情」：无冒号，但发送者明确，且只可能来自群聊
+        cleanAction(peerName, content)?.let { return it }
 
         val isUnsenderd = sender.isBlank() || sender == peerName
         if (isGroup && isUnsenderd) {
@@ -52,3 +103,4 @@ object MessageSanitizer {
         return Cleaned(null, text)
     }
 }
+

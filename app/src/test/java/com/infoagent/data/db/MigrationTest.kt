@@ -118,6 +118,38 @@ class MigrationTest {
                 "source,app_source,dedup_key,recalled,archived,flagged) " +
                 "VALUES('群A','群A','群A','IN','text','[273条]淑芬姐: [动画表情]',1000,1000,1000,'wechat','wechat','mig-d1',0,0,0)",
         )
+        raw.execSQL("INSERT INTO conversation(peer_id,name,is_group,last_ts,priority,muted) VALUES('误判群','误判群',0,2000,0,0)")
+        raw.execSQL(
+            "INSERT INTO wechat_message(peer_id,peer_name,sender,direction,msg_type,content,ts,first_ts,last_ts," +
+                "source,app_source,dedup_key,recalled,archived,flagged) " +
+                "VALUES('误判群','误判群','钅','IN','text','在吗',2000,2000,2000,'wechat','wechat','mig-d2',0,0,0)",
+        )
+        raw.execSQL(
+            "INSERT INTO wechat_message(peer_id,peer_name,sender,direction,msg_type,content,ts,first_ts,last_ts," +
+                "source,app_source,dedup_key,recalled,archived,flagged) " +
+                "VALUES('误判群','误判群','误判群','IN','text','钅: 在吗',2010,2010,2010,'wechat','wechat','mig-d3',0,0,0)",
+        )
+        raw.execSQL("INSERT INTO conversation(peer_id,name,is_group,last_ts,priority,muted) VALUES('表情群','表情群',0,3000,0,0)")
+        raw.execSQL(
+            "INSERT INTO wechat_message(peer_id,peer_name,sender,direction,msg_type,content,ts,first_ts,last_ts," +
+                "source,app_source,dedup_key,recalled,archived,flagged) " +
+                "VALUES('表情群','表情群','表情群','IN','text','彬: 格调好',3000,3000,3000,'wechat','wechat','mig-d4',0,0,0)",
+        )
+        raw.execSQL(
+            "INSERT INTO wechat_message(peer_id,peer_name,sender,direction,msg_type,content,ts,first_ts,last_ts," +
+                "source,app_source,dedup_key,recalled,archived,flagged) " +
+                "VALUES('表情群','表情群','表情群','IN','text','陈英钿: 下星期5一节课',3010,3010,3010,'wechat','wechat','mig-d5',0,0,0)",
+        )
+        raw.execSQL(
+            "INSERT INTO wechat_message(peer_id,peer_name,sender,direction,msg_type,content,ts,first_ts,last_ts," +
+                "source,app_source,dedup_key,recalled,archived,flagged) " +
+                "VALUES('表情群','表情群','表情群','IN','text','钅: 在吗',3020,3020,3020,'wechat','wechat','mig-d6',0,0,0)",
+        )
+        raw.execSQL(
+            "INSERT INTO wechat_message(peer_id,peer_name,sender,direction,msg_type,content,ts,first_ts,last_ts," +
+                "source,app_source,dedup_key,recalled,archived,flagged) " +
+                "VALUES('表情群','表情群','表情群','IN','text','钅在群聊中发了一个表情',3030,3030,3030,'wechat','wechat','mig-d7',0,0,0)",
+        )
         raw.execSQL("CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY, identity_hash TEXT)")
         raw.execSQL("INSERT OR REPLACE INTO room_master_table (id, identity_hash) VALUES(42, '$identity')")
         raw.version = 1
@@ -171,6 +203,45 @@ class MigrationTest {
                 assertEquals("淑芬姐", c.getString(0))
                 assertEquals("[动画表情]", c.getString(1))
             }
+
+            // v7→v8：被误标成单聊的群（sender 落成群名）应改回群，并把人名拆出来
+            opened.openHelper.readableDatabase.query(
+                "SELECT is_group FROM conversation WHERE peer_id = '误判群'",
+            ).use { c ->
+                assertTrue(c.moveToFirst())
+                assertEquals("应被修正为群聊", 1, c.getInt(0))
+            }
+            opened.openHelper.readableDatabase.query(
+                "SELECT sender, content FROM wechat_message WHERE dedup_key = 'mig-d3'",
+            ).use { c ->
+                assertTrue(c.moveToFirst())
+                assertEquals("钅", c.getString(0))
+                assertEquals("在吗", c.getString(1))
+            }
+
+            // v8→v9：sender 全是群名、但正文有多个人名前缀的会话，也要补判成群
+            opened.openHelper.readableDatabase.query(
+                "SELECT is_group FROM conversation WHERE peer_id = '表情群'",
+            ).use { c ->
+                assertTrue(c.moveToFirst())
+                assertEquals(1, c.getInt(0))
+            }
+            opened.openHelper.readableDatabase.query(
+                "SELECT sender, content FROM wechat_message WHERE dedup_key = 'mig-d5'",
+            ).use { c ->
+                assertTrue(c.moveToFirst())
+                assertEquals("陈英钿", c.getString(0))
+                assertEquals("下星期5一节课", c.getString(1))
+            }
+
+            // v9→v10：「谁在群聊中发了什么」这类无冒号行，sender 也要改成人名
+            opened.openHelper.readableDatabase.query(
+                "SELECT sender, content FROM wechat_message WHERE dedup_key = 'mig-d7'",
+            ).use { c ->
+                assertTrue(c.moveToFirst())
+                assertEquals("钅", c.getString(0))
+                assertEquals("[表情]", c.getString(1))
+            }
         } finally {
             opened.close()
             file.delete()
@@ -203,6 +274,38 @@ class MigrationTest {
                 "VALUES ('HABIT', '健身', '每周健身两次', 50, 1, 0, 1700000000000, '', NULL, 'ACTIVE', 1700000000000, 1700000000000)",
         )
         val identity = schema5.getJSONObject("database").getString("identityHash")
+        raw.execSQL("INSERT INTO conversation(peer_id,name,is_group,last_ts,priority,muted) VALUES('误判群','误判群',0,2000,0,0)")
+        raw.execSQL(
+            "INSERT INTO wechat_message(peer_id,peer_name,sender,direction,msg_type,content,ts,first_ts,last_ts," +
+                "source,app_source,dedup_key,recalled,archived,flagged) " +
+                "VALUES('误判群','误判群','钅','IN','text','在吗',2000,2000,2000,'wechat','wechat','mig-d2',0,0,0)",
+        )
+        raw.execSQL(
+            "INSERT INTO wechat_message(peer_id,peer_name,sender,direction,msg_type,content,ts,first_ts,last_ts," +
+                "source,app_source,dedup_key,recalled,archived,flagged) " +
+                "VALUES('误判群','误判群','误判群','IN','text','钅: 在吗',2010,2010,2010,'wechat','wechat','mig-d3',0,0,0)",
+        )
+        raw.execSQL("INSERT INTO conversation(peer_id,name,is_group,last_ts,priority,muted) VALUES('表情群','表情群',0,3000,0,0)")
+        raw.execSQL(
+            "INSERT INTO wechat_message(peer_id,peer_name,sender,direction,msg_type,content,ts,first_ts,last_ts," +
+                "source,app_source,dedup_key,recalled,archived,flagged) " +
+                "VALUES('表情群','表情群','表情群','IN','text','彬: 格调好',3000,3000,3000,'wechat','wechat','mig-d4',0,0,0)",
+        )
+        raw.execSQL(
+            "INSERT INTO wechat_message(peer_id,peer_name,sender,direction,msg_type,content,ts,first_ts,last_ts," +
+                "source,app_source,dedup_key,recalled,archived,flagged) " +
+                "VALUES('表情群','表情群','表情群','IN','text','陈英钿: 下星期5一节课',3010,3010,3010,'wechat','wechat','mig-d5',0,0,0)",
+        )
+        raw.execSQL(
+            "INSERT INTO wechat_message(peer_id,peer_name,sender,direction,msg_type,content,ts,first_ts,last_ts," +
+                "source,app_source,dedup_key,recalled,archived,flagged) " +
+                "VALUES('表情群','表情群','表情群','IN','text','钅: 在吗',3020,3020,3020,'wechat','wechat','mig-d6',0,0,0)",
+        )
+        raw.execSQL(
+            "INSERT INTO wechat_message(peer_id,peer_name,sender,direction,msg_type,content,ts,first_ts,last_ts," +
+                "source,app_source,dedup_key,recalled,archived,flagged) " +
+                "VALUES('表情群','表情群','表情群','IN','text','钅在群聊中发了一个表情',3030,3030,3030,'wechat','wechat','mig-d7',0,0,0)",
+        )
         raw.execSQL("CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY, identity_hash TEXT)")
         raw.execSQL("INSERT OR REPLACE INTO room_master_table (id, identity_hash) VALUES(42, '$identity')")
         raw.version = 5
@@ -230,3 +333,5 @@ class MigrationTest {
     private fun readResource(path: String): String =
         javaClass.classLoader!!.getResourceAsStream(path)!!.bufferedReader().use { it.readText() }
 }
+
+

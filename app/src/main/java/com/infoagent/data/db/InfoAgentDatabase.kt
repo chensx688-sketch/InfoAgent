@@ -35,7 +35,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         BriefSliceEntity::class,
         EnrichCacheEntity::class,
     ],
-    version = 7,
+    version = 10,
     exportSchema = true,
 )
 abstract class InfoAgentDatabase : RoomDatabase() {
@@ -212,6 +212,131 @@ abstract class InfoAgentDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v7→v8：修复「群被当成人」。
+         * 群通知带 `[N条]` 时旧版没记下这个证据，会话被标成非群、sender 落成群名。
+         * 这里用「同一会话出现过多个不同发送者」作为可靠证据：标回群，并把仍是群名的行拆出人名。
+         */
+        val MIGRATION_7_8 = object : androidx.room.migration.Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                data class Row(
+                    val id: Long,
+                    val peerName: String,
+                    val sender: String,
+                    val content: String,
+                    val direction: String,
+                    val isGroup: Long,
+                )
+
+                val rows = mutableListOf<Row>()
+                db.query(
+                    "SELECT m.id, m.peer_name, m.sender, m.content, m.direction, IFNULL(c.is_group, 0) " +
+                        "FROM wechat_message m LEFT JOIN conversation c ON c.peer_id = m.peer_id",
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        rows += Row(
+                            c.getLong(0), c.getString(1).orEmpty(), c.getString(2).orEmpty(),
+                            c.getString(3).orEmpty(), c.getString(4).orEmpty(), c.getLong(5),
+                        )
+                    }
+                }
+                rows.groupBy { it.peerName }.forEach { (peerName, groupRows) ->
+                    val distinctSenders = groupRows
+                        .filter { it.direction != "OUT" && it.sender.isNotBlank() && it.sender != peerName }
+                        .map { it.sender }
+                        .distinct()
+                    val isGroup = groupRows.first().isGroup == 1L || distinctSenders.isNotEmpty()
+                    if (!isGroup) return@forEach
+
+                    db.execSQL("UPDATE conversation SET is_group = 1 WHERE peer_id = ?", arrayOf(peerName))
+                    groupRows.forEach { r ->
+                        val cleaned = com.infoagent.data.util.MessageSanitizer.clean(
+                            peerName = r.peerName,
+                            sender = r.sender,
+                            content = r.content,
+                            isGroup = true,
+                        )
+                        val nextSender = cleaned.sender ?: r.sender
+                        if (nextSender != r.sender || cleaned.content != r.content) {
+                            db.execSQL(
+                                "UPDATE wechat_message SET sender = ?, content = ? WHERE id = ?",
+                                arrayOf(nextSender, cleaned.content, r.id),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        /**
+         * v8→v9：历史数据里 sender 全落成群名、但正文有明显人名前缀的会话（标题表情被系统截断等），
+         * 用「正文出现 ≥2 个不同人名前缀」补判成群，并拆出 sender。
+         */
+        val MIGRATION_8_9 = object : androidx.room.migration.Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                data class Row(val id: Long, val peerName: String, val sender: String, val content: String, val direction: String)
+
+                val rows = mutableListOf<Row>()
+                db.query(
+                    "SELECT m.id, m.peer_name, m.sender, m.content, m.direction " +
+                        "FROM wechat_message m",
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        rows += Row(c.getLong(0), c.getString(1).orEmpty(), c.getString(2).orEmpty(), c.getString(3).orEmpty(), c.getString(4).orEmpty())
+                    }
+                }
+                rows.groupBy { it.peerName }.forEach { (peerName, groupRows) ->
+                    val senders = groupRows.filter { it.direction != "OUT" }.map { it.sender }
+                    val contents = groupRows.map { it.content }
+                    val isGroup = com.infoagent.data.util.MessageSanitizer.looksLikeGroup(peerName, senders, contents)
+                    if (!isGroup) return@forEach
+
+                    db.execSQL("UPDATE conversation SET is_group = 1 WHERE peer_id = ?", arrayOf(peerName))
+                    groupRows.forEach { r ->
+                        val cleaned = com.infoagent.data.util.MessageSanitizer.clean(r.peerName, r.sender, r.content, true)
+                        val nextSender = cleaned.sender ?: r.sender
+                        if (nextSender != r.sender || cleaned.content != r.content) {
+                            db.execSQL(
+                                "UPDATE wechat_message SET sender = ?, content = ? WHERE id = ?",
+                                arrayOf(nextSender, cleaned.content, r.id),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        /**
+         * v9→v10：补「谁在群聊中发了一个表情」这类无冒号行——sender 仍是群名，但正文已指名发送者。
+         */
+        val MIGRATION_9_10 = object : androidx.room.migration.Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                data class Row(val id: Long, val peerName: String, val sender: String, val content: String)
+
+                val rows = mutableListOf<Row>()
+                db.query("SELECT id, peer_name, sender, content FROM wechat_message").use { c ->
+                    while (c.moveToNext()) {
+                        rows += Row(c.getLong(0), c.getString(1).orEmpty(), c.getString(2).orEmpty(), c.getString(3).orEmpty())
+                    }
+                }
+                val actionPeers = mutableSetOf<String>()
+                rows.forEach { r ->
+                    val cleaned = com.infoagent.data.util.MessageSanitizer.cleanAction(r.peerName, r.content) ?: return@forEach
+                    val nextSender = cleaned.sender ?: r.sender
+                    if (nextSender != r.sender || cleaned.content != r.content) {
+                        db.execSQL(
+                            "UPDATE wechat_message SET sender = ?, content = ? WHERE id = ?",
+                            arrayOf(nextSender, cleaned.content, r.id),
+                        )
+                        actionPeers += r.peerName
+                    }
+                }
+                actionPeers.forEach {
+                    db.execSQL("UPDATE conversation SET is_group = 1 WHERE peer_id = ?", arrayOf(it))
+                }
+            }
+        }
+
         /** 统一入口：任何 builder 都必须挂 FTS 建表 Callback（P0-1） */
         fun build(context: Context, name: String): InfoAgentDatabase =
             Room.databaseBuilder(
@@ -219,7 +344,7 @@ abstract class InfoAgentDatabase : RoomDatabase() {
                 InfoAgentDatabase::class.java,
                 name,
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
                 .addCallback(Callback)
                 .build()
 
@@ -242,3 +367,6 @@ abstract class InfoAgentDatabase : RoomDatabase() {
         }
     }
 }
+
+
+

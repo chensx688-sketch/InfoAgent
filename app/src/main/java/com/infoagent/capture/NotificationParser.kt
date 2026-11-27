@@ -76,6 +76,9 @@ object NotificationParser {
         "被移出", "群公告", "你有一条新消息", "对方正在输入",
     )
 
+    /** 微信群通知的「[18条]」前缀：微信只对群聊加，作为群聊证据 */
+    private val COUNT_PREFIX_LINE = Regex("""^\s*\[\s*\d+\s*条\s*\]""")
+
     private val TYPE_PLACEHOLDERS = mapOf(
         "[图片]" to "image",
         "[语音]" to "voice",
@@ -100,7 +103,9 @@ object NotificationParser {
         if (peerName.isEmpty()) return ParseOutcome.Ignored
 
         var body = (raw.bigText?.takeIf { it.isNotBlank() } ?: raw.text?.takeIf { it.isNotBlank() }).orEmpty()
-        // 微信群通知自带「[273条]」计数前缀，先剥掉再做后续解析
+        // 微信群通知自带「[18条]」计数前缀；微信只对群聊加这个前缀，因此它本身是群聊证据
+        val countPrefixed = body.split('\n', '\r').any { COUNT_PREFIX_LINE.containsMatchIn(it) }
+        // 先剥掉计数前缀再做后续解析
         body = body.split('\n', '\r')
             .joinToString("\n") { MessageSanitizer.stripCountPrefix(it) }
             .trim()
@@ -139,6 +144,7 @@ object NotificationParser {
 
         val prefixes = distinctPrefixes(lines)
         // B2（收紧后可纠错）：群聊证据 =
+        //  0) 通知带「[N条]」计数前缀（微信只对群聊加）；
         //  1) 系统/会话表已判群；
         //  2) 历史发送者与本次前缀有交集，且并集 ≥2；
         //  3) 并集累计 ≥3 个不同人名。
@@ -147,7 +153,8 @@ object NotificationParser {
         val history = raw.knownSenders.filterNot { it.isBlank() || it.length > 12 }
         val union = (history + prefixes).toSet()
         val historyHits = prefixes.intersect(history.toSet())
-        val groupEvidence = raw.knownGroup ||
+        val groupEvidence = countPrefixed ||
+            raw.knownGroup ||
             (historyHits.isNotEmpty() && union.size >= 2) ||
             union.size >= 3
         val suspectedMultiSender = prefixes.size >= 2
@@ -213,3 +220,4 @@ object NotificationParser {
         return if (messages.isEmpty()) ParseOutcome.Ignored else ParseOutcome.Messages(messages)
     }
 }
+

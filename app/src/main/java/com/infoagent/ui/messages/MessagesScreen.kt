@@ -527,10 +527,19 @@ private fun MessageDetail(
     val showJumpToLatest by remember { derivedStateOf { listState.firstVisibleItemIndex > 2 } }
     val scope = rememberCoroutineScope()
 
+    // 会话被误标成单聊时：不同发送者、或正文里 ≥2 个人名前缀，就按群聊渲染
+    val effectiveGroup = remember(messages, isGroup, peerName) {
+        isGroup || com.infoagent.data.util.MessageSanitizer.looksLikeGroup(
+            peerName = peerName,
+            senders = messages.filter { it.direction != "OUT" }.map { it.sender },
+            contents = messages.map { it.content },
+        )
+    }
+
     // 历史数据可能带着微信自带的 `[N条]` 前缀（迁移前入库），渲染前再兜底清洗一次
-    val displayMessages = remember(messages, isGroup) {
+    val displayMessages = remember(messages, effectiveGroup) {
         messages.map { m ->
-            val cleaned = com.infoagent.data.util.MessageSanitizer.clean(m.peerName, m.sender, m.content, isGroup)
+            val cleaned = com.infoagent.data.util.MessageSanitizer.clean(m.peerName, m.sender, m.content, effectiveGroup)
             if (cleaned.sender != null || cleaned.content != m.content) {
                 m.copy(sender = cleaned.sender ?: m.sender, content = cleaned.content)
             } else {
@@ -540,7 +549,7 @@ private fun MessageDetail(
     }
 
     // 分组规则在 ChatRows 里（有测试）；这里只负责把「时间升序的行」反过来喂给 reverseLayout
-    val rows = remember(displayMessages, isGroup) { ChatRows.build(displayMessages, isGroup).asReversed() }
+    val rows = remember(displayMessages, effectiveGroup) { ChatRows.build(displayMessages, effectiveGroup).asReversed() }
     val summary = remember(displayMessages) {
         val last = displayMessages.maxByOrNull { it.ts }
         if (last == null) "还没有消息" else "已加载 ${displayMessages.size} 条 · 最近 ${TimeFormat.clock(last.ts)}"
