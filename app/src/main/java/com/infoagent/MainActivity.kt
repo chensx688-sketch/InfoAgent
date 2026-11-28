@@ -161,7 +161,7 @@ fun InfoAgentAppUi(initialPage: Int = 0) {
     var selected by rememberSaveable { mutableIntStateOf(initialPage) }
     // B7：点通知带的 open=agent/memo/messages 落到对应页
     androidx.compose.runtime.LaunchedEffect(initialPage) {
-        if (initialPage in 0..2) selected = initialPage
+        if (initialPage in 0..3) selected = initialPage
     }
 
     val navItems = listOf(

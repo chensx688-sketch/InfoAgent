@@ -1,3 +1,7 @@
+## 1.6.1 (2026-11-29)
+
+- 修复 `open=settings` 深链被忽略（0..2 改为 0..3）。
+- OTA 端到端自测版本（无业务改动）。
 ## 1.6.0 (2026-11-29) — 云端更新与状态
 
 - **OTA**：读 GitHub raw 更新清单 → 下载 Release APK → 校验 SHA-256 与签名 → 拉起系统安装器；不做静默安装。
@@ -415,6 +419,7 @@
 - 阶段 2 进行中：24 表 Room 实体（@ColumnInfo 蛇形列名=§7 DDL）、五大 DAO、MessageFtsStore（应用层 bigram 写入，P0-1）、DedupKeys/DayBoundary、P2-19 资产（time_patterns/memory_synonyms/qq_parse_cases）、JVM+Robolectric 单测基建。
 - 有意延迟（随对应阶段随类声明，避免空类占位）：NotificationListener / Worker / 前台服务等组件声明。
 - 图标暂用 vector drawable（阶段 9 更换正式图标）。
+
 
 
 
