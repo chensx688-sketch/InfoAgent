@@ -1,3 +1,9 @@
+## 1.5.4 (2026-11-29) — 结构治理批次 1+2
+
+- **agent ⇄ remind 环拆除**：`AutoMemoWorker` 不再直接调 `remind.NotificationChannels`，改为 `agent.MemoNotifier` 接口。
+- **agent → island 倒置拆除**：通知工厂/岛路由移到 `remind.RemindMemoNotifier`，由 `InfoAgentApp` 注入；agent 不 import remind/island。
+- **护栏**：新增 `DependencyDirectionTest`，扫描 agent 源码，禁止再出现 remind/island 依赖。
+- 测试：235 项全绿。
 ## 1.5.3 (2026-11-28) — 结构化采集（EXTRA_MESSAGES）+ 群名/发送者纠正
 
 - **P0 结构化解析**：读 `EXTRA_MESSAGES` 的 `text/sender/time`，一条就是一条：多行不再拆、重复不再吞、连发各用各的时间；为空自动回退文本路径。
@@ -402,6 +408,7 @@
 - 阶段 2 进行中：24 表 Room 实体（@ColumnInfo 蛇形列名=§7 DDL）、五大 DAO、MessageFtsStore（应用层 bigram 写入，P0-1）、DedupKeys/DayBoundary、P2-19 资产（time_patterns/memory_synonyms/qq_parse_cases）、JVM+Robolectric 单测基建。
 - 有意延迟（随对应阶段随类声明，避免空类占位）：NotificationListener / Worker / 前台服务等组件声明。
 - 图标暂用 vector drawable（阶段 9 更换正式图标）。
+
 
 
 

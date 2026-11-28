@@ -19,7 +19,7 @@ class AutoMemoWorker(context: Context, params: WorkerParameters) : CoroutineWork
     override suspend fun doWork(): Result {
         val db = InfoAgentDatabase.get(applicationContext)
         val settings = SettingsRepository(applicationContext)
-        com.infoagent.remind.NotificationChannels.ensure(applicationContext)
+        MemoNotifierHolder.current?.ensureChannels()
         val pipeline = AutoMemoPipeline(db, OpenAiCompatibleClient(), { settings.config() })
         // B2：与简报/记忆共用 agent_lock，拿不到锁说明有任务在跑 → 稍后重试
         val owner = "automemo-" + java.util.UUID.randomUUID()
@@ -33,24 +33,12 @@ class AutoMemoWorker(context: Context, params: WorkerParameters) : CoroutineWork
                         "TEMP",
                     ).lastOrNull { it.id == outcome.memoIds.first() }
                     val conv = memo?.sourceConv ?: "微信"
-                    if (androidx.core.app.NotificationManagerCompat.from(applicationContext)
-                            .areNotificationsEnabled()
-                    ) {
-                        val factory = com.infoagent.island.NotificationFactory(applicationContext, db.scheduleDao())
-                        val (id, builder) = factory.buildAutoMemo(outcome.memoIds.first(), outcome.count, conv)
-                        com.infoagent.island.IslandRouter.decorate(
-                            applicationContext,
-                            builder,
-                            com.infoagent.island.IslandPayload(
-                                key = "automemo-${outcome.memoIds.first()}",
-                                title = "✦ AI 待办",
-                                content = "从「$conv」整理出 ${outcome.count} 条",
-                                deepLink = com.infoagent.island.IslandIntents.openApp(applicationContext, "memo"),
-                            ),
-                        )
-                        androidx.core.app.NotificationManagerCompat.from(applicationContext)
-                            .notify(id, builder.build())
-                    }
+                    // 展示细节（渠道/通知/岛）交给外层实现，agent 不再依赖 island/remind
+                    MemoNotifierHolder.current?.onMemoCreated(
+                        memoId = outcome.memoIds.first(),
+                        count = outcome.count,
+                        conversation = conv,
+                    )
                 }
                 Result.success()
             }

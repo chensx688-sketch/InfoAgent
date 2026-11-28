@@ -35,8 +35,8 @@ android {
         applicationId = "com.infoagent"
         minSdk = 26
         targetSdk = 35
-        versionCode = 36
-        versionName = "1.5.3"
+        versionCode = 37
+        versionName = "1.5.4"
         vectorDrawables { useSupportLibrary = true }
     }
 
@@ -96,6 +96,7 @@ ksp {
     // Room 导出 schema，供迁移链测试与 CI 契约校验
     arg("room.schemaLocation", "$projectDir/schemas")
 }
+
 
 
 
