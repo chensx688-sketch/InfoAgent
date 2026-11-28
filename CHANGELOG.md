@@ -1,3 +1,10 @@
+## 1.6.0 (2026-11-29) — 云端更新与状态
+
+- **OTA**：读 GitHub raw 更新清单 → 下载 Release APK → 校验 SHA-256 与签名 → 拉起系统安装器；不做静默安装。
+- **状态上报（可选）**：健康快照（版本/监听是否在线/最近入库/今日条数/最近结果）写 GitHub Gist 或 Webhook；token 存本机加密区，默认关闭。
+- **每日任务**：`CloudWorker` 检查更新（新版本发通知）并上报；设置页新增「云端更新与状态」。
+- 新增 `REQUEST_INSTALL_PACKAGES` + FileProvider（仅暴露缓存 updates 目录）。
+- 测试：云端协议/清单/校验/Gist/Webhook 用例。
 ## 1.5.4 (2026-11-29) — 结构治理批次 1+2
 
 - **agent ⇄ remind 环拆除**：`AutoMemoWorker` 不再直接调 `remind.NotificationChannels`，改为 `agent.MemoNotifier` 接口。
@@ -408,6 +415,7 @@
 - 阶段 2 进行中：24 表 Room 实体（@ColumnInfo 蛇形列名=§7 DDL）、五大 DAO、MessageFtsStore（应用层 bigram 写入，P0-1）、DedupKeys/DayBoundary、P2-19 资产（time_patterns/memory_synonyms/qq_parse_cases）、JVM+Robolectric 单测基建。
 - 有意延迟（随对应阶段随类声明，避免空类占位）：NotificationListener / Worker / 前台服务等组件声明。
 - 图标暂用 vector drawable（阶段 9 更换正式图标）。
+
 
 
 

@@ -1,0 +1,288 @@
+package com.infoagent.ui.agent
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import com.infoagent.BuildConfig
+import com.infoagent.cloud.ApkUpdater
+import com.infoagent.cloud.HealthCollector
+import com.infoagent.cloud.HealthReporter
+import com.infoagent.cloud.InstallResult
+import com.infoagent.cloud.ReportMode
+import com.infoagent.cloud.UpdateCheck
+import com.infoagent.cloud.UpdateChecker
+import com.infoagent.cloud.UpdateInfo
+import com.infoagent.data.settings.CloudSettings
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * 云端更新与状态：
+ * - OTA：GitHub raw 清单 → Release APK → 校验 SHA/签名 → 拉起系统安装器；
+ * - 状态：Gist 或 Webhook（默认关闭；raw 只读，写状态必须给可写端点）。
+ * 不做静默安装——Android 必须由用户确认，本模块只负责把正确的包送到安装器。
+ */
+@Composable
+internal fun CloudSettingsSection(context: android.content.Context) {
+    val scope = rememberCoroutineScope()
+    val settings = remember { CloudSettings(context.applicationContext) }
+    val updater = remember { ApkUpdater(context.applicationContext) }
+
+    var enabled by remember { mutableStateOf(false) }
+    var manifestUrl by remember { mutableStateOf("") }
+    var mode by remember { mutableStateOf(ReportMode.NONE) }
+    var reportUrl by remember { mutableStateOf("") }
+    var gistId by remember { mutableStateOf("") }
+    var token by remember { mutableStateOf("") }
+    var hint by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var progress by remember { mutableStateOf(0) }
+    var available by remember { mutableStateOf<UpdateInfo?>(null) }
+    var lastCheck by remember { mutableStateOf("") }
+    var lastReport by remember { mutableStateOf("") }
+
+    LaunchedEffect(Unit) {
+        enabled = settings.enabled()
+        manifestUrl = settings.manifestUrl()
+        mode = settings.reportMode()
+        reportUrl = settings.reportUrl()
+        gistId = settings.gistId()
+        token = if (settings.token().isBlank()) "" else "已保存"
+        lastCheck = settings.lastCheck()
+        lastReport = settings.lastReport()
+    }
+
+    fun persist() {
+        settings.save(
+            enabled = enabled,
+            manifestUrl = manifestUrl,
+            mode = mode,
+            reportUrl = reportUrl,
+            gistId = gistId,
+            token = token.takeIf { it != "已保存" },
+        )
+    }
+
+    fun stamp(ts: Long): String = if (ts <= 0) "从未" else
+        SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(ts))
+
+    Text("云端更新与状态", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+    Text(
+        "更新走 GitHub Release：应用只读清单、校验 SHA-256 与签名后拉起系统安装器，" +
+            "不会静默安装。状态上报默认关闭；raw 清单是只读的，要云端看到状态需填 Gist/Webhook。",
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(top = 2.dp),
+    )
+
+    Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Switch(checked = enabled, onCheckedChange = { enabled = it })
+        Spacer(Modifier.width(8.dp))
+        Text(if (enabled) "每日自动检查更新" else "未开启（仍可手动检查）", style = MaterialTheme.typography.bodySmall)
+    }
+
+    OutlinedTextField(
+        value = manifestUrl,
+        onValueChange = { manifestUrl = it },
+        label = { Text("更新清单地址") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+    )
+
+    Text(
+        "当前版本 ${BuildConfig.VERSION_NAME}（${BuildConfig.VERSION_CODE}）",
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(top = 6.dp),
+    )
+
+    Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Button(enabled = !busy, onClick = {
+            persist()
+            hint = "已保存"
+        }) { Text("保存") }
+        Spacer(Modifier.width(10.dp))
+        OutlinedButton(enabled = !busy, onClick = {
+            persist()
+            scope.launch {
+                busy = true
+                hint = "正在检查…"
+                val result = withContext(Dispatchers.IO) {
+                    UpdateChecker().check(manifestUrl, BuildConfig.VERSION_CODE)
+                }
+                busy = false
+                when (result) {
+                    is UpdateCheck.Available -> {
+                        available = result.info
+                        hint = "发现 ${result.info.versionName}：${result.info.notes.ifBlank { "可下载安装" }}"
+                    }
+                    UpdateCheck.Latest -> {
+                        available = null
+                        hint = "已是最新版本"
+                    }
+                    is UpdateCheck.Failed -> {
+                        available = null
+                        hint = result.reason
+                    }
+                }
+                settings.setLastCheck(hint.orEmpty())
+                lastCheck = hint.orEmpty()
+            }
+        }) { Text("检查更新") }
+    }
+
+    available?.let { info ->
+        Button(
+            enabled = !busy,
+            onClick = {
+                scope.launch {
+                    busy = true
+                    progress = 0
+                    hint = "正在下载 ${info.versionName}…"
+                    val file = withContext(Dispatchers.IO) {
+                        updater.download(info) { progress = it }
+                    }
+                    busy = false
+                    file.fold(
+                        onSuccess = {
+                            when (val r = updater.install(it)) {
+                                InstallResult.Started -> hint = "已拉起系统安装器，请确认安装"
+                                InstallResult.NeedPermission -> {
+                                    hint = "需要允许「安装未知应用」，已打开设置；授权后回来再点安装"
+                                    updater.openInstallPermissionSettings()
+                                }
+                                is InstallResult.Failed -> hint = r.reason
+                            }
+                        },
+                        onFailure = { e -> hint = e.message?.take(120) ?: "下载失败" },
+                    )
+                }
+            },
+            modifier = Modifier.padding(top = 8.dp),
+        ) {
+            Text(if (busy && progress in 0..99) "下载中 $progress%" else "下载并安装 ${info.versionName}")
+        }
+    }
+
+    Text("状态上报（可选）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 14.dp))
+    Text(
+        "Gist：用户自己的 fine-grained token（gist 权限）+ Gist ID；Webhook：任意接受 JSON 的地址。" +
+            "token 只存本机加密区，不导出。",
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(top = 2.dp),
+    )
+
+    Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterChip(selected = mode == ReportMode.NONE, onClick = { mode = ReportMode.NONE }, label = { Text("关闭") })
+        FilterChip(selected = mode == ReportMode.WEBHOOK, onClick = { mode = ReportMode.WEBHOOK }, label = { Text("Webhook") })
+        FilterChip(selected = mode == ReportMode.GIST, onClick = { mode = ReportMode.GIST }, label = { Text("Gist") })
+    }
+
+    if (mode == ReportMode.WEBHOOK) {
+        OutlinedTextField(
+            value = reportUrl,
+            onValueChange = { reportUrl = it },
+            label = { Text("Webhook 地址") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+        )
+    }
+    if (mode == ReportMode.GIST) {
+        OutlinedTextField(
+            value = gistId,
+            onValueChange = { gistId = it },
+            label = { Text("Gist ID") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+        )
+    }
+    if (mode != ReportMode.NONE) {
+        OutlinedTextField(
+            value = token,
+            onValueChange = { token = it },
+            label = { Text(if (mode == ReportMode.GIST) "GitHub token（gist 权限）" else "Bearer token（可选）") },
+            singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+        )
+        Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Button(enabled = !busy, onClick = {
+                persist()
+                scope.launch {
+                    busy = true
+                    hint = "正在上报…"
+                    val result = runCatching {
+                        val snapshot = HealthCollector.collect(context.applicationContext)
+                        HealthReporter().report(settings.reportConfig(), snapshot)
+                    }.getOrElse { Result.failure(it) }
+                    busy = false
+                    val text = result.fold(
+                        onSuccess = { it },
+                        onFailure = { "上报失败：${it.message?.take(80)}" },
+                    )
+                    settings.setLastReport(text)
+                    lastReport = text
+                    hint = text
+                }
+            }) { Text("立即上报") }
+        }
+    }
+
+    if (lastCheck.isNotBlank()) {
+        Text(
+            "上次检查：$lastCheck（${stamp(settings.lastCheckAt())}）",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 6.dp),
+        )
+    }
+    if (lastReport.isNotBlank()) {
+        Text(
+            "上次上报：$lastReport（${stamp(settings.lastReportAt())}）",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 2.dp),
+        )
+    }
+    hint?.let {
+        Text(
+            it,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(top = 6.dp),
+        )
+    }
+    Spacer(Modifier.height(8.dp))
+}

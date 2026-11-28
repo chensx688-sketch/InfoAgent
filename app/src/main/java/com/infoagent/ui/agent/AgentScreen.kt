@@ -398,6 +398,7 @@ private fun SettingsTab(
 
         Spacer(Modifier.height(20.dp))
         EnrichSettingsSection(context)
+            CloudSettingsSection(context)
 
         Spacer(Modifier.height(20.dp))
         Text("权限状态", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)

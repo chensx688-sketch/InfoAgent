@@ -11,6 +11,7 @@ object NotificationChannels {
     const val KEY_TIME = "key_time_reminder"
     const val AUTO_MEMO = "auto_memo"
     const val CAPTURE = "capture_alive"
+    const val CLOUD = "cloud_update"
 
     fun ensure(context: Context) {
         val nm = context.getSystemService(NotificationManager::class.java) ?: return
@@ -30,6 +31,13 @@ object NotificationChannels {
         nm.createNotificationChannel(
             NotificationChannel(AUTO_MEMO, "AI 自动备忘", NotificationManager.IMPORTANCE_LOW).apply {
                 description = "AI 从消息里整理出待办时提示"
+            },
+        )
+        // 云端更新：每日检查一次，有新版本时提示
+        nm.createNotificationChannel(
+            NotificationChannel(CLOUD, "云端更新", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                description = "发现新版本时提示下载安装"
+                setShowBadge(true)
             },
         )
         // 采集保活：常驻但不打扰（无声、折叠、优先级最低），用户可一键关

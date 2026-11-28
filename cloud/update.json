@@ -1,0 +1,8 @@
+{
+  "versionCode": 38,
+  "versionName": "1.6.0",
+  "apkUrl": "https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.6.0/app-release.apk",
+  "sha256": "e8c6ab405f0b8f72df5650fe13d0562f5c34da4c4774c1b90402c6aed03eef37",
+  "notes": "云端更新（OTA）+ 状态上报（Gist/Webhook）；安装包已校验 SHA-256 与签名。",
+  "minSdk": 26
+}
