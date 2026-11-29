@@ -1,13 +1,14 @@
 {
-  "versionCode": 42,
-  "versionName": "1.6.4",
+  "versionCode": 43,
+  "versionName": "1.6.5",
   "apkUrls": [
-    "https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.6.4/app-release.apk",
-    "https://ghfast.top/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.6.4/app-release.apk",
-    "https://gh-proxy.com/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.6.4/app-release.apk",
-    "https://ghproxy.net/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.6.4/app-release.apk"
+    "https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.6.5/app-release.apk",
+    "https://ghfast.top/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.6.5/app-release.apk",
+    "https://gh-proxy.com/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.6.5/app-release.apk",
+    "https://ghproxy.net/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.6.5/app-release.apk"
   ],
-  "sha256": "ec9ad7f81a5b162acb020d5acbbfbc830ee127ea60a41f3ceca38e7723d7c409",
-  "notes": "前端第一批：返回键、现在线、空态时点、用量位置；设计 token/组件；拆 AgentScreen 与 MessagesScreen。",
-  "minSdk": 26
+  "sha256": "e3cf0cb416a0a90a5fb03e74871846bea9360f40f618a8c57319417ee7401d4a",
+  "notes": "1.6.5：检查单落地 + OTA 加固（渠道换 id、切页保状态、时间轴重排、消息页三段式、多源/断点续传/签名比对）。用原发布证书签名，可直接覆盖 1.6.4。",
+  "minSdk": 26,
+  "keyChange": false
 }
