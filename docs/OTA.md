@@ -114,3 +114,19 @@ git push origin v1.6.6
 | B. 只留本机分发 | 公网零暴露 | 删掉 `cloud/update.json` 的地址、关掉自动检查；只手动传 APK 给用户 |
 | C. 保持现状 | 已有 v1.6.0–1.6.4 一直公开 | 不改代码，仅重新发布 1.6.5 |
 | D. 先清历史 | 连已公开的 5 个 Release 一起撤 | 删 Release（tag 可留）；已下载过的无法回收 |
+## 七、私有仓库模式（当前策略）
+
+仓库协作者只有两个人（owner + 一位朋友），因此：
+
+1. **仓库必须转私有**：Settings → 底部 Danger Zone → Change visibility → Make private。
+   这一步只有 owner（chensx688-sketch）能做；本机登录的是协作者账号（write 权限），API 改可见性会返回 404。
+2. 转私有后：代码、Release、APK 只有两个登录账号能看到；匿名访问 github.com/<repo> 与
+   aw.githubusercontent.com/... 都变 404。
+3. 客户端要读私有内容，必须在 设置 → 云端更新与状态 → 更新令牌 里填一个**只读**令牌
+   （fine-grained PAT，仅 Contents: Read-only，只授权这一个仓库）。填了之后：
+   - 清单只走直连 aw.githubusercontent.com（jsDelivr / 加速前缀读不到私有仓库，已自动跳过）；
+   - 下载 APK 时带 Authorization，302 跳到对象存储时自动**摘掉**令牌（否则 S3 会判签名不匹配）。
+4. 令牌存 EncryptedSharedPreferences，不进导出/备份；换设备需重新填一次。
+5. 两人的令牌各自生成，不要互相传 —— 谁泄露就单独 revoke。
+
+> 如果以后想恢复「公开可下载」，把仓库改回 public 即可，客户端代码不用动（会自动回退到三源 + 镜像）。

@@ -16,6 +16,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -76,6 +77,7 @@ internal fun CloudSettingsSection(context: android.content.Context) {
     var pending by remember { mutableStateOf<java.io.File?>(null) }
     // 换签名的具体说明（下载校验阶段才发现）
     var keyChanged by remember { mutableStateOf<String?>(null) }
+    var updaterToken by remember { mutableStateOf("") }
 
     LaunchedEffect(Unit) {
         enabled = settings.enabled()
@@ -85,6 +87,7 @@ internal fun CloudSettingsSection(context: android.content.Context) {
         gistId = settings.gistId()
         token = if (settings.token().isBlank()) "" else "已保存"
         autoUpdate = settings.autoUpdate()
+        updaterToken = settings.updaterToken()
         lastCheck = settings.lastCheck()
         lastReport = settings.lastReport()
     }
@@ -148,6 +151,28 @@ internal fun CloudSettingsSection(context: android.content.Context) {
         modifier = Modifier.padding(top = 2.dp),
     )
 
+    // 仓库私有后必须有只读令牌才读得到清单；令牌只存本机加密区
+    OutlinedTextField(
+        value = updaterToken,
+        onValueChange = { updaterToken = it },
+        label = { Text("更新令牌（仓库私有时必填，read-only）") },
+        singleLine = true,
+        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+    )
+    Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        TextButton(enabled = !busy, onClick = {
+            settings.setUpdaterToken(updaterToken)
+            hint = if (updaterToken.isBlank()) "已清空更新令牌（仓库私有后无法更新）" else "更新令牌已保存"
+        }) { Text("保存令牌") }
+        Spacer(Modifier.width(6.dp))
+        Text(
+            if (updaterToken.isBlank()) "未填：只能读公开仓库" else "已填：清单只走直连 raw（jsDelivr 读不到私有内容）",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+
     Text(
         "当前版本 ${BuildConfig.VERSION_NAME}（${BuildConfig.VERSION_CODE}）",
         style = MaterialTheme.typography.labelSmall,
@@ -168,13 +193,14 @@ internal fun CloudSettingsSection(context: android.content.Context) {
                 hint = "正在检查…"
                 val trimmed = manifestUrl.trim()
                 // 没改过地址就用内置多源（国内网络下 jsDelivr/raw 有一个能通就够）
-                val urls = if (trimmed.isBlank() || trimmed == settings.manifestUrl()) {
-                    settings.manifestUrls()
-                } else {
-                    listOf(trimmed)
+                val token = settings.updaterToken()
+                val urls = when {
+                    trimmed.isNotBlank() && trimmed != settings.manifestUrl() -> listOf(trimmed)
+                    token.isNotBlank() -> com.infoagent.cloud.ManifestSources.forPrivateRepo()
+                    else -> settings.manifestUrls()
                 }
                 val result = withContext(Dispatchers.IO) {
-                    UpdateChecker().checkAny(urls, BuildConfig.VERSION_CODE)
+                    UpdateChecker(token = token).checkAny(urls, BuildConfig.VERSION_CODE)
                 }
                 busy = false
                 when (result) {
@@ -232,7 +258,7 @@ internal fun CloudSettingsSection(context: android.content.Context) {
                     progress = 0
                     hint = "正在下载 ${info.versionName}…（直连失败会自动换镜像）"
                     val file = withContext(Dispatchers.IO) {
-                        updater.download(info) { progress = it }
+                        ApkUpdater(context.applicationContext, token = settings.updaterToken()).download(info) { progress = it }
                     }
                     busy = false
                     file.fold(

@@ -44,6 +44,8 @@ class SignatureChangedException(val detail: String) : Exception(detail)
 class ApkUpdater(
     private val context: Context,
     private val http: OkHttpClient = UpdateChecker.defaultHttp(),
+    /** 私有仓库只读令牌；非空时下载会带 Authorization，并在跳转到对象存储时摘掉 */
+    private val token: String = "",
 ) {
 
     companion object {
@@ -88,15 +90,19 @@ class ApkUpdater(
         if (target.exists()) target.delete()
         // 断点续传：13MB 在国内网速下可能下两分钟，断一次就从头再来太浪费
         val existing = if (tmp.isFile) tmp.length() else 0L
-        val builder = Request.Builder().url(url).get()
-        if (existing > 0) builder.header("Range", "bytes=$existing-")
-        http.newCall(builder.build()).execute().use { resp ->
-            val resume = resp.code == 206 && existing > 0
-            if (!resp.isSuccessful) {
+        val resp = request(url, existing)
+        resp.use {
+            val resume = it.code == 206 && existing > 0
+            if (!it.isSuccessful) {
                 // 服务器不认 Range 但整体可用时，会返回 200 → 从头写
-                if (resp.code != 200) error("下载失败：HTTP ${resp.code}")
+                if (it.code != 200) {
+                    error(
+                        if (it.code == 404 && token.isBlank()) "下载失败：HTTP 404（私有仓库需填更新令牌）"
+                        else "下载失败：HTTP ${it.code}",
+                    )
+                }
             }
-            val body = resp.body ?: error("下载响应为空")
+            val body = it.body ?: error("下载响应为空")
             if (!resume && existing > 0) tmp.delete()
             val skip = if (resume) existing else 0L
             val len = body.contentLength()
@@ -144,6 +150,42 @@ class ApkUpdater(
         onProgress(100)
         return target
     }
+
+    /**
+     * 发请求并按需跟随重定向。
+     *
+     * 私有仓库的资产下载会 302 到 objects.githubusercontent.com 的预签名链接，
+     * 那个链接**不能**再带 Authorization（S3 会判签名不匹配），所以换 host 就摘掉令牌。
+     */
+    private fun request(url: String, resumeFrom: Long): okhttp3.Response {
+        var current = url
+        var auth = token.isNotBlank()
+        var hops = 0
+        val client = http.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+        while (true) {
+            val builder = Request.Builder().url(current).get()
+            if (auth) builder.header("Authorization", "token ${token.trim()}")
+            if (resumeFrom > 0) builder.header("Range", "bytes=$resumeFrom-")
+            val resp = client.newCall(builder.build()).execute()
+            val location = resp.header("Location")
+            val code = resp.code
+            if (code in 300..399 && !location.isNullOrBlank() && hops < 5) {
+                resp.close()
+                val next = java.net.URI(current).resolve(location).toString()
+                if (hostOf(current) != hostOf(next)) auth = false
+                current = next
+                hops++
+                continue
+            }
+            return resp
+        }
+    }
+
+    private fun hostOf(url: String): String =
+        runCatching { java.net.URI(url).host }.getOrNull().orEmpty()
 
     fun verifySha(file: File, expected: String): Boolean = runCatching {
         val digest = MessageDigest.getInstance("SHA-256")

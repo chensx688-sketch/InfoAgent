@@ -53,6 +53,13 @@ class CloudSettings(context: Context) {
     fun gistId(): String = prefs.getString(KEY_GIST_ID, "").orEmpty()
     fun token(): String = secure.getString(KEY_TOKEN, "").orEmpty()
 
+    /** 私有仓库的只读令牌：只用来读更新清单/下载 APK，存加密区，不随导出/备份外流 */
+    fun updaterToken(): String = secure.getString(KEY_UPDATER_TOKEN, "").orEmpty()
+
+    fun setUpdaterToken(value: String) {
+        secure.edit().putString(KEY_UPDATER_TOKEN, value.trim()).apply()
+    }
+
     fun save(
         enabled: Boolean,
         manifestUrl: String,
@@ -100,6 +107,7 @@ class CloudSettings(context: Context) {
         private const val KEY_REPORT_URL = "report_url"
         private const val KEY_GIST_ID = "gist_id"
         private const val KEY_TOKEN = "cloud_token"
+        private const val KEY_UPDATER_TOKEN = "updater_token"
         private const val KEY_LAST_CHECK = "last_check"
         private const val KEY_LAST_CHECK_AT = "last_check_at"
         private const val KEY_LAST_REPORT = "last_report"

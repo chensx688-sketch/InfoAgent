@@ -101,10 +101,19 @@ object ManifestSources {
     )
 
     val default: String get() = defaults.first()
+
+    /**
+     * 仓库转私有后：jsDelivr / 加速前缀都读不到私有内容，只能直连 raw，
+     * 且必须带 `Authorization`（只读令牌）。
+     */
+    fun forPrivateRepo(): List<String> = listOf(defaults.first())
 }
 
-/** 只读清单；不下载、不安装 */
-class UpdateChecker(private val http: OkHttpClient = defaultHttp()) {
+/** 只读清单；不下载、不安装。[token] 非空时带上 `Authorization`（读私有仓库） */
+class UpdateChecker(
+    private val http: OkHttpClient = defaultHttp(),
+    private val token: String = "",
+) {
 
     suspend fun check(
         manifestUrl: String,
@@ -131,8 +140,15 @@ class UpdateChecker(private val http: OkHttpClient = defaultHttp()) {
 
     private fun fetch(url: String, currentVersionCode: Int, deviceSdk: Int): UpdateCheck {
         return try {
-            val request = Request.Builder().url(url).get().build()
-            http.newCall(request).execute().use { resp ->
+            val builder = Request.Builder().url(url).get()
+            if (token.isNotBlank()) builder.header("Authorization", "token ${token.trim()}")
+            http.newCall(builder.build()).execute().use { resp ->
+                if (resp.code == 401 || resp.code == 404) {
+                    return UpdateCheck.Failed(
+                        if (token.isBlank()) "HTTP ${resp.code}（仓库是私有的，需要填更新令牌）"
+                        else "HTTP ${resp.code}（令牌无效或无该仓库读权限）",
+                    )
+                }
                 if (!resp.isSuccessful) return UpdateCheck.Failed("HTTP ${resp.code}")
                 val body = resp.body?.string().orEmpty()
                 if (body.isBlank() || body.length > 256 * 1024) {
