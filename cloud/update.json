@@ -8,7 +8,7 @@
     "https://gh-proxy.com/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.7.0/app-release.apk",
     "https://ghproxy.net/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.7.0/app-release.apk"
   ],
-  "sha256": "36ea2377cf2881e14685f451bee664d1b03eed56099598e4c3edb1fbb1c73a33",
+  "sha256": "eb2761a1a24af37c75392e2a6cb966ef49b60702b3fbe9711657c9d6b4948b7c",
   "notes": "1.7.0：底部导航、设置首页/分区、纯黑纯白、磨砂卡片；OTA 源记忆/20 秒预算/下载超时/缓存清理/同版本只提醒一次。原证书签名，可覆盖 1.6.5。",
   "minSdk": 26,
   "keyChange": false

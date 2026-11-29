@@ -195,6 +195,12 @@ fun SettingsHomeScreen(
 
 private suspend fun withContextIo(block: () -> Unit) = kotlinx.coroutines.withContext(Dispatchers.IO) { block() }
 
+private fun cloudStatus(cloud: CloudSettings): String = when {
+    cloud.lastCheck().contains("发现新版本") -> " · 有新版"
+    cloud.lastCheck().contains("已是最新") -> " · 已最新"
+    else -> ""
+}
+
 @Composable
 private fun GroupHeader(title: String) {
     Text(

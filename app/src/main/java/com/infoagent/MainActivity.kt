@@ -60,7 +60,7 @@ class MainActivity : ComponentActivity() {
 
     /** B3：路由参数深链；onNewIntent 时更新，NavHost 观察到就导航 */
     private val deepLinkState = androidx.compose.runtime.mutableStateOf<com.infoagent.ui.nav.DeepLink?>(null)
-    private var startRoute = "messages"
+    private val startRouteState = androidx.compose.runtime.mutableStateOf("messages")
 
     private fun routeOf(intent: Intent?): String = when (intent?.getStringExtra("open")) {
         "agent" -> "agent"
@@ -83,7 +83,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        startRoute = routeOf(intent)
+        startRouteState.value = routeOf(intent)
         deepLinkState.value = deepLinkOf(intent)
     }
 
@@ -97,7 +97,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         com.infoagent.ui.theme.ThemeMode.init(this)
-        startRoute = routeOf(intent)
+        startRouteState.value = routeOf(intent)
         deepLinkState.value = deepLinkOf(intent)
         // 联调入口（仅 DEBUG）：发一条带岛装饰的通知，验证不会出现第二条
         if (com.infoagent.BuildConfig.DEBUG && intent?.getBooleanExtra("island_test", false) == true) {
@@ -140,7 +140,7 @@ class MainActivity : ComponentActivity() {
                     false -> com.infoagent.ui.onboarding.OnboardingScreen(onDone = { onboarded = true })
                     else -> {
                         RequestNotificationPermission()
-                        InfoAgentAppUi(initialRoute = startRoute, deepLink = deepLinkState.value)
+                        InfoAgentAppUi(initialRoute = startRouteState.value, deepLink = deepLinkState.value)
                     }
                 }
             }
@@ -171,5 +171,6 @@ fun InfoAgentAppUi(
 ) {
     com.infoagent.ui.nav.AppNavHost(startRoute = initialRoute, deepLink = deepLink)
 }
+
 
 
