@@ -111,8 +111,11 @@ fun TimelineTab(
             autoExpanded = true
         }
     }
-    // P3-8②：深链目标消费一次即清空，避免每次刷新都抢滚动
-    var pendingTarget by remember { mutableStateOf(initialSliceId) }
+    // P0：深链目标变化时也要响应（页面已打开时点通知不能丢）
+    var pendingTarget by remember { mutableStateOf<Long?>(null) }
+    LaunchedEffect(initialSliceId) {
+        if (initialSliceId != null) pendingTarget = initialSliceId
+    }
     LaunchedEffect(slices, pendingTarget) {
         val target = pendingTarget ?: return@LaunchedEffect
         val index = slices.indexOfFirst { it.id == target }

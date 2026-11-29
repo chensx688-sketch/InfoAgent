@@ -17,12 +17,23 @@ object IslandRouter {
         return candidates.firstOrNull { it.matches(m) && it.isAvailable(ctx) } ?: NoopAdapter
     }
 
-    /** 装饰已有 builder；异常时原样返回，绝不阻断通知 */
-    fun decorate(ctx: Context, b: Notification.Builder, payload: IslandPayload): Notification.Builder =
-        runCatching {
-            pick(ctx).decorate(ctx, b, payload.normalized())
+    /** 装饰已有 builder；未开启岛装饰时原样返回（默认关闭，避免澎湃把焦点通知显示成浮窗） */
+    fun decorate(
+        ctx: Context,
+        b: Notification.Builder,
+        payload: IslandPayload,
+        /** 仅测试注入；业务用默认厂商 */
+        manufacturer: String = Build.MANUFACTURER,
+    ): Notification.Builder {
+        val enabled = runCatching {
+            ctx.getSharedPreferences("ui_state", Context.MODE_PRIVATE).getBoolean("island_enabled", false)
+        }.getOrDefault(false)
+        if (!enabled) return b
+        return runCatching {
+            pick(ctx, manufacturer).decorate(ctx, b, payload.normalized())
             b
         }.getOrElse { b }
+    }
 
     fun capabilities(ctx: Context): Set<IslandCapability> =
         runCatching { pick(ctx).capabilities() }.getOrDefault(emptySet())

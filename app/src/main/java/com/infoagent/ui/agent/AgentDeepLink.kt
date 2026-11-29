@@ -1,14 +1,22 @@
 package com.infoagent.ui.agent
 
-/** 通知深链：点简报通知时带上 slice_id，Agent 页据此滚到对应片段 */
-object AgentDeepLink {
-    @Volatile
-    var sliceId: Long? = null
+import kotlinx.coroutines.flow.MutableStateFlow
 
-    /** 取一次即清空，避免每次重组都重新滚动 */
-    fun consume(): Long? {
-        val v = sliceId
-        sliceId = null
-        return v
+/**
+ * 通知深链：点简报通知时带上 slice_id / biz_date。
+ * 用 StateFlow 而不是普通变量：页面已经打开时通知才到达，也要能触发切页/滚动。
+ */
+object AgentDeepLink {
+    val sliceId = MutableStateFlow<Long?>(null)
+    val bizDate = MutableStateFlow<String?>(null)
+
+    fun post(id: Long, date: String?) {
+        bizDate.value = date
+        sliceId.value = id
+    }
+
+    fun clear() {
+        sliceId.value = null
+        bizDate.value = null
     }
 }

@@ -16,8 +16,8 @@ object NotificationChannels {
     fun ensure(context: Context) {
         val nm = context.getSystemService(NotificationManager::class.java) ?: return
         nm.createNotificationChannel(
-            NotificationChannel(BRIEFING, "简报推送", NotificationManager.IMPORTANCE_HIGH).apply {
-                description = "上午 / 下午 / 晚间简报"
+            NotificationChannel(BRIEFING, "简报推送", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                description = "上午 / 下午 / 晚间简报（不弹窗打断）"
                 enableVibration(false)
                 setShowBadge(true)
             },

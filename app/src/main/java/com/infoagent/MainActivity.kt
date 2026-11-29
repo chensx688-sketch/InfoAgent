@@ -68,11 +68,16 @@ class MainActivity : ComponentActivity() {
         else -> 0
     }
 
-    /** 简报通知带 slice_id → Agent 页滚到该片段 */
+    /** 简报通知带 slice_id → Agent 页滚到该片段；biz_date 用于先切到正确日期 */
     private fun captureSliceDeepLink(intent: Intent?) {
         if (intent?.getStringExtra("open") != "agent") return
         val sliceId = intent.getLongExtra("entity_id", 0L)
-        if (sliceId > 0) com.infoagent.ui.agent.AgentDeepLink.sliceId = sliceId
+        if (sliceId > 0) {
+            com.infoagent.ui.agent.AgentDeepLink.post(
+                id = sliceId,
+                date = intent.getStringExtra("biz_date"),
+            )
+        }
     }
 
     override fun onNewIntent(intent: Intent) {

@@ -58,6 +58,7 @@ import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -96,6 +97,16 @@ fun AgentScreen(
     val memoryMessage by vm.memoryMessage.collectAsState()
 
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    var pendingSlice by remember { mutableStateOf<Long?>(null) }
+    val deepSlice by AgentDeepLink.sliceId.collectAsState()
+    val deepDate by AgentDeepLink.bizDate.collectAsState()
+    LaunchedEffect(deepSlice) {
+        val id = deepSlice ?: return@LaunchedEffect
+        tab = 0
+        deepDate?.let { vm.setDate(it) }
+        pendingSlice = id
+        AgentDeepLink.clear()
+    }
     val refFocus by vm.refFocus.collectAsState()
     val tabRequest by AgentTabs.request.collectAsState()
     androidx.compose.runtime.LaunchedEffect(tabRequest) {
@@ -120,7 +131,7 @@ fun AgentScreen(
         when (tab) {
             0 -> TimelineTab(
                 vm = vm,
-                initialSliceId = AgentDeepLink.consume(),
+                initialSliceId = pendingSlice,
                 onOpenRefs = vm::openRefs,
             )
             1 -> MemoryTab(
@@ -425,6 +436,18 @@ private fun SettingsTab(
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        val islandPrefs = context.getSharedPreferences("ui_state", android.content.Context.MODE_PRIVATE)
+        var islandOn by remember { mutableStateOf(islandPrefs.getBoolean("island_enabled", false)) }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            androidx.compose.material3.Switch(checked = islandOn, onCheckedChange = { on ->
+                islandOn = on
+                scope.launch {
+                    runCatching { com.infoagent.data.settings.SettingsRepository(context.applicationContext).setIslandEnabled(on) }
+                }
+            })
+            Spacer(Modifier.width(8.dp))
+            Text(if (islandOn) "已开启岛装饰（澎湃可能显示为浮窗）" else "未开启：只发普通通知", style = MaterialTheme.typography.bodySmall)
+        }
         Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = {
                 scope.launch {
@@ -922,3 +945,5 @@ private fun EnrichSettingsSection(context: android.content.Context) {
         )
     }
 }
+
+

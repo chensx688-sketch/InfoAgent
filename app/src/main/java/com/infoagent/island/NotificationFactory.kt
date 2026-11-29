@@ -21,10 +21,11 @@ class NotificationFactory(
 
     private val db = InfoAgentDatabase.get(context)
 
-    private fun pendingIntent(open: String, extraId: Long? = null): PendingIntent {
+    private fun pendingIntent(open: String, extraId: Long? = null, bizDate: String? = null): PendingIntent {
         val intent = Intent(context, MainActivity::class.java).apply {
             putExtra("open", open)
             extraId?.let { putExtra("entity_id", it) }
+            bizDate?.let { putExtra("biz_date", it) }
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
         return PendingIntent.getActivity(
@@ -59,8 +60,8 @@ class NotificationFactory(
             .setContentText(headline)
             .setStyle(Notification.BigTextStyle().bigText(body))
             .setAutoCancel(true)
-            .setContentIntent(pendingIntent("agent", sliceId))
-            .setPriority(Notification.PRIORITY_HIGH)
+            .setContentIntent(pendingIntent("agent", sliceId, bizDate))
+            .setPriority(Notification.PRIORITY_DEFAULT)
             .setCategory(Notification.CATEGORY_MESSAGE)
             .addExtras(
                 android.os.Bundle().apply {

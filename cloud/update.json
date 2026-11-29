@@ -1,8 +1,8 @@
 {
-  "versionCode": 40,
-  "versionName": "1.6.2",
-  "apkUrl": "https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.6.2/app-release.apk",
-  "sha256": "2015614a9504c1d679c3d55fda924e81e45f5c7864e453ffad125f011ce1a9d7",
-  "notes": "Agent 联动修复：重试原地更新、并发丢片段、切日期新鲜度、反馈 sliceId、展开解析、页面预扫。",
+  "versionCode": 41,
+  "versionName": "1.6.3",
+  "apkUrl": "https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.6.3/app-release.apk",
+  "sha256": "2c8a3d63dc2c91446876050c95f09a289786cf9df3480de933116f7361007a06",
+  "notes": "通知不弹窗（岛装饰默认关闭）、点简报通知自动跳转并滚到对应片段。",
   "minSdk": 26
 }

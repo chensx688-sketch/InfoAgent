@@ -1,3 +1,8 @@
+## 1.6.3 (2026-11-29) — 通知/深链修复
+
+- **澎湃弹窗**：简报渠道 `IMPORTANCE_HIGH → DEFAULT`、通知优先级 `HIGH → DEFAULT`；岛装饰（HyperOS 焦点 extras）改为默认关闭，设置页新增开关，未开启时不再加任何焦点 extras。
+- **通知点击不跳转**：`AgentDeepLink` 改为 StateFlow；通知带 `biz_date`，点击后先切日期再滚到对应片段；页面已打开时同样生效（原来只在首次组合读取，且“记忆”页签会吞掉深链）。
+- 测试：242 项全绿（新增岛装饰开关用例）。
 ## 1.6.2 (2026-11-29) — Agent 前后端联动修复
 
 - **P0-1 重试无效**：`retrySlice(id)` 改为按原片段区间原地重试，成功后更新同一行（seq/总数不变）；不再“再补一份”。
@@ -429,6 +434,7 @@
 - 阶段 2 进行中：24 表 Room 实体（@ColumnInfo 蛇形列名=§7 DDL）、五大 DAO、MessageFtsStore（应用层 bigram 写入，P0-1）、DedupKeys/DayBoundary、P2-19 资产（time_patterns/memory_synonyms/qq_parse_cases）、JVM+Robolectric 单测基建。
 - 有意延迟（随对应阶段随类声明，避免空类占位）：NotificationListener / Worker / 前台服务等组件声明。
 - 图标暂用 vector drawable（阶段 9 更换正式图标）。
+
 
 
 
