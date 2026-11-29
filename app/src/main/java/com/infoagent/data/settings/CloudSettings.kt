@@ -30,7 +30,22 @@ class CloudSettings(context: Context) {
     }
 
     fun enabled(): Boolean = prefs.getBoolean(KEY_ENABLED, false)
+
+    /** 每日自动检查更新：与「状态上报」分开开关，默认开（只读一个静态 JSON，不涉及上报） */
+    fun autoUpdate(): Boolean = prefs.getBoolean(KEY_AUTO_UPDATE, true)
+
+    /**
+     * 检查更新时要试的清单地址（按顺序回退）。
+     * 用户没改过就返回内置多源列表（jsDelivr → raw → 加速前缀），改过就只试他填的那一个。
+     */
+    fun manifestUrls(): List<String> {
+        val custom = prefs.getString(KEY_MANIFEST, "").orEmpty().trim()
+        if (custom.isBlank() || custom == DEFAULT_MANIFEST) return com.infoagent.cloud.ManifestSources.defaults
+        return listOf(custom)
+    }
     fun manifestUrl(): String = prefs.getString(KEY_MANIFEST, DEFAULT_MANIFEST).orEmpty().ifBlank { DEFAULT_MANIFEST }
+
+    fun setAutoUpdate(on: Boolean) { prefs.edit().putBoolean(KEY_AUTO_UPDATE, on).apply() }
     fun reportMode(): ReportMode = runCatching {
         ReportMode.valueOf(prefs.getString(KEY_MODE, ReportMode.NONE.name).orEmpty())
     }.getOrDefault(ReportMode.NONE)
@@ -74,10 +89,12 @@ class CloudSettings(context: Context) {
     fun lastReportAt(): Long = prefs.getLong(KEY_LAST_REPORT_AT, 0L)
 
     companion object {
+        /** 默认清单（raw）；完整多源列表见 [com.infoagent.cloud.ManifestSources] */
         const val DEFAULT_MANIFEST =
             "https://raw.githubusercontent.com/chensx688-sketch/InfoAgent/main/cloud/update.json"
 
         private const val KEY_ENABLED = "enabled"
+        private const val KEY_AUTO_UPDATE = "auto_update"
         private const val KEY_MANIFEST = "manifest_url"
         private const val KEY_MODE = "report_mode"
         private const val KEY_REPORT_URL = "report_url"

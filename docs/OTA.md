@@ -1,0 +1,93 @@
+# OTA 更新说明
+
+应用自带一套「GitHub Release + 静态清单」的自更新链路，不依赖应用商店。整条链路只做四件事：
+**读清单 → 比对版本 → 下载并校验 → 交给系统安装器**。没有任何静默安装。
+
+```
+cloud/update.json  (raw / jsDelivr / 加速前缀 三源回退)
+        │  读出 versionCode / apkUrls / sha256
+        ▼
+每日 CloudWorker（默认开）  ──有新版本──▶  通知「InfoAgent 有新版本 1.6.5」
+        │                                        │ 点通知 → 设置页更新段
+        ▼                                        ▼
+手动「检查更新」 ──▶ 下载（直连失败自动换镜像、支持断点续传）
+                         │
+                         ├─ SHA-256 与清单不符 → 丢弃
+                         ├─ 签名与已装应用不一致 → 拒绝
+                         ├─ 包名不一致 / 版本号没变大 → 拒绝
+                         ▼
+                   系统安装器（用户手动确认）
+```
+
+## 一、为什么这样设计
+
+| 选择 | 原因 |
+|---|---|
+| 静态 JSON 清单，不用商店 | 个人项目没有上架渠道；清单放仓库，改版本只改一个文件 |
+| 清单三级源回退 | 国内网络下 `raw.githubusercontent.com` 经常连不上，jsDelivr 一般可达，再兜底加速前缀 |
+| APK 多地址 + 断点续传 | GitHub release 资产（13MB）在移动网络下经常断；三四个镜像 + Range 续传能把失败率压下来 |
+| 校验 SHA-256 | 镜像不可信：任何镜像都能改包，哈希对上才说明和发布者一致 |
+| 校验签名 = **已安装应用的证书** | 系统本来也只允许同签名覆盖安装；用「已装应用」比对，换机器/自建 keystore 的 fork 也能升级（写死哈希会在这天全线失灵） |
+| 校验包名 & versionCode | 清单写错时给出「清单版本号未高于当前」的明确报错，而不是系统那句含糊的「应用未安装」 |
+| 不做静默安装 | Android 强制要求用户确认；能做的只是把正确的包送到安装器 |
+
+## 二、发布一版（唯一需要做的事）
+
+```bash
+# 1) 改版本号：app/build.gradle.kts 里 versionCode +1、versionName 改成新版本
+# 2) 打 tag 并推送
+git tag -a v1.6.5 -m "1.6.5：OTA 加固、消息页三段式"
+git push origin v1.6.5
+```
+
+`.github/workflows/release.yml` 会自动：
+
+1. 用 `RELEASE_KEYSTORE_B64` 还原签名 keystore，跑 `testDebugUnitTest`；
+2. 出 `assembleRelease`，算 SHA-256，并把签名指纹打到日志（方便和已装版本核对）；
+3. 建/更新 GitHub Release，上传 `app-release.apk`；
+4. 把 `versionCode / versionName / sha256 / apkUrls` 写回 `cloud/update.json` 并提交到 `main`。
+
+**需要先在仓库 Secrets 里配 4 个值**（`Settings → Secrets and variables → Actions`）：
+
+| Secret | 含义 |
+|---|---|
+| `RELEASE_KEYSTORE_B64` | release keystore 的 base64（`certutil -f -encodehex x.jks - | ...` 或 `base64 -w0 x.jks`） |
+| `RELEASE_STORE_PASSWORD` | keystore 口令 |
+| `RELEASE_KEY_ALIAS` | key alias（当前发布证书 CN=InfoAgent） |
+| `RELEASE_KEY_PASSWORD` | key 口令 |
+
+> 签名必须与已装版本一致。当前发布证书 SHA-256：
+> `a24eaec36e6c5a13b46404c32da93530a1e8bbcfe3b01650f94e03ff9e00de31`。
+> 换 keystore = 所有老用户只能卸载重装，OTA 直接失效。
+
+## 三、客户端怎么用
+
+`设置 → 云端更新与状态`：
+
+- **每天自动检查更新**（默认开）：只读一个静态 JSON，不上报任何东西；有新版发通知。
+- 清单地址留空 → 用内置三源回退；填了自定义地址 → 只试那一个（自建分发用）。
+- 「检查更新」→ 有新版本显示「下载并安装 1.6.5」；下载完自动拉起安装器。
+- 已下载且校验过的包会保留，显示「安装已下载的 1.6.5」，切页/重启不用重下。
+- 首次安装需要允许「安装未知应用」（`REQUEST_INSTALL_PACKAGES`，`AndroidManifest.xml` 已声明）；
+  未授权时按钮会跳到系统设置页，回来再点一次即可。
+
+## 四、失败时怎么判断卡在哪
+
+| 提示 | 含义 / 处理 |
+|---|---|
+| `host: HTTP 404` | 清单或 APK 地址不存在（tag 没发布 / 资产名不对） |
+| `清单格式不对（versionCode/versionName/apkUrl(s)/sha256）` | JSON 少字段；`sha256` 必须是 64 位小写十六进制，地址必须 https |
+| `APK 校验失败（SHA-256 不一致）` | 下载被截断或被镜像替换 → 重试；持续失败说明清单里的哈希和资产不匹配（流水线没更新清单） |
+| `APK 签名与当前应用不一致` | 换过 keystore / 装了别人签名的包 |
+| `清单版本号未高于当前（43 ≤ 43）` | 清单里的 versionCode 没涨，系统也会拒绝覆盖安装 |
+| `需要允许「安装未知应用」` | 系统权限，去设置授权一次即可 |
+| `新版本 1.6.5 需要 Android 35+` | 清单 `minSdk` 高于本机（`Unsupported` 分支，不下载、不反复提示） |
+
+## 五、自测清单（真机）
+
+1. `设置 → 检查更新`：当前 43，清单 42 → 应显示「已是最新版本」；
+2. 手工把 `cloud/update.json` 的 `versionCode` 改成 44（指向已发布的资产）→ 显示「发现 1.6.5」；
+3. 断网状态下点检查 → 应报清单请求失败，而不是崩溃；
+4. 下载中断（切飞行模式再恢复）→ 重新点下载应从断点继续（进度不回 0）；
+5. 改一个字节再下载 → SHA 校验失败并丢弃，**不会**进安装器；
+6. 装好后锁屏等提醒 → 确认升级没有把提醒渠道/精确闹钟搞坏（见 `docs/CHECK-1.6.4-ANSWER.md`）。

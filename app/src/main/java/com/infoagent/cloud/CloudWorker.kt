@@ -24,14 +24,16 @@ class CloudWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
 
     override suspend fun doWork(): Result {
         val settings = CloudSettings(applicationContext)
-        if (!settings.enabled()) return Result.success()
-
-        val check = UpdateChecker().check(settings.manifestUrl(), BuildConfig.VERSION_CODE)
-        settings.setLastCheck(describe(check))
-        if (check is UpdateCheck.Available) {
-            runCatching { notifyUpdate(check.info) }
+        // 更新检查与状态上报分开：即使用户关掉上报，也应该能每天收一次新版本通知
+        if (settings.autoUpdate()) {
+            val check = UpdateChecker().checkAny(settings.manifestUrls(), BuildConfig.VERSION_CODE)
+            settings.setLastCheck(describe(check))
+            if (check is UpdateCheck.Available) {
+                runCatching { notifyUpdate(check.info) }
+            }
         }
 
+        if (!settings.enabled()) return Result.success()
         val config = settings.reportConfig()
         if (config.mode != ReportMode.NONE) {
             runCatching {
@@ -49,13 +51,16 @@ class CloudWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
     private fun describe(check: UpdateCheck): String = when (check) {
         is UpdateCheck.Available -> "发现新版本 ${check.info.versionName}（${check.info.versionCode}）"
         UpdateCheck.Latest -> "已是最新版本"
+        is UpdateCheck.Unsupported -> "新版本 ${check.info.versionName} 需要 Android ${check.info.minSdk}+，当前装不了"
         is UpdateCheck.Failed -> check.reason
     }
 
     private fun notifyUpdate(info: UpdateInfo) {
         NotificationChannels.ensure(applicationContext)
         val intent = Intent(applicationContext, MainActivity::class.java)
+            // 直达设置页的「更新」段落，不用用户自己去翻
             .putExtra("open", "settings")
+            .putExtra("section", "update")
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         val pending = PendingIntent.getActivity(
             applicationContext,

@@ -1,0 +1,149 @@
+name: release
+
+# 打 tag 即发布：t
+#   git tag -a v1.6.5 -m "1.6.5" && git push origin v1.6.5
+# 1) 用 release keystore 签出 APK（签名必须和已装版本一致，否则升级安装会被系统拒绝）
+# 2) 建 GitHub Release，上传 app-release.apk
+# 3) 把 versionCode/versionName/sha256 写回 cloud/update.json 并提交
+#    应用下次每日检查就能看到新版本，用户点一下即可升级。
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  # 用户级 TEMP 由 runner 自带；这里只是关掉不必要的交互
+  GRADLE_OPTS: -Dorg.gradle.daemon=false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ hashFiles('**/*.gradle.kts', 'gradle/wrapper/gradle-wrapper.properties', 'gradle/libs.versions.toml') }}
+
+      # 签名材料只存在仓库 Secrets 里；缺了就明确失败，不产出"装不上的包"
+      - name: Restore release keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_B64 }}
+          STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "::error::缺少 secret RELEASE_KEYSTORE_B64（release keystore 的 base64）"
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/ks"
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/ks/release.jks"
+          {
+            echo "sdk.dir=$ANDROID_HOME"
+            echo "RELEASE_STORE=$RUNNER_TEMP/ks/release.jks"
+            echo "RELEASE_STORE_PASSWORD=$STORE_PASSWORD"
+            echo "RELEASE_KEY_ALIAS=$KEY_ALIAS"
+            echo "RELEASE_KEY_PASSWORD=$KEY_PASSWORD"
+          } >> local.properties
+
+      - name: Read version
+        id: ver
+        run: |
+          CODE=$(grep -oP 'versionCode\s*=\s*\K\d+' app/build.gradle.kts | head -1)
+          NAME=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts | head -1)
+          echo "code=$CODE" >> "$GITHUB_OUTPUT"
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          echo "versionCode=$CODE versionName=$NAME"
+
+      - name: Unit tests
+        run: ./gradlew --no-daemon testDebugUnitTest
+
+      - name: Assemble signed release
+        run: ./gradlew --no-daemon assembleRelease
+
+      - name: Collect APK + checksum
+        id: apk
+        run: |
+          SRC=$(find app/build/outputs/apk/release -name '*.apk' | head -1)
+          cp "$SRC" "$RUNNER_TEMP/app-release.apk"
+          SHA=$(sha256sum "$RUNNER_TEMP/app-release.apk" | cut -d' ' -f1)
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "sha256=$SHA"
+          # 签名指纹落到日志，便于和已装版本核对
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BT/apksigner" verify --print-certs "$RUNNER_TEMP/app-release.apk" | grep -i 'SHA-256 digest' | head -1 || true
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          NAME: ${{ steps.ver.outputs.name }}
+          CODE: ${{ steps.ver.outputs.code }}
+        run: |
+          NOTES=$(git tag -l --format='%(contents)' "$TAG" | head -c 2000)
+          [ -z "$NOTES" ] && NOTES="versionCode $CODE"
+          gh release view "$TAG" >/dev/null 2>&1 \
+            && gh release upload "$TAG" "$RUNNER_TEMP/app-release.apk" --clobber \
+            || gh release create "$TAG" "$RUNNER_TEMP/app-release.apk" \
+                 --title "$NAME" --notes "$NOTES"
+
+      - name: Rewrite cloud/update.json
+        env:
+          CODE: ${{ steps.ver.outputs.code }}
+          NAME: ${{ steps.ver.outputs.name }}
+          SHA: ${{ steps.apk.outputs.sha }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          python3 - "$CODE" "$NAME" "$SHA" "$TAG" <<'PY'
+          import json, sys, pathlib
+          code, name, sha, tag = sys.argv[1:5]
+          p = pathlib.Path("cloud/update.json")
+          notes = json.loads(p.read_text("utf-8")).get("notes", "")
+          base = f"https://github.com/chensx688-sketch/InfoAgent/releases/download/{tag}/app-release.apk"
+          data = {
+              "versionCode": int(code),
+              "versionName": name,
+              "apkUrls": [
+                  base,
+                  "https://ghfast.top/" + base,
+                  "https://gh-proxy.com/" + base,
+                  "https://ghproxy.net/" + base,
+              ],
+              "sha256": sha,
+              "notes": notes or f"{name}",
+              "minSdk": 26,
+          }
+          p.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", "utf-8")
+          print(json.dumps(data, ensure_ascii=False, indent=2))
+          PY
+
+      - name: Commit manifest (skip if unchanged)
+        run: |
+          if git diff --quiet -- cloud/update.json; then
+            echo "清单无变化"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add cloud/update.json
+          git commit -m "chore(ota): 清单跟进 ${{ steps.ver.outputs.name }}（${{ steps.ver.outputs.code }}）"
+          git push origin HEAD:main

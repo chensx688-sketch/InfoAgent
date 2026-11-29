@@ -1,7 +1,12 @@
 {
   "versionCode": 42,
   "versionName": "1.6.4",
-  "apkUrl": "https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.6.4/app-release.apk",
+  "apkUrls": [
+    "https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.6.4/app-release.apk",
+    "https://ghfast.top/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.6.4/app-release.apk",
+    "https://gh-proxy.com/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.6.4/app-release.apk",
+    "https://ghproxy.net/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.6.4/app-release.apk"
+  ],
   "sha256": "ec9ad7f81a5b162acb020d5acbbfbc830ee127ea60a41f3ceca38e7723d7c409",
   "notes": "前端第一批：返回键、现在线、空态时点、用量位置；设计 token/组件；拆 AgentScreen 与 MessagesScreen。",
   "minSdk": 26

@@ -70,6 +70,9 @@ internal fun CloudSettingsSection(context: android.content.Context) {
     var available by remember { mutableStateOf<UpdateInfo?>(null) }
     var lastCheck by remember { mutableStateOf("") }
     var lastReport by remember { mutableStateOf("") }
+    var autoUpdate by remember { mutableStateOf(true) }
+    // 已下载且校验通过的包：切页/重启后直接装，不重下
+    var pending by remember { mutableStateOf<java.io.File?>(null) }
 
     LaunchedEffect(Unit) {
         enabled = settings.enabled()
@@ -78,6 +81,7 @@ internal fun CloudSettingsSection(context: android.content.Context) {
         reportUrl = settings.reportUrl()
         gistId = settings.gistId()
         token = if (settings.token().isBlank()) "" else "已保存"
+        autoUpdate = settings.autoUpdate()
         lastCheck = settings.lastCheck()
         lastReport = settings.lastReport()
     }
@@ -106,17 +110,39 @@ internal fun CloudSettingsSection(context: android.content.Context) {
     )
 
     Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Switch(checked = autoUpdate, onCheckedChange = {
+            autoUpdate = it
+            settings.setAutoUpdate(it)
+        })
+        Spacer(Modifier.width(8.dp))
+        Text(
+            if (autoUpdate) "每天自动检查更新（有新版本发通知）" else "不自动检查（仍可手动检查）",
+            style = MaterialTheme.typography.bodySmall,
+        )
+    }
+
+    Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Switch(checked = enabled, onCheckedChange = { enabled = it })
         Spacer(Modifier.width(8.dp))
-        Text(if (enabled) "每日自动检查更新" else "未开启（仍可手动检查）", style = MaterialTheme.typography.bodySmall)
+        Text(
+            if (enabled) "云端状态上报已开启" else "云端状态上报已关闭（与本机更新无关）",
+            style = MaterialTheme.typography.bodySmall,
+        )
     }
 
     OutlinedTextField(
         value = manifestUrl,
         onValueChange = { manifestUrl = it },
-        label = { Text("更新清单地址") },
+        label = { Text("更新清单地址（留空 = 用内置多源）") },
         singleLine = true,
         modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+    )
+    Text(
+        "内置源会按顺序回退：" +
+            com.infoagent.cloud.ManifestSources.defaults.joinToString(" → ") { it.substringAfter("//").take(28) },
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(top = 2.dp),
     )
 
     Text(
@@ -137,21 +163,37 @@ internal fun CloudSettingsSection(context: android.content.Context) {
             scope.launch {
                 busy = true
                 hint = "正在检查…"
+                val trimmed = manifestUrl.trim()
+                // 没改过地址就用内置多源（国内网络下 jsDelivr/raw 有一个能通就够）
+                val urls = if (trimmed.isBlank() || trimmed == settings.manifestUrl()) {
+                    settings.manifestUrls()
+                } else {
+                    listOf(trimmed)
+                }
                 val result = withContext(Dispatchers.IO) {
-                    UpdateChecker().check(manifestUrl, BuildConfig.VERSION_CODE)
+                    UpdateChecker().checkAny(urls, BuildConfig.VERSION_CODE)
                 }
                 busy = false
                 when (result) {
                     is UpdateCheck.Available -> {
                         available = result.info
+                        pending = updater.pendingFile(result.info)
                         hint = "发现 ${result.info.versionName}：${result.info.notes.ifBlank { "可下载安装" }}"
                     }
                     UpdateCheck.Latest -> {
                         available = null
+                        pending = null
                         hint = "已是最新版本"
+                    }
+                    is UpdateCheck.Unsupported -> {
+                        available = null
+                        pending = null
+                        hint = "发现 ${result.info.versionName}，但它要求 Android ${result.info.minSdk}+，" +
+                            "当前系统 ${android.os.Build.VERSION.SDK_INT} 装不了"
                     }
                     is UpdateCheck.Failed -> {
                         available = null
+                        pending = null
                         hint = result.reason
                     }
                 }
@@ -162,23 +204,42 @@ internal fun CloudSettingsSection(context: android.content.Context) {
     }
 
     available?.let { info ->
+        // 已经下好且校验过（切页/重启后回来）→ 直接装，不必重下 13MB
+        pending?.let { file ->
+            Button(
+                enabled = !busy,
+                onClick = {
+                    when (val r = updater.install(file)) {
+                        InstallResult.Started -> hint = "已拉起系统安装器，请确认安装"
+                        InstallResult.NeedPermission -> {
+                            hint = "需要允许「安装未知应用」，已打开设置；授权后回来再点安装"
+                            updater.openInstallPermissionSettings()
+                        }
+                        is InstallResult.Failed -> hint = r.reason
+                    }
+                },
+                modifier = Modifier.padding(top = 8.dp),
+            ) { Text("安装已下载的 ${info.versionName}") }
+        }
         Button(
             enabled = !busy,
             onClick = {
                 scope.launch {
                     busy = true
                     progress = 0
-                    hint = "正在下载 ${info.versionName}…"
+                    hint = "正在下载 ${info.versionName}…（直连失败会自动换镜像）"
                     val file = withContext(Dispatchers.IO) {
                         updater.download(info) { progress = it }
                     }
                     busy = false
                     file.fold(
-                        onSuccess = {
-                            when (val r = updater.install(it)) {
-                                InstallResult.Started -> hint = "已拉起系统安装器，请确认安装"
+                        onSuccess = { done ->
+                            hint = if (done.mirrored) "已通过镜像下载并校验通过" else "下载完成，校验通过"
+                            pending = done.file
+                            when (val r = updater.install(done.file)) {
+                                InstallResult.Started -> hint += "，已拉起系统安装器"
                                 InstallResult.NeedPermission -> {
-                                    hint = "需要允许「安装未知应用」，已打开设置；授权后回来再点安装"
+                                    hint += "；需要允许「安装未知应用」，已打开设置"
                                     updater.openInstallPermissionSettings()
                                 }
                                 is InstallResult.Failed -> hint = r.reason
@@ -192,6 +253,13 @@ internal fun CloudSettingsSection(context: android.content.Context) {
         ) {
             Text(if (busy && progress in 0..99) "下载中 $progress%" else "下载并安装 ${info.versionName}")
         }
+        Text(
+            "清单给了 ${info.apkUrls.size} 个下载地址（直连 + 镜像）；版本 ${info.versionName}（${info.versionCode}），" +
+                "SHA-256 与签名都会校验，校验不过的包不会进安装器。",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 4.dp),
+        )
     }
 
     Text("状态上报（可选）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 14.dp))

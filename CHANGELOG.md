@@ -1,4 +1,4 @@
-## 1.6.5（未发布）— 检查单落地：渠道降级真生效 + 切页保状态 + 迁移链全档
+## 1.6.5 (2026-11-29) — 检查单落地 + OTA 加固
 
 - **简报渠道换 id**（`briefing_push` → `briefing_push_v2`）：1.6.3 只把 importance 从 HIGH 改成 DEFAULT，但**渠道 importance 创建后改不了**，同 id 重建不生效——老用户升级后仍是 HIGH，横幅照弹。现改为新 id 按 DEFAULT 创建，并主动删除老渠道（否则设置里出现两条「简报推送」）。提醒渠道 `key_time_reminder` 保持 HIGH + `setExactAndAllowWhileIdle` 不变。
 - **切页保状态**：`InfoAgentAppUi` 加 `rememberSaveableStateHolder()`，切 Tab 时保存/恢复子树状态；时间轴展开项、会话列表滚动与选中、搜索框内容、备忘「已完成/已过期」折叠都改成 `rememberSaveable`。返回键分三层：抽屉开着先关抽屉 → 非消息页先回消息页 → 再按退出。
@@ -6,6 +6,7 @@
 - **备忘页**：三个分区「已完成」默认折叠（只报数量，点开才展开）；勾选框收到 24dp。
 - **引导页**：4 步压到 3 步（欢迎与通知使用权合一屏，第一屏就有可点的按钮）。
 - **迁移保障**：新增 `DbSchema.VERSION` 单一真源（`@Database` 与测试同读）；新增 `MigrationChainTest`（1..12 每一档单独起库、让 Room 走完整 onUpgrade 并校验 v12 的 `slice_id` 等关键列）；构建时把全部导出 schema 自动同步为单测资源（`syncTestSchemas`）；CI 增加 `Schemas committed` 步骤，快照没提交直接红。
+- **OTA 更新**：清单改为 `apkUrls` 多地址（直连 + ghfast / gh-proxy / ghproxy 镜像）并按序回退；APK 下载支持断点续传（Range）；校验升级为三道——SHA-256、包名 + versionCode、**与已安装应用**的签名比对（不再写死证书哈希，换机器/自建 keystore 也能升级）；清单新增 `minSdk` 判定（`Unsupported` 分支：不下载、不反复提示）；清单三级源回退（raw → jsDelivr → 加速前缀）；自动检查更新与状态上报拆成两个开关（默认只开更新检查）；新增 `.github/workflows/release.yml`（打 tag 自动签名出包 → 发 Release → 回写 `cloud/update.json`）；新增 `docs/OTA.md`。版本 `versionCode 43 / versionName 1.6.5`。
 - **P2 消息页**：会话行改三段式（名字+群标+时间 / 最后一条说了什么 / 今日要点）；列表按「今天·昨天·更早」粘性分组；最后一条按 `MAX(id)` 取（同分钟连发时按 ts 会取到上一句）；图片/语音/文件等给占位符，群聊带发送者、自己发的标「我：」；采集状态正常时收成一行「● 采集正常 · 今日 N 条」，异常才展开整块。
 - **动效**：`Motion` 增加 `pageSwitch/pageSwitchOffset/check/expand`，切页统一 220ms（原来各页 220/260/140/200 四套并存）。
 - 测试：254 项全绿（新增渠道守门 3 例、迁移链全档 2 例、分组 5 例、最后一条查询 2 例）。
