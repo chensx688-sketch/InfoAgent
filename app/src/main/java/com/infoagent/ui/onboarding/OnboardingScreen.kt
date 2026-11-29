@@ -65,7 +65,7 @@ fun OnboardingScreen(onDone: () -> Unit) {
     ) {
         Spacer(Modifier.height(24.dp))
         Text("信息小agent", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
-        Text("第 ${step + 1} / 4 步", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("第 ${step + 1} / 3 步", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(20.dp))
 
         when (step) {
@@ -82,7 +82,7 @@ fun OnboardingScreen(onDone: () -> Unit) {
                 onSave = {
                     scope.launch {
                         saveError = settings.saveApi(baseUrl, "/chat/completions", model, 0.3, 2048, apiKey)
-                        if (saveError == null) step = 3
+                        if (saveError == null) step = 2
                     }
                 },
             )
@@ -95,11 +95,12 @@ fun OnboardingScreen(onDone: () -> Unit) {
                 OutlinedButton(onClick = { step-- }, modifier = Modifier.weight(1f)) { Text("上一步") }
             }
             when (step) {
-                1 -> Button(onClick = {
+                0 -> Button(onClick = {
+                    // 授权与否都能继续：没权限也能手动导入，不能把人堵在这一屏
                     granted = NotificationAccess.isGranted(context)
-                    step = if (granted) 2 else 1
+                    step = 1
                 }, modifier = Modifier.weight(1f)) { Text(if (granted) "已开启，下一步" else "下一步") }
-                3 -> Button(onClick = {
+                2 -> Button(onClick = {
                     scope.launch {
                         settings.markOnboarded()
                         onDone()
@@ -109,7 +110,7 @@ fun OnboardingScreen(onDone: () -> Unit) {
             }
         }
         Spacer(Modifier.height(12.dp))
-        if (step == 1 && !granted) {
+        if (step == 0 && !granted) {
             TextButton(onClick = { granted = NotificationAccess.isGranted(context) }) { Text("我已开启，刷新状态") }
             Text(
                 "没有通知使用权也能用：消息页可手动导入聊天记录。",

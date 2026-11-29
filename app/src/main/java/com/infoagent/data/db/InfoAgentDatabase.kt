@@ -35,7 +35,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         BriefSliceEntity::class,
         EnrichCacheEntity::class,
     ],
-    version = 12,
+    version = DbSchema.VERSION,
     exportSchema = true,
 )
 abstract class InfoAgentDatabase : RoomDatabase() {
@@ -386,6 +386,20 @@ abstract class InfoAgentDatabase : RoomDatabase() {
             INSTANCE ?: synchronized(this) {
                 INSTANCE ?: build(context, "info_agent.db").also { INSTANCE = it }
             }
+
+        /**
+         * 仅测试用：关闭并清空单例。
+         *
+         * Robolectric 每个用例都会重建应用上下文和数据库目录，静态单例留着会指向已关闭的连接，
+         * 单跑绿、整套跑红（Illegal connection pointer）。用例开始时重置即可。
+         */
+        @androidx.annotation.VisibleForTesting
+        fun resetSingletonForTest() {
+            synchronized(this) {
+                runCatching { INSTANCE?.close() }
+                INSTANCE = null
+            }
+        }
 
         private object Callback : RoomDatabase.Callback() {
             override fun onCreate(db: SupportSQLiteDatabase) {

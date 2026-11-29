@@ -97,6 +97,29 @@ ksp {
     arg("room.schemaLocation", "$projectDir/schemas")
 }
 
+/**
+ * 迁移快照喂给单测。
+ *
+ * 导出的 schema 在 app/schemas/<db 全名>/N.json，而迁移测试按 `schemas/N.json`
+ * 从 classpath 读；以前只手工拷了 1/2/3/5 四份进 src/test/resources，
+ * 于是 4、6~12 单独起库一次都没测过（看起来像「schema 只有三个」）。
+ * 这里在构建时自动同步全部快照，新增一档迁移不需要任何手工步骤。
+ */
+val syncTestSchemas = tasks.register<Copy>("syncTestSchemas") {
+    from("$projectDir/schemas/com.infoagent.data.db.InfoAgentDatabase")
+    include("*.json")
+    into(layout.buildDirectory.dir("generated/test-schemas/schemas"))
+}
+
+android {
+    sourceSets.getByName("test") {
+        resources.srcDir(layout.buildDirectory.dir("generated/test-schemas"))
+    }
+}
+
+tasks.matching { it.name.startsWith("processDebugUnitTestJavaRes") || it.name.startsWith("processReleaseUnitTestJavaRes") }
+    .configureEach { dependsOn(syncTestSchemas) }
+
 
 
 

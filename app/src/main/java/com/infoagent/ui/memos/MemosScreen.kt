@@ -29,6 +29,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.DragIndicator
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
@@ -51,6 +53,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -83,7 +86,11 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
     val stage by vm.stage.collectAsState(initial = emptyList())
     val temp by vm.temp.collectAsState(initial = emptyList())
     val facts by vm.facts.collectAsState(initial = emptyList())
-    var showExpired by remember { mutableStateOf(false) }
+    var showExpired by rememberSaveable { mutableStateOf(false) }
+    // P4：已完成的默认折叠——一屏里最该看的是「还没做的」
+    var showDailyDone by rememberSaveable { mutableStateOf(false) }
+    var showStageDone by rememberSaveable { mutableStateOf(false) }
+    var showTempDone by rememberSaveable { mutableStateOf(false) }
 
     var editorVisible by remember { mutableStateOf(false) }
     var editingKind by remember { mutableStateOf("TEMP") }
@@ -116,22 +123,47 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
             if (daily.isEmpty()) {
                 item { SectionEmpty("加一条每天都要做的事；没做完也不要紧，隔天会自动顺延并重置勾选") }
             }
-            itemsIndexed(daily, key = { _, item -> item.id }) { index, item ->
-                MemoRow(
-                    item = item,
-                    modifier = Modifier.animateItem(),
-                    onToggle = { vm.toggle(item.id, it) },
-                    onEdit = { openEditor("DAILY", item) },
-                    onDelete = { vm.delete(item.id) },
-                    onMoveUp = { vm.moveUp(item.id) },
-                    onMoveDown = { vm.moveDown(item.id) },
-                    onUpgrade = null,
-                    timeLabel = vm.timeText(item.assignedTime),
-                    onDragStep = { delta ->
-                        if (delta < 0 && index > 0) vm.moveUp(item.id)
-                        if (delta > 0 && index < daily.lastIndex) vm.moveDown(item.id)
-                    },
-                )
+            run {
+                // 已完成的沉到折叠行里：一屏最该看的是「还没做的」
+                val pending = daily.filter { it.done != 1L }
+                val done = daily.filter { it.done == 1L }
+                itemsIndexed(pending, key = { _, item -> item.id }) { index, item ->
+                    MemoRow(
+                        item = item,
+                        modifier = Modifier.animateItem(),
+                        onToggle = { vm.toggle(item.id, it) },
+                        onEdit = { openEditor("DAILY", item) },
+                        onDelete = { vm.delete(item.id) },
+                        onMoveUp = { vm.moveUp(item.id) },
+                        onMoveDown = { vm.moveDown(item.id) },
+                        onUpgrade = null,
+                        timeLabel = vm.timeText(item.assignedTime),
+                        onDragStep = { delta ->
+                            if (delta < 0 && index > 0) vm.moveUp(item.id)
+                            if (delta > 0 && index < pending.lastIndex) vm.moveDown(item.id)
+                        },
+                    )
+                }
+                if (done.isNotEmpty()) {
+                    item(key = "daily-done-toggle") {
+                        DoneToggle(count = done.size, expanded = showDailyDone) { showDailyDone = !showDailyDone }
+                    }
+                    if (showDailyDone) {
+                        items(done, key = { it.id }) { item ->
+                            MemoRow(
+                                item = item,
+                                onToggle = { vm.toggle(item.id, it) },
+                                onEdit = { openEditor("DAILY", item) },
+                                onDelete = { vm.delete(item.id) },
+                                onMoveUp = {},
+                                onMoveDown = {},
+                                onUpgrade = null,
+                                timeLabel = vm.timeText(item.assignedTime),
+                                onDragStep = {},
+                            )
+                        }
+                    }
+                }
             }
             item {
                 SectionHeader(
@@ -143,22 +175,46 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
             if (stage.isEmpty()) {
                 item { SectionEmpty("适合放「这周搬家」「项目上线前」这类跨天的事，不会被零点清掉") }
             }
-            itemsIndexed(stage, key = { _, item -> item.id }) { index, item ->
-                MemoRow(
-                    item = item,
-                    modifier = Modifier.animateItem(),
-                    onToggle = { vm.toggle(item.id, it) },
-                    onEdit = { openEditor("STAGE", item) },
-                    onDelete = { vm.delete(item.id) },
-                    onMoveUp = { vm.moveUp(item.id) },
-                    onMoveDown = { vm.moveDown(item.id) },
-                    onUpgrade = null,
-                    timeLabel = vm.timeText(item.assignedTime),
-                    onDragStep = { delta ->
-                        if (delta < 0 && index > 0) vm.moveUp(item.id)
-                        if (delta > 0 && index < stage.lastIndex) vm.moveDown(item.id)
-                    },
-                )
+            run {
+                val pending = stage.filter { it.done != 1L }
+                val done = stage.filter { it.done == 1L }
+                itemsIndexed(pending, key = { _, item -> item.id }) { index, item ->
+                    MemoRow(
+                        item = item,
+                        modifier = Modifier.animateItem(),
+                        onToggle = { vm.toggle(item.id, it) },
+                        onEdit = { openEditor("STAGE", item) },
+                        onDelete = { vm.delete(item.id) },
+                        onMoveUp = { vm.moveUp(item.id) },
+                        onMoveDown = { vm.moveDown(item.id) },
+                        onUpgrade = null,
+                        timeLabel = vm.timeText(item.assignedTime),
+                        onDragStep = { delta ->
+                            if (delta < 0 && index > 0) vm.moveUp(item.id)
+                            if (delta > 0 && index < pending.lastIndex) vm.moveDown(item.id)
+                        },
+                    )
+                }
+                if (done.isNotEmpty()) {
+                    item(key = "stage-done-toggle") {
+                        DoneToggle(count = done.size, expanded = showStageDone) { showStageDone = !showStageDone }
+                    }
+                    if (showStageDone) {
+                        items(done, key = { it.id }) { item ->
+                            MemoRow(
+                                item = item,
+                                onToggle = { vm.toggle(item.id, it) },
+                                onEdit = { openEditor("STAGE", item) },
+                                onDelete = { vm.delete(item.id) },
+                                onMoveUp = {},
+                                onMoveDown = {},
+                                onUpgrade = null,
+                                timeLabel = vm.timeText(item.assignedTime),
+                                onDragStep = {},
+                            )
+                        }
+                    }
+                }
             }
             item {
                 SectionHeader(
@@ -170,22 +226,46 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
             if (temp.isEmpty()) {
                 item { SectionEmpty("临时事件不用排序，记下就行；也可以升级成每日必做") }
             }
-            itemsIndexed(temp, key = { _, item -> item.id }) { index, item ->
-                MemoRow(
-                    item = item,
-                    modifier = Modifier.animateItem(),
-                    onToggle = { vm.toggle(item.id, it) },
-                    onEdit = { openEditor("TEMP", item) },
-                    onDelete = { vm.delete(item.id) },
-                    onMoveUp = { vm.moveUp(item.id) },
-                    onMoveDown = { vm.moveDown(item.id) },
-                    onUpgrade = { vm.promoteToStage(item.id) },
-                    timeLabel = vm.timeText(item.assignedTime),
-                    onDragStep = { delta ->
-                        if (delta < 0 && index > 0) vm.moveUp(item.id)
-                        if (delta > 0 && index < temp.lastIndex) vm.moveDown(item.id)
-                    },
-                )
+            run {
+                val pending = temp.filter { it.done != 1L }
+                val done = temp.filter { it.done == 1L }
+                itemsIndexed(pending, key = { _, item -> item.id }) { index, item ->
+                    MemoRow(
+                        item = item,
+                        modifier = Modifier.animateItem(),
+                        onToggle = { vm.toggle(item.id, it) },
+                        onEdit = { openEditor("TEMP", item) },
+                        onDelete = { vm.delete(item.id) },
+                        onMoveUp = { vm.moveUp(item.id) },
+                        onMoveDown = { vm.moveDown(item.id) },
+                        onUpgrade = { vm.promoteToStage(item.id) },
+                        timeLabel = vm.timeText(item.assignedTime),
+                        onDragStep = { delta ->
+                            if (delta < 0 && index > 0) vm.moveUp(item.id)
+                            if (delta > 0 && index < pending.lastIndex) vm.moveDown(item.id)
+                        },
+                    )
+                }
+                if (done.isNotEmpty()) {
+                    item(key = "temp-done-toggle") {
+                        DoneToggle(count = done.size, expanded = showTempDone) { showTempDone = !showTempDone }
+                    }
+                    if (showTempDone) {
+                        items(done, key = { it.id }) { item ->
+                            MemoRow(
+                                item = item,
+                                onToggle = { vm.toggle(item.id, it) },
+                                onEdit = { openEditor("TEMP", item) },
+                                onDelete = { vm.delete(item.id) },
+                                onMoveUp = {},
+                                onMoveDown = {},
+                                onUpgrade = null,
+                                timeLabel = vm.timeText(item.assignedTime),
+                                onDragStep = {},
+                            )
+                        }
+                    }
+                }
             }
             // ---- 长期记忆（DB v6：只增 + 时间有效性）----
             item {
@@ -337,6 +417,31 @@ private fun SectionEmpty(hint: String) {
     }
 }
 
+/** 已完成折叠行：默认收起，只报一个数，点一下才展开 */
+@Composable
+private fun DoneToggle(count: Int, expanded: Boolean, onToggle: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onToggle)
+            .padding(horizontal = 20.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            if (expanded) "已完成 $count 条 · 收起" else "已完成 $count 条 · 展开",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.weight(1f))
+        Icon(
+            if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(18.dp),
+        )
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MemoRow(
@@ -384,7 +489,7 @@ private fun MemoRow(
         elevation = CardDefaults.cardElevation(defaultElevation = if (dragging) 8.dp else 0.dp),
     ) {
         Row(Modifier.padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Checkbox(checked = done, onCheckedChange = onToggle)
+            Checkbox(checked = done, onCheckedChange = onToggle, modifier = Modifier.size(24.dp))
             Column(Modifier.weight(1f)) {
                 Text(
                     item.text,

@@ -118,8 +118,9 @@ fun MessagesScreen(vm: MessagesViewModel = viewModel()) {
 
     var granted by remember { mutableStateOf(vm.permissionGranted()) }
     var selectedPeer by rememberSaveable { mutableStateOf<String?>(null) }
-    var searchOpen by remember { mutableStateOf(false) }
-    var query by remember { mutableStateOf("") }
+    // 切 Tab 再回来要保住搜索态（配合 MainActivity 的 SaveableStateHolder）
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
     var searchResults by remember { mutableStateOf<List<WechatMessageEntity>>(emptyList()) }
     var importOpen by remember { mutableStateOf(false) }
     var toast by remember { mutableStateOf<String?>(null) }

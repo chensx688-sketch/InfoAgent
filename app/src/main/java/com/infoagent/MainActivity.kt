@@ -164,9 +164,20 @@ fun InfoAgentAppUi(initialPage: Int = 0) {
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     var selected by rememberSaveable { mutableIntStateOf(initialPage) }
+    // 切页时保存/恢复子树的 saveable 状态（LazyListState、展开项、选中项…）。
+    // AnimatedContent 切走即销毁内容，没有这层包裹，滚动位置和展开态每次切页都会归零。
+    val pageStateHolder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     // B7：点通知带的 open=agent/memo/messages 落到对应页
     androidx.compose.runtime.LaunchedEffect(initialPage) {
         if (initialPage in 0..3) selected = initialPage
+    }
+
+    // 返回键分三层（后注册者优先）：抽屉开着先关抽屉；非消息页先回消息页；再按才退出
+    androidx.activity.compose.BackHandler(enabled = drawerState.isOpen) {
+        scope.launch { drawerState.close() }
+    }
+    androidx.activity.compose.BackHandler(enabled = !drawerState.isOpen && selected != 0) {
+        selected = 0
     }
 
     val navItems = listOf(
@@ -228,34 +239,39 @@ fun InfoAgentAppUi(initialPage: Int = 0) {
                 androidx.compose.animation.AnimatedContent(
                     targetState = selected,
                     transitionSpec = {
-                        (androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(220)) +
+                        // 统一走 Motion 的 220ms，避免每个页面各写一套时长
+                        val spec = com.infoagent.ui.design.Motion.pageSwitch
+                        val offset = com.infoagent.ui.design.Motion.pageSwitchOffset
+                        (androidx.compose.animation.fadeIn(spec) +
                             androidx.compose.animation.slideInHorizontally(
-                                animationSpec = androidx.compose.animation.core.tween(260),
+                                animationSpec = offset,
                                 initialOffsetX = { it / 14 },
                             )) togetherWith
-                            (androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(140)) +
+                            (androidx.compose.animation.fadeOut(spec) +
                                 androidx.compose.animation.slideOutHorizontally(
-                                    animationSpec = androidx.compose.animation.core.tween(200),
+                                    animationSpec = offset,
                                     targetOffsetX = { -it / 20 },
                                 ))
                     },
                     label = "page",
                 ) { page ->
-                    when (page) {
-                        0 -> com.infoagent.ui.messages.MessagesScreen()
-                        1 -> com.infoagent.ui.memos.MemosScreen()
-                        2 -> com.infoagent.ui.agent.AgentScreen(
-                            onOpenSettings = { selected = 3 },
-                        )
-                        3 -> com.infoagent.ui.agent.SettingsScreen()
-                        else -> Box(
-                            modifier = Modifier.fillMaxSize().padding(20.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = "「${stringResource(navItems[page].titleRes)}」页面 — 占位",
-                                style = MaterialTheme.typography.bodyLarge,
+                    pageStateHolder.SaveableStateProvider(page) {
+                        when (page) {
+                            0 -> com.infoagent.ui.messages.MessagesScreen()
+                            1 -> com.infoagent.ui.memos.MemosScreen()
+                            2 -> com.infoagent.ui.agent.AgentScreen(
+                                onOpenSettings = { selected = 3 },
                             )
+                            3 -> com.infoagent.ui.agent.SettingsScreen()
+                            else -> Box(
+                                modifier = Modifier.fillMaxSize().padding(20.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "「${stringResource(navItems[page].titleRes)}」页面 — 占位",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                )
+                            }
                         }
                     }
                 }

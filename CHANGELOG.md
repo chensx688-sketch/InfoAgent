@@ -1,3 +1,13 @@
+## 1.6.5（未发布）— 检查单落地：渠道降级真生效 + 切页保状态 + 迁移链全档
+
+- **简报渠道换 id**（`briefing_push` → `briefing_push_v2`）：1.6.3 只把 importance 从 HIGH 改成 DEFAULT，但**渠道 importance 创建后改不了**，同 id 重建不生效——老用户升级后仍是 HIGH，横幅照弹。现改为新 id 按 DEFAULT 创建，并主动删除老渠道（否则设置里出现两条「简报推送」）。提醒渠道 `key_time_reminder` 保持 HIGH + `setExactAndAllowWhileIdle` 不变。
+- **切页保状态**：`InfoAgentAppUi` 加 `rememberSaveableStateHolder()`，切 Tab 时保存/恢复子树状态；时间轴展开项、会话列表滚动与选中、搜索框内容、备忘「已完成/已过期」折叠都改成 `rememberSaveable`。返回键分三层：抽屉开着先关抽屉 → 非消息页先回消息页 → 再按退出。
+- **时间轴重排**：左侧竖线 + 节点；折叠态只留「时间 / 一句话 / 箭头」，区间、tokens、触发方式下沉到展开态；「现在补一份」从列表末尾改为底部固定悬浮条；生成中显示骨架屏；新增 `TimelineSummary`（建议 → 事项 → 会话要点 → 推荐 → 时间线，取不到则说明失败/跳过/无新内容）。
+- **备忘页**：三个分区「已完成」默认折叠（只报数量，点开才展开）；勾选框收到 24dp。
+- **引导页**：4 步压到 3 步（欢迎与通知使用权合一屏，第一屏就有可点的按钮）。
+- **迁移保障**：新增 `DbSchema.VERSION` 单一真源（`@Database` 与测试同读）；新增 `MigrationChainTest`（1..12 每一档单独起库、让 Room 走完整 onUpgrade 并校验 v12 的 `slice_id` 等关键列）；构建时把全部导出 schema 自动同步为单测资源（`syncTestSchemas`）；CI 增加 `Schemas committed` 步骤，快照没提交直接红。
+- **动效**：`Motion` 增加 `pageSwitch/pageSwitchOffset/check/expand`，切页统一 220ms（原来各页 220/260/140/200 四套并存）。
+- 测试：247 项全绿（新增渠道守门 3 例、迁移链全档 2 例）。
 ## 1.6.4 (2026-11-29) — 前端第一批（行为修复 + token + 拆文件）
 
 - **返回键**：会话详情/搜索按返回先回列表，不再直接退出 App。

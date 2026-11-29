@@ -1,0 +1,109 @@
+package com.infoagent.data.db
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import org.json.JSONObject
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.SQLiteMode
+
+/**
+ * 迁移链全档验收：**1 → 当前版本，每一档都要能真的被 Room 打开**。
+ *
+ * 原来只有「v1 升到最新」和「v5 升到最新」两条路径被覆盖（因为测试资源里只有 1/2/3/5.json），
+ * 中间某一档写错（比如 v11→v12 少补一列）只能等用户升级后崩溃才发现。
+ * 这里按导出的 schema 逐档造库，让 Room 走完整 onUpgrade + 校验：
+ * - 缺任何一档 `schemas/N.json` 直接失败（快照没提交 = 迁移没被验证）；
+ * - 任何一档迁移抛异常 / 校验不过，失败信息里直接带版本号。
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+@SQLiteMode(SQLiteMode.Mode.NATIVE)
+class MigrationChainTest {
+
+    private val context: Context get() = ApplicationProvider.getApplicationContext<Context>()
+
+    @Test
+    fun `1 到当前版本的导出 schema 一份不少`() {
+        for (version in 1..DbSchema.VERSION) {
+            val json = resourceOrNull("schemas/$version.json")
+            assertTrue(
+                "缺少 schemas/$version.json：迁移快照没导出/没提交，Room 的自动迁移校验等于关闭",
+                json != null,
+            )
+            val identity = JSONObject(json!!).getJSONObject("database").optString("identityHash")
+            assertTrue("schemas/$version.json 没有 identityHash", identity.isNotBlank())
+        }
+    }
+
+    @Test
+    fun `每一个历史版本都能升到当前版本并被 Room 打开`() {
+        for (version in 1 until DbSchema.VERSION) {
+            val dbName = "chain-from-$version.db"
+            val file = context.getDatabasePath(dbName)
+            file.parentFile?.mkdirs()
+            if (file.exists()) file.delete()
+
+            val schema = JSONObject(resourceOrNull("schemas/$version.json")!!)
+            val raw = android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(file, null)
+            try {
+                val database = schema.getJSONObject("database")
+                val entities = database.getJSONArray("entities")
+                for (i in 0 until entities.length()) {
+                    val entity = entities.getJSONObject(i)
+                    val table = entity.getString("tableName")
+                    fun realSql(sql: String) = sql.replace("\${TABLE_NAME}", table)
+                    raw.execSQL(realSql(entity.getString("createSql")))
+                    val indices = entity.optJSONArray("indices") ?: continue
+                    for (j in 0 until indices.length()) {
+                        raw.execSQL(realSql(indices.getJSONObject(j).getString("createSql")))
+                    }
+                }
+                raw.execSQL("CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY, identity_hash TEXT)")
+                raw.execSQL(
+                    "INSERT OR REPLACE INTO room_master_table (id, identity_hash) VALUES(42, '" +
+                        database.optString("identityHash") + "')",
+                )
+                raw.version = version
+            } finally {
+                raw.close()
+            }
+
+            val opened = try {
+                InfoAgentDatabase.build(context, dbName)
+            } catch (e: Throwable) {
+                throw AssertionError("v$version → v${DbSchema.VERSION} 迁移失败：${e.message}", e)
+            }
+            try {
+                val db = opened.openHelper.readableDatabase
+                val tables = mutableSetOf<String>()
+                db.query("SELECT name FROM sqlite_master WHERE type='table'").use { c ->
+                    while (c.moveToNext()) tables.add(c.getString(0))
+                }
+                assertTrue("v$version 迁移后缺 brief_slice", "brief_slice" in tables)
+                assertTrue("v$version 迁移后缺 memory_fact", "memory_fact" in tables)
+
+                fun columns(table: String): Set<String> {
+                    val cols = mutableSetOf<String>()
+                    db.query("PRAGMA table_info($table)").use { c ->
+                        while (c.moveToNext()) cols.add(c.getString(1))
+                    }
+                    return cols
+                }
+                assertTrue("v$version 迁移后 memory_fact 缺 valid_from", "valid_from" in columns("memory_fact"))
+                assertTrue("v$version 迁移后 brief_slice 缺 covered_max_id", "covered_max_id" in columns("brief_slice"))
+                // v12 的关键列：👍/👎 挂到具体片段，缺了反馈就永远错位
+                assertTrue("v$version 迁移后 brief_feedback 缺 slice_id", "slice_id" in columns("brief_feedback"))
+            } finally {
+                opened.close()
+                file.delete()
+            }
+        }
+    }
+
+    private fun resourceOrNull(path: String): String? =
+        javaClass.classLoader?.getResourceAsStream(path)?.bufferedReader()?.use { it.readText() }
+}

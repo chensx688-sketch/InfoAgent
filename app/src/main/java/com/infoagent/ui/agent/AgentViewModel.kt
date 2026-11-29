@@ -228,6 +228,12 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         return parsed
     }
 
+    /**
+     * 折叠行的一句话摘要。briefOf 会解析 JSON（1.6.2 已把它挪到 Default 线程并缓存），
+     * 所以**调用方必须在后台线程**调这个函数，别在组合里直接绑。
+     */
+    fun sliceSummary(slice: com.infoagent.data.db.BriefSliceEntity): String =
+        TimelineSummary.of(briefOf(slice)).ifBlank { TimelineSummary.fallback(slice) }
     private fun bounds(): com.infoagent.agent.BriefingPipeline.WindowBounds {
         val slots = com.infoagent.remind.BriefingPrefs.slots(getApplication())
         return com.infoagent.agent.BriefingPipeline.WindowBounds(

@@ -45,6 +45,18 @@ jobs:
       - name: Assemble debug
         run: ./gradlew assembleDebug --no-daemon
 
+      # 迁移快照必须和代码一起提交：改了 @Database/实体而没提交导出的 schema，
+      # Room 的自动迁移校验就等于关闭（只会在用户升级崩溃时发现）。
+      - name: Schemas committed
+        run: |
+          if [ -n "$(git status --porcelain app/schemas)" ]; then
+            echo "::error::app/schemas 有未提交/未更新的迁移快照：请把 app/schemas 一起提交"
+            git status --porcelain app/schemas
+            git --no-pager diff --stat -- app/schemas
+            exit 1
+          fi
+          echo "迁移快照与代码一致"
+
       - name: Upload test report
         if: always()
         uses: actions/upload-artifact@v4
