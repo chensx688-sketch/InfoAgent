@@ -31,7 +31,8 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '21'
+          # 和 ci.yml 保持一致：17 是这套依赖（Robolectric 4.14 + AGP 8.6）验证过的 JDK
+          java-version: '17'
 
       # 不装 android-actions/setup-android：ubuntu-latest 镜像自带 SDK，
       # 那个 action 在部分镜像上会因 cmdline-tools/sdkmanager 缺失直接红。
@@ -49,6 +50,13 @@ jobs:
           echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
           echo "sdk=$SDK"
+          # 接受 license + 装 platform/build-tools，避免首次构建卡在许可证上
+          SDKM=$(ls -d "$SDK"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1)
+          if [ -n "$SDKM" ]; then
+            yes | "$SDKM" --licenses > /dev/null 2>&1 || true
+            "$SDKM" "platforms;android-35" "build-tools;35.0.0" > /dev/null 2>&1 || true
+          fi
+          chmod +x gradlew
 
       - name: Cache Gradle
         uses: actions/cache@v4
@@ -89,8 +97,15 @@ jobs:
           echo "name=$NAME" >> "$GITHUB_OUTPUT"
           echo "versionCode=$CODE versionName=$NAME"
 
+      # Robolectric 的 android-all/nativeruntime 偶发下载失败，重试一次再判红（同 ci.yml）
       - name: Unit tests
-        run: ./gradlew --no-daemon testDebugUnitTest
+        run: |
+          for i in 1 2; do
+            ./gradlew --no-daemon testDebugUnitTest && exit 0
+            echo "第 $i 次单测失败，重试…"
+          done
+          echo "::error::单测连续两次失败"
+          exit 1
 
       - name: Assemble signed release
         run: ./gradlew --no-daemon assembleRelease
