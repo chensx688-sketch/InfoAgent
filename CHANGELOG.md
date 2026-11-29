@@ -1,3 +1,14 @@
+## 1.6.4 (2026-11-29) — 前端第一批（行为修复 + token + 拆文件）
+
+- **返回键**：会话详情/搜索按返回先回列表，不再直接退出 App。
+- **切日期**：去掉 metrics 重复加载（setDate 与 LaunchedEffect 各一次）。
+- **现在线**：从 remember(slices) 改为每分钟 ticker，不再僵住。
+- **空态**：自动生成时点读 BriefingPrefs，不再写死 10:00/13:30/22:00。
+- **生成入口**：合并“生成中”和“补一份”为同一个底部入口。
+- **用量**：从列表最底部移到日期头下方，进页即可见。
+- **设计系统**：新增 `ui/design`（Space/Radius/InfoTypography/AppCard/AppEmptyState/AppErrorBar/AppSkeleton/pressScale）；主题接入 5 级字号与 surfaceContainer 层级。
+- **拆文件**：AgentScreen → AgentScreen / SettingsScreen / SettingsSections / MemoryTab；MessagesScreen → MessagesScreen / MessageDetail。
+- 测试：242 项全绿。
 ## 1.6.3 (2026-11-29) — 通知/深链修复
 
 - **澎湃弹窗**：简报渠道 `IMPORTANCE_HIGH → DEFAULT`、通知优先级 `HIGH → DEFAULT`；岛装饰（HyperOS 焦点 extras）改为默认关闭，设置页新增开关，未开启时不再加任何焦点 extras。
@@ -434,6 +445,7 @@
 - 阶段 2 进行中：24 表 Room 实体（@ColumnInfo 蛇形列名=§7 DDL）、五大 DAO、MessageFtsStore（应用层 bigram 写入，P0-1）、DedupKeys/DayBoundary、P2-19 资产（time_patterns/memory_synonyms/qq_parse_cases）、JVM+Robolectric 单测基建。
 - 有意延迟（随对应阶段随类声明，避免空类占位）：NotificationListener / Worker / 前台服务等组件声明。
 - 图标暂用 vector drawable（阶段 9 更换正式图标）。
+
 
 
 

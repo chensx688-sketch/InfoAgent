@@ -78,15 +78,12 @@ fun TimelineTab(
     val context = androidx.compose.ui.platform.LocalContext.current
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
-    // 「现在」指示线的位置；进页面时取一次即可，切片刷新时会重组成新值
-    val nowMinutes = remember(slices) {
-        java.time.LocalTime.now().let { it.hour * 60 + it.minute }
-    }
-
-    // 切日期时重新取该日的真实统计（小时曲线/会话热度/完成率）
-    LaunchedEffect(date) {
-        vm.loadMetrics(date)
-        vm.loadFreshness()
+    // 「现在」指示线：每分钟更新一次（不能再 remember(slices) 僵住）
+    val nowMinutes by produceState(initialValue = nowMinutesOfDay()) {
+        while (true) {
+            value = nowMinutesOfDay()
+            kotlinx.coroutines.delay(60_000L)
+        }
     }
 
     // P2-2：后台 Worker 生成后回到页面，剩余次数/新鲜度要立刻同步
@@ -138,17 +135,20 @@ fun TimelineTab(
                 null
             },
         )
-        if (error != null) {
-            Surface(
-                color = MaterialTheme.colorScheme.errorContainer,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-            ) {
-                Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(error!!, style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
-                    TextButton(onClick = { vm.dismissSliceError() }) { Text("知道了") }
-                }
-            }
+        Text(
+            "今日剩余 手动 ${usage.manualRemaining} 次 / 自动 ${usage.briefRemaining} 次"
+                + " · 今日成本 ≈ ${"%.4f".format(usage.todayCost)}",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+        )
+        error?.let {
+            com.infoagent.ui.design.AppErrorBar(
+                message = it,
+                actionLabel = "知道了",
+                onAction = { vm.dismissSliceError() },
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+            )
         }
 
         // 数据新鲜度：简报「没跟上最新消息」时，先让用户知道卡在哪一环
@@ -161,8 +161,16 @@ fun TimelineTab(
         }
 
         if (slices.isEmpty() && !generating) {
+            val autoSlots = remember(context) {
+                runCatching {
+                    com.infoagent.remind.BriefingPrefs.slots(context).joinToString(" / ") {
+                        "%02d:%02d".format(it.hour, it.minute)
+                    }
+                }.getOrDefault("")
+            }
             EmptyDay(
                 isToday = date == com.infoagent.data.util.DayBoundary.today(),
+                autoTimes = autoSlots,
                 onAppend = vm::appendSlice,
             )
         } else {
@@ -200,38 +208,15 @@ fun TimelineTab(
                         onOpenRefs = onOpenRefs,
                     )
                 }
-                if (generating) {
-                    item("generating") {
-                        Card(
-                            colors = CardDefaults.cardColors(
-                                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                            ),
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                                Spacer(Modifier.width(10.dp))
-                                Text("正在生成本次增量…", style = MaterialTheme.typography.bodySmall)
-                            }
-                        }
+                item("actions") {
+                    if (generating) {
+                        com.infoagent.ui.design.AppSkeleton(label = "正在生成本次增量…", lines = 2)
+                    } else {
+                        OutlinedButton(
+                            onClick = vm::appendSlice,
+                            modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                        ) { Text("现在补一份") }
                     }
-                }
-                item("append") {
-                    OutlinedButton(
-                        onClick = vm::appendSlice,
-                        enabled = !generating,
-                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                    ) { Text(if (generating) "生成中…" else "现在补一份") }
-                }
-                item("usage") {
-                    Text(
-                        "今日剩余 手动 ${usage.manualRemaining} 次 / 自动 ${usage.briefRemaining} 次" +
-                            " · 今日成本 ≈ ${"%.4f".format(usage.todayCost)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 4.dp),
-                    )
                 }
             }
         }
@@ -278,32 +263,24 @@ private fun DateHeader(
 }
 
 @Composable
-private fun EmptyDay(isToday: Boolean, onAppend: () -> Unit) {
-    Column(
-        Modifier.fillMaxSize().padding(32.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Text(
-            if (isToday) "今天还没有简报" else "这一天没有记录",
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
-        )
-        Spacer(Modifier.height(6.dp))
-        Text(
-            if (isToday) "10:00 / 13:30 / 22:00 会自动生成；也可以现在补一份。" else "",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        if (isToday) {
-            Spacer(Modifier.height(16.dp))
-            Button(onClick = onAppend) {
-                Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("现在补一份")
+private fun EmptyDay(isToday: Boolean, autoTimes: String, onAppend: () -> Unit) {
+    com.infoagent.ui.design.AppEmptyState(
+        icon = Icons.Outlined.AutoAwesome,
+        title = if (isToday) "今天还没有简报" else "这一天没有记录",
+        description = if (isToday) autoTimes.ifBlank { "到点" } + " 会自动生成；也可以现在补一份。" else "",
+        modifier = Modifier.fillMaxSize(),
+        action = if (isToday) {
+            {
+                Button(onClick = onAppend) {
+                    Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("现在补一份")
+                }
             }
-        }
-    }
+        } else {
+            null
+        },
+    )
 }
 
 @Composable
@@ -321,16 +298,15 @@ private fun SliceCard(
     val failed = slice.state == "FAILED"
     val skipped = slice.state == "SKIPPED"
     val ok = slice.state == "OK"
-    Card(
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = when {
-                failed -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.4f)
-                ok -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
-                else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.2f)
-            },
-        ),
-        modifier = Modifier.fillMaxWidth().clickable { onToggle() },
+    com.infoagent.ui.design.AppCard(
+        onClick = onToggle,
+        containerColor = when {
+            failed -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.4f)
+            ok -> MaterialTheme.colorScheme.surfaceContainerLow
+            else -> MaterialTheme.colorScheme.surfaceContainer
+        },
+        shape = com.infoagent.ui.design.Radius.sheet,
+        modifier = Modifier.fillMaxWidth(),
     ) {
         Column(Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -423,6 +399,8 @@ private fun triggerLabel(trigger: String): String = when (trigger) {
     else -> "手动"
 }
 
+private fun nowMinutesOfDay(): Int = java.time.LocalTime.now().let { it.hour * 60 + it.minute }
+
 private fun clock(ts: Long): String =
     java.time.Instant.ofEpochMilli(ts).atZone(java.time.ZoneId.systemDefault())
         .toLocalTime().toString().take(5)
@@ -482,3 +460,5 @@ private fun FreshnessStrip(
         }
     }
 }
+
+

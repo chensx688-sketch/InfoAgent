@@ -38,7 +38,7 @@ $adb = "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe"
 
 ## 当前状态（2026-11-27，1.4.6）
 
-- 版本：以仓库 `app/build.gradle.kts` 为准（当前 `versionName=1.6.3` / `versionCode=41`）
+- 版本：以仓库 `app/build.gradle.kts` 为准（当前 `versionName=1.6.4` / `versionCode=42`）
 - 构建产物：由 CI 或本地 `./gradlew assembleRelease` 生成；**不在此固定 SHA**，避免文档与代码漂移
 - 本版重点：DB v6（记忆只增 + 时间有效性）、简报增量片段、外部信息（天气/搜索）与错误码、采集保活
 - 仓库：https://github.com/chensx688-sketch/InfoAgent
@@ -80,6 +80,7 @@ $adb = "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe"
 1. 向导第 3 步填接口地址、模型名、API Key → 保存并继续 → 开始使用。
 2. HyperOS 手动开启「自启动」与「后台无限制」（否则三段定时可能被系统冻结）。
 3. 用微信给自己发一条消息，检查「消息」页是否出现该会话。
+
 
 
 

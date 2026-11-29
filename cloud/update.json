@@ -1,8 +1,8 @@
 {
-  "versionCode": 41,
-  "versionName": "1.6.3",
-  "apkUrl": "https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.6.3/app-release.apk",
-  "sha256": "2c8a3d63dc2c91446876050c95f09a289786cf9df3480de933116f7361007a06",
-  "notes": "通知不弹窗（岛装饰默认关闭）、点简报通知自动跳转并滚到对应片段。",
+  "versionCode": 42,
+  "versionName": "1.6.4",
+  "apkUrl": "https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.6.4/app-release.apk",
+  "sha256": "ec9ad7f81a5b162acb020d5acbbfbc830ee127ea60a41f3ceca38e7723d7c409",
+  "notes": "前端第一批：返回键、现在线、空态时点、用量位置；设计 token/组件；拆 AgentScreen 与 MessagesScreen。",
   "minSdk": 26
 }
