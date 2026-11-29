@@ -33,17 +33,17 @@ cloud/update.json  (raw / jsDelivr / 加速前缀 三源回退)
 
 ## 二、发布一版（唯一需要做的事）
 
-> **已发布**：`v1.6.5`（versionCode 43，2026-11-29 18:40）
-> 资产 `app-release.apk` 12.82MB，SHA-256 `d3f496ff…cd023e`，证书 `8fbd8df7…b35f`。
-> 清单 `cloud/update.json` 已由流水线自动回写，三个清单源（raw / jsDelivr / 加速前缀）均返回 43。
-> **keystore 备份提醒**：`E:\deepseekh\keystore\infoagent-release.jks` 现在是这个应用的唯一身份，
-> 丢了这个文件就再也发不出能覆盖安装的更新了——务必复制到网盘/U盘。
+> **当前状态：未发布**。`v1.6.5` 的 GitHub Release 已按要求撤下，`cloud/update.json` 回到 1.6.4。
+> 签名产物保存在本机（不在仓库、不在 Release 页），发布方式待定，见文末「分发策略」。
+>
+> 签名 keystore 只留在本机与仓库 Secrets 中，**不进仓库**；它是这个应用的唯一身份，
+> 丢了这个文件就再也发不出能覆盖安装的更新，务必自行离线备份。
 
 ```bash
 # 1) 改版本号：app/build.gradle.kts 里 versionCode +1、versionName 改成新版本
 # 2) 打 tag 并推送
 git tag -a v1.6.6 -m "1.6.6：……"
-git push origin v1.6.5
+git push origin v1.6.6
 ```
 
 `.github/workflows/release.yml` 会自动：
@@ -64,11 +64,11 @@ git push origin v1.6.5
 | `RELEASE_KEY_PASSWORD` | key 口令 |
 
 > 签名必须与已装版本一致。
-> **v1.6.4 及更早**（`a24eaec3…de31`，CN=InfoAgent / L=Shanghai）的私钥不在本机，无法再用；
-> **v1.6.5 起**改用本机 keystore（`E:\deepseekh\keystore\infoagent-release.jks`，CN=InfoAgent / L=Beijing，
-> 证书 SHA-256 `8fbd8df7…b35f`），该 keystore 已写入仓库 Secrets，之后每一版都由它签名。
-> 因为换了证书，从 1.6.4 升到 1.6.5 **必须卸载重装一次**（系统不允许跨签名覆盖安装）：
-> 设置页「导出备份」→ 卸载 → 装 1.6.5 → 「导入备份」。清单里 `keyChange: true` 就是给这一版用的标记，
+> **v1.6.4 及更早**（`a24eaec3…de31`，CN=InfoAgent / L=Shanghai）的私钥不在这台机器上，无法再用；
+> 本机现有 keystore 是另一把（CN=InfoAgent / L=Beijing，证书 SHA-256 `8fbd8df7…b35f`），
+> 已写入仓库 Actions Secrets，之后每一版都由它签名。
+> 因此下次真正发布时，1.6.4 升上去**需要卸载重装一次**（系统不允许跨签名覆盖安装）：
+> 设置页「导出备份」→ 卸载 → 装新版 → 「导入备份」。清单里的 `keyChange: true` 就是这一版的标记，
 > 迁移完成后把它删掉即可。
 
 ## 三、客户端怎么用
@@ -104,3 +104,13 @@ git push origin v1.6.5
 4. 下载中断（切飞行模式再恢复）→ 重新点下载应从断点继续（进度不回 0）；
 5. 改一个字节再下载 → SHA 校验失败并丢弃，**不会**进安装器；
 6. 装好后锁屏等提醒 → 确认升级没有把提醒渠道/精确闹钟搞坏（见 `docs/CHECK-1.6.4-ANSWER.md`）。
+## 六、分发策略（待定，2026-11-29）
+
+要求：**不要把安装包放到公网可随便下的地方**。可选方案（选定后我照着改）：
+
+| 方案 | 效果 | 要改什么 |
+|---|---|---|
+| A. 仓库转私有 | 代码 + Release 都不公开 | 改成私有后 raw 清单会 401，OTA 需要带 token 访问（App 里加只读 token，或改用私有 Gist） |
+| B. 只留本机分发 | 公网零暴露 | 删掉 `cloud/update.json` 的地址、关掉自动检查；只手动传 APK 给用户 |
+| C. 保持现状 | 已有 v1.6.0–1.6.4 一直公开 | 不改代码，仅重新发布 1.6.5 |
+| D. 先清历史 | 连已公开的 5 个 Release 一起撤 | 删 Release（tag 可留）；已下载过的无法回收 |
