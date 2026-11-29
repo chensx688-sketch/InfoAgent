@@ -29,6 +29,13 @@ jobs:
           chmod +x gradlew
 
       - name: Unit tests
+        id: unit
+        continue-on-error: true
+        run: ./gradlew testDebugUnitTest --no-daemon
+
+      # Robolectric 的 android-all/nativeruntime 依赖偶发下载失败，重试一次，避免网络抖动误判
+      - name: Retry unit tests
+        if: steps.unit.outcome == 'failure'
         run: ./gradlew testDebugUnitTest --no-daemon
 
       - name: Lint (non-blocking)
