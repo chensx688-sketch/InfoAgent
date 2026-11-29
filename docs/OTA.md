@@ -33,10 +33,16 @@ cloud/update.json  (raw / jsDelivr / 加速前缀 三源回退)
 
 ## 二、发布一版（唯一需要做的事）
 
+> **已发布**：`v1.6.5`（versionCode 43，2026-11-29 18:40）
+> 资产 `app-release.apk` 12.82MB，SHA-256 `d3f496ff…cd023e`，证书 `8fbd8df7…b35f`。
+> 清单 `cloud/update.json` 已由流水线自动回写，三个清单源（raw / jsDelivr / 加速前缀）均返回 43。
+> **keystore 备份提醒**：`E:\deepseekh\keystore\infoagent-release.jks` 现在是这个应用的唯一身份，
+> 丢了这个文件就再也发不出能覆盖安装的更新了——务必复制到网盘/U盘。
+
 ```bash
 # 1) 改版本号：app/build.gradle.kts 里 versionCode +1、versionName 改成新版本
 # 2) 打 tag 并推送
-git tag -a v1.6.5 -m "1.6.5：OTA 加固、消息页三段式"
+git tag -a v1.6.6 -m "1.6.6：……"
 git push origin v1.6.5
 ```
 
