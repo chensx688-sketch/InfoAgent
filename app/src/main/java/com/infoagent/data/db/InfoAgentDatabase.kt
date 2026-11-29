@@ -35,7 +35,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         BriefSliceEntity::class,
         EnrichCacheEntity::class,
     ],
-    version = 11,
+    version = 12,
     exportSchema = true,
 )
 abstract class InfoAgentDatabase : RoomDatabase() {
@@ -364,6 +364,13 @@ abstract class InfoAgentDatabase : RoomDatabase() {
             }
         }
 
+        /** v11→v12：反馈挂到具体片段（时间轴用 sliceId；run_id 保留兼容旧数据） */
+        val MIGRATION_11_12 = object : androidx.room.migration.Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE brief_feedback ADD COLUMN slice_id INTEGER")
+            }
+        }
+
         /** 统一入口：任何 builder 都必须挂 FTS 建表 Callback（P0-1） */
         fun build(context: Context, name: String): InfoAgentDatabase =
             Room.databaseBuilder(
@@ -371,7 +378,7 @@ abstract class InfoAgentDatabase : RoomDatabase() {
                 InfoAgentDatabase::class.java,
                 name,
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12)
                 .addCallback(Callback)
                 .build()
 
@@ -394,6 +401,7 @@ abstract class InfoAgentDatabase : RoomDatabase() {
         }
     }
 }
+
 
 
 

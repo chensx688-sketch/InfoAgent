@@ -112,6 +112,8 @@ data class AgentTraceEntity(
 data class BriefFeedbackEntity(
     @PrimaryKey(autoGenerate = true) @ColumnInfo(name = "id") val id: Long = 0,
     @ColumnInfo(name = "run_id") val runId: Long? = null,
+    /** P1-2：时间轴片段 id（新反馈一律挂 slice；run_id 仅兼容旧数据，可为空） */
+    @ColumnInfo(name = "slice_id") val sliceId: Long? = null,
     @ColumnInfo(name = "section") val section: String? = null,
     @ColumnInfo(name = "item_index") val itemIndex: Long? = null,
     @ColumnInfo(name = "vote") val vote: Long? = null,

@@ -8,6 +8,7 @@ import com.infoagent.agent.BriefingPipeline
 import com.infoagent.agent.OpenAiCompatibleClient
 import com.infoagent.data.db.InfoAgentDatabase
 import com.infoagent.data.settings.SettingsRepository
+import com.infoagent.data.util.AgentLockGuard
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -109,6 +110,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         _sliceError.value = null
         _metrics.value = null
         loadMetrics(date)
+        loadFreshness()
     }
 
     fun shiftDate(days: Long) {
@@ -124,7 +126,14 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 // 手动是显式动作：force=true 才能绕过「5 分钟防抖」，否则刚补过再点会毫无反应
-                val result = pipeline.generateSlice("MANUAL", force = true)
+                val owner = "manual-" + java.util.UUID.randomUUID()
+                val result = AgentLockGuard.withLock(db, owner, AgentLockGuard.BRIEF) {
+                    pipeline.generateSlice("MANUAL", force = true)
+                }
+                if (result == null) {
+                    _sliceError.value = "正在生成中，稍后再试"
+                    return@launch
+                }
                 if (result.state != "OK") {
                     _sliceError.value = result.error ?: "生成失败"
                 }
@@ -171,14 +180,21 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         _refFocus.value = null
     }
 
-    /** 失败片段重试（仍按增量规则补） */
+    /** 失败片段重试：沿用原 from/to 原地更新（P0-1），不新增片段 */
     fun retrySlice(id: Long) {
         if (_generating.value) return
         _generating.value = true
         _sliceError.value = null
         viewModelScope.launch {
             try {
-                val result = pipeline.generateSlice("MANUAL", force = true)
+                val owner = "retry-" + java.util.UUID.randomUUID()
+                val result = AgentLockGuard.withLock(db, owner, AgentLockGuard.BRIEF) {
+                    pipeline.retrySlice(id)
+                }
+                if (result == null) {
+                    _sliceError.value = "正在生成中，稍后再试"
+                    return@launch
+                }
                 if (result.state != "OK") _sliceError.value = result.error ?: "重试失败"
                 refreshUsage()
             } finally {
@@ -195,11 +211,21 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** 解析片段 payload（历史脏数据同样过一遍清洗） */
+    /** 解析片段 payload（历史脏数据同样过一遍清洗）；按 id+内容缓存，避免每次重组重解析 */
+    private val briefCache = object : LinkedHashMap<String, com.infoagent.agent.model.Brief?>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, com.infoagent.agent.model.Brief?>?) = size > 16
+    }
+
     fun briefOf(slice: com.infoagent.data.db.BriefSliceEntity): com.infoagent.agent.model.Brief? {
         val json = slice.payloadJson ?: return null
-        return (com.infoagent.agent.SafeParser.parseBrief(json, slice.trigger)
+        val key = "${slice.id}:${slice.state}:${json.hashCode()}"
+        synchronized(briefCache) {
+            if (briefCache.containsKey(key)) return briefCache[key]
+        }
+        val parsed = (com.infoagent.agent.SafeParser.parseBrief(json, slice.trigger)
             as? com.infoagent.agent.SafeParser.Result.Ok)?.value?.let { pipeline.sanitizeBrief(it) }
+        synchronized(briefCache) { briefCache[key] = parsed }
+        return parsed
     }
 
     private fun bounds(): com.infoagent.agent.BriefingPipeline.WindowBounds {
@@ -262,13 +288,14 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** 简报推荐 👍👎 → 写反馈表并回写引用的事实（§8.5 card 级反馈） */
-    fun voteRecommendation(itemIndex: Int, memoryRefs: List<Long>, up: Boolean) {
+    fun voteRecommendation(itemIndex: Int, memoryRefs: List<Long>, up: Boolean, sliceId: Long? = null) {
         viewModelScope.launch {
             // B3：先把卡片级反馈落库，记忆合并时才能真正用上
             runCatching {
                 db.agentDao().insertBriefFeedback(
                     com.infoagent.data.db.BriefFeedbackEntity(
                         runId = _run.value?.runId,
+                        sliceId = sliceId,
                         section = "recommendation",
                         itemIndex = itemIndex.toLong(),
                         vote = if (up) 1L else 0L,
@@ -332,15 +359,8 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
             )
             // C1：按「当前时间所属栏目」加载，而不是随便取一份最新简报
             val nowMin = java.time.LocalTime.now().let { it.hour * 60 + it.minute }
-            val b = bounds()
-            val defaultWindow = when {
-                nowMin < b.morningEnd -> "MORNING"
-                nowMin < b.afternoonEnd -> "AFTERNOON"
-                nowMin < b.eveningEnd -> "EVENING"
-                else -> "EVENING"
-            }
-            _window.value = defaultWindow
-            loadWindow(defaultWindow)
+            // P2-1：时间轴页面不再需要旧「上午/下午/晚间」窗口预扫描；
+            // 这里只刷新用量/指标/新鲜度，避免每次进页面都全窗口读消息。
             refreshUsage()
             loadMetrics()
             loadFreshness()

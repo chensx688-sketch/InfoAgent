@@ -32,6 +32,30 @@ interface BriefSliceDao {
     @Query("SELECT COUNT(*) FROM brief_slice WHERE biz_date = :bizDate")
     suspend fun countByDay(bizDate: String): Int
 
+    /** P0-2：seq 取 MAX+1（不能用 count+1，删过片段会撞唯一索引） */
+    @Query("SELECT IFNULL(MAX(seq), 0) FROM brief_slice WHERE biz_date = :bizDate")
+    suspend fun maxSeq(bizDate: String): Int
+
+    /** P0-1：重试原地更新结果，保留 id/seq/from/to/trigger */
+    @Query(
+        "UPDATE brief_slice SET payload_json = :payload, new_count = :newCount, tokens_in = :tokensIn, " +
+            "tokens_out = :tokensOut, cost_est = :cost, state = :state, error = :error, " +
+            "covered_max_id = :coveredMaxId, context_json = :context, created_at = :createdAt WHERE id = :id",
+    )
+    suspend fun updateResult(
+        id: Long,
+        payload: String?,
+        newCount: Int,
+        tokensIn: Long,
+        tokensOut: Long,
+        cost: Double,
+        state: String,
+        error: String?,
+        coveredMaxId: Long,
+        context: String,
+        createdAt: Long,
+    ): Int
+
     @Query("SELECT COUNT(*) FROM brief_slice WHERE biz_date = :bizDate")
     suspend fun seqFor(bizDate: String): Int
 

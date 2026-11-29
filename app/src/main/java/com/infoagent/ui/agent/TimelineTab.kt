@@ -36,13 +36,20 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -80,6 +87,19 @@ fun TimelineTab(
     LaunchedEffect(date) {
         vm.loadMetrics(date)
         vm.loadFreshness()
+    }
+
+    // P2-2：后台 Worker 生成后回到页面，剩余次数/新鲜度要立刻同步
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                vm.refreshUsage()
+                vm.loadFreshness()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     var expandedId by remember { mutableStateOf<Long?>(null) }
@@ -150,13 +170,25 @@ fun TimelineTab(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 items(slices, key = { it.id }) { slice ->
+                    val expanded = expandedId == slice.id
+                    // P1-3：JSON 解析放到 Default 线程并按内容缓存，重组/滚动不再重复解析
+                    val brief by produceState<com.infoagent.agent.model.Brief?>(
+                        initialValue = null,
+                        slice.id, slice.payloadJson, expanded,
+                    ) {
+                        value = if (expanded) {
+                            withContext(Dispatchers.Default) { vm.briefOf(slice) }
+                        } else {
+                            null
+                        }
+                    }
                     SliceCard(
                         slice = slice,
-                        expanded = expandedId == slice.id,
-                        brief = if (expandedId == slice.id) vm.briefOf(slice) else null,
+                        expanded = expanded,
+                        brief = brief,
                         metrics = metrics,
                         nowMinutes = nowMinutes,
-                        onVote = { index, refs, up -> vm.voteRecommendation(index, refs, up) },
+                        onVote = { index, refs, up -> vm.voteRecommendation(index, refs, up, slice.id) },
                         onToggle = {
                             expandedId = if (expandedId == slice.id) null else slice.id
                             if (expandedId == slice.id) vm.markRead(slice.id)

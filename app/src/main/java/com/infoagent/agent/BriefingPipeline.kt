@@ -1,5 +1,6 @@
 package com.infoagent.agent
 
+import androidx.room.withTransaction
 import com.infoagent.agent.model.Brief
 import com.infoagent.data.db.AgentRunEntity
 import com.infoagent.data.db.InfoAgentDatabase
@@ -263,23 +264,43 @@ class BriefingPipeline(
      * v3 增量片段：区间 = [上一条 OK 的 to_ts, now)，起点缺失则当天 00:00。
      * 结果无论是 OK/FAILED/SKIPPED 都会落一条 brief_slice，时间轴才完整。
      */
-    suspend fun generateSlice(trigger: String, force: Boolean = false): SliceRun = withContext(Dispatchers.Default) {
+    suspend fun generateSlice(
+        trigger: String,
+        force: Boolean = false,
+        /** P0-1：不为空时表示“重试这条失败片段”，沿用原区间并原地更新该行 */
+        retryOf: Long? = null,
+    ): SliceRun = withContext(Dispatchers.Default) {
+        val original = retryOf?.let { runCatching { db.briefSliceDao().byId(it) }.getOrNull() }
+        if (retryOf != null && original == null) {
+            return@withContext SliceRun(
+                sliceId = 0, seq = 0, trigger = trigger, fromTs = 0, toTs = 0,
+                brief = null, state = "FAILED", newCount = 0,
+                error = "要重试的片段不存在（可能已被删除）", permanent = false,
+                stats = BriefStats(0, 0, 0, 0, 0, 0),
+            )
+        }
         val now = clock()
-        val bizDate = dateProvider()
+        val bizDate = original?.bizDate ?: dateProvider()
         val prev = db.briefSliceDao().latestOk(bizDate)
         val coveredMaxId = runCatching { db.briefSliceDao().maxCoveredId(bizDate) }.getOrNull() ?: 0L
-        val from = prev?.toTs ?: startOfDay(bizDate)
-        val to = now
+        val from = original?.fromTs ?: prev?.toTs ?: startOfDay(bizDate)
+        val to = original?.toTs ?: now
         val rangeText = "${clockText(from)}–${clockText(to)}"
 
         // v4 增量按**消息 id**取，不按时间戳：通知里的 postTime 在部分 ROM 上会沿用首次投递时间，
         // 迟到消息/时钟回拨也会让 ts 落在水位线之前——按 ts 切窗会把这类新消息永久挡在外面，
         // 表现就是「再补一份还是之前那几句，最新数据永远进不来」。
         // 老片段（covered_max_id=0）保持按时间窗取数，兼容历史数据。
-        val byId = coveredMaxId > 0L
+        val byId = retryOf == null && coveredMaxId > 0L
         val fresh: List<WechatMessageEntity> = try {
-            if (byId) db.messageDao().messagesAfterId(coveredMaxId, SLICE_MESSAGE_LIMIT)
-            else db.messageDao().messagesBetween(from, to)
+            if (retryOf != null) {
+                // 重试按原区间重新取素材（不依赖当前水位）
+                db.messageDao().messagesBetween(from, to)
+            } else if (byId) {
+                db.messageDao().messagesAfterId(coveredMaxId, SLICE_MESSAGE_LIMIT)
+            } else {
+                db.messageDao().messagesBetween(from, to)
+            }
         } catch (e: Exception) {
             emptyList()
         }
@@ -303,29 +324,55 @@ class BriefingPipeline(
             /** 本次用到的外部事实（换行分隔），存进 context_json 供 UI 展示「参考了什么」 */
             context: String = "",
         ): SliceRun {
-            val seq = runCatching { db.briefSliceDao().countByDay(bizDate) }.getOrDefault(0) + 1
-            val id = runCatching {
-                db.briefSliceDao().insert(
-                    com.infoagent.data.db.BriefSliceEntity(
-                        bizDate = bizDate,
-                        seq = seq,
-                        trigger = trigger,
-                        fromTs = from,
-                        toTs = to,
-                        payloadJson = payload,
-                        newCount = newCount,
-                        tokensIn = tokensIn,
-                        tokensOut = tokensOut,
-                        costEst = costEstimate(tokensIn, tokensOut),
-                        state = state,
-                        error = error,
-                        createdAt = now,
-                        readAt = null,
-                        coveredMaxId = covered,
-                        contextJson = context,
-                    ),
+            val seq: Int
+            val id: Long
+            if (retryOf != null) {
+                // P0-1：原地更新，不新增行；seq/区间保持不变
+                seq = original?.seq ?: 0
+                id = retryOf
+                val updated = db.briefSliceDao().updateResult(
+                    id = retryOf,
+                    payload = payload,
+                    newCount = newCount,
+                    tokensIn = tokensIn,
+                    tokensOut = tokensOut,
+                    cost = costEstimate(tokensIn, tokensOut),
+                    state = state,
+                    error = error,
+                    coveredMaxId = covered,
+                    context = context,
+                    createdAt = now,
                 )
-            }.getOrDefault(0L)
+                if (updated <= 0) error("保存失败：片段 $retryOf 更新未生效")
+            } else {
+                // P0-2：seq 与插入放在同一个写事务里，且用 MAX(seq)+1；异常不再吞成 0
+                val inserted = db.withTransaction {
+                    val next = db.briefSliceDao().maxSeq(bizDate) + 1
+                    val rowId = db.briefSliceDao().insert(
+                        com.infoagent.data.db.BriefSliceEntity(
+                            bizDate = bizDate,
+                            seq = next,
+                            trigger = trigger,
+                            fromTs = from,
+                            toTs = to,
+                            payloadJson = payload,
+                            newCount = newCount,
+                            tokensIn = tokensIn,
+                            tokensOut = tokensOut,
+                            costEst = costEstimate(tokensIn, tokensOut),
+                            state = state,
+                            error = error,
+                            createdAt = now,
+                            readAt = null,
+                            coveredMaxId = covered,
+                            contextJson = context,
+                        ),
+                    )
+                    next to rowId
+                }
+                seq = inserted.first
+                id = inserted.second
+            }
             return SliceRun(
                 sliceId = id,
                 seq = seq,
@@ -511,6 +558,9 @@ class BriefingPipeline(
     }
 
     /** 两次输出谁更完整（截断重试时用来决定是否替换） */
+    /** P0-1：按 id 重试一条失败片段——沿用原 from/to，成功后原地更新该行（seq/总数不变） */
+    suspend fun retrySlice(id: Long): SliceRun = generateSlice("MANUAL", force = true, retryOf = id)
+
     private fun completeness(brief: com.infoagent.agent.model.Brief): Int =
         brief.wechatPoints.size + brief.advice.size * 2 + brief.topics.size * 2 +
             brief.plan.timeline.size + brief.recommendations.size

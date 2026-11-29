@@ -1,3 +1,13 @@
+## 1.6.2 (2026-11-29) — Agent 前后端联动修复
+
+- **P0-1 重试无效**：`retrySlice(id)` 改为按原片段区间原地重试，成功后更新同一行（seq/总数不变）；不再“再补一份”。
+- **P0-2 并发丢片段**：UI 生成也抢 `AgentLockGuard`；seq 改为事务内 `MAX(seq)+1`；插入异常不再吞成 0。
+- **P1-1 切日期**：`setDate` 同步刷新新鲜度。
+- **P1-2 反馈错位**：`brief_feedback` 新增 `slice_id`（DB v12），👍/👎 挂到当前片段。
+- **P1-3 展开卡顿**：payload 解析移到 Default 线程，并按 id+内容缓存。
+- **P2-1**：进入 Agent 页不再预扫全窗口（移除 `loadWindow` 调用）。
+- **P2-2**：页面 ON_RESUME 刷新剩余次数/新鲜度。
+- 测试：244 项全绿（重试原地更新、删片段后 seq、v12 反馈列）。
 ## 1.6.1 (2026-11-29)
 
 - 修复 `open=settings` 深链被忽略（0..2 改为 0..3）。
@@ -419,6 +429,7 @@
 - 阶段 2 进行中：24 表 Room 实体（@ColumnInfo 蛇形列名=§7 DDL）、五大 DAO、MessageFtsStore（应用层 bigram 写入，P0-1）、DedupKeys/DayBoundary、P2-19 资产（time_patterns/memory_synonyms/qq_parse_cases）、JVM+Robolectric 单测基建。
 - 有意延迟（随对应阶段随类声明，避免空类占位）：NotificationListener / Worker / 前台服务等组件声明。
 - 图标暂用 vector drawable（阶段 9 更换正式图标）。
+
 
 
 

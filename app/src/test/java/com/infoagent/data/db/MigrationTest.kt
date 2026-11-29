@@ -187,6 +187,28 @@ class MigrationTest {
             )
             assertTrue(sliceId > 0)
             assertEquals(1, opened.briefSliceDao().listByDay("2026-11-04").size)
+            // v11→v12：反馈表要有 slice_id，且能写入
+            val feedbackColumns = mutableListOf<String>()
+            opened.openHelper.readableDatabase.query("PRAGMA table_info(brief_feedback)").use { c ->
+                while (c.moveToNext()) feedbackColumns += c.getString(c.getColumnIndexOrThrow("name"))
+            }
+            assertTrue("brief_feedback 应有 slice_id", "slice_id" in feedbackColumns)
+            opened.agentDao().insertBriefFeedback(
+                com.infoagent.data.db.BriefFeedbackEntity(
+                    sliceId = sliceId,
+                    section = "recommendation",
+                    itemIndex = 0,
+                    vote = 1,
+                    ts = 1L,
+                ),
+            )
+            opened.openHelper.readableDatabase.query(
+                "SELECT slice_id FROM brief_feedback ORDER BY id DESC LIMIT 1",
+            ).use { c ->
+                assertTrue(c.moveToFirst())
+                assertEquals(sliceId, c.getLong(0))
+            }
+
             opened.memoryDao().insertFact(
                 MemoryFactEntity(
                     category = "HABIT",

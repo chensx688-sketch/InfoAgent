@@ -98,6 +98,56 @@ class SlicePipelineTest {
     }
 
     @Test
+    fun `重试失败片段原地更新且不新增行`() = runBlocking {
+        db = InfoAgentDatabase.build(context, "slice-retry.db")
+        seed()
+        val failing = object : AgentClient {
+            override suspend fun complete(
+                config: ApiConfig,
+                messages: List<ChatMessage>,
+                onDelta: ((String) -> Unit)?,
+            ): ChatResult = throw java.io.IOException("网络炸了")
+            override fun cancel() {}
+        }
+        val failed = pipeline(failing).generateSlice("MANUAL", force = true)
+        assertEquals("FAILED", failed.state)
+        val id = failed.sliceId
+        assertTrue(id > 0)
+        assertEquals(1, db.briefSliceDao().listByDay("2026-11-04").size)
+
+        val retried = pipeline(FakeClient(payload)).retrySlice(id)
+        assertEquals("OK", retried.state)
+        assertEquals("重试必须原地更新同一条", id, retried.sliceId)
+        val rows = db.briefSliceDao().listByDay("2026-11-04")
+        assertEquals("重试后片段总数不变", 1, rows.size)
+        assertEquals(id, rows.single().id)
+        assertEquals(1, rows.single().seq)
+    }
+
+    @Test
+    fun `删除旧片段后seq仍取最大值加一`() = runBlocking {
+        db = InfoAgentDatabase.build(context, "slice-seq.db")
+        repeat(3) { index ->
+            db.briefSliceDao().insert(
+                com.infoagent.data.db.BriefSliceEntity(
+                    bizDate = "2026-11-04",
+                    seq = index + 1,
+                    trigger = "MANUAL",
+                    fromTs = now - 3_600_000L,
+                    toTs = now,
+                    state = "SKIPPED",
+                    error = "test",
+                    createdAt = now,
+                ),
+            )
+        }
+        db.openHelper.writableDatabase.execSQL("DELETE FROM brief_slice WHERE seq = 1")
+
+        val run = pipeline(FakeClient(payload)).generateSlice("MANUAL", force = true)
+        assertEquals("删过片段后应取 MAX(seq)+1 = 4，而不是 count+1 = 3", 4, run.seq)
+    }
+
+    @Test
     fun `间隔不足5分钟直接跳过且不调用模型`() = runBlocking {
         db = InfoAgentDatabase.build(context, "slice-toosoon.db")
         val client = FakeClient(payload)
