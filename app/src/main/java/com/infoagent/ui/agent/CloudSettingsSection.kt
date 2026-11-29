@@ -200,7 +200,7 @@ internal fun CloudSettingsSection(context: android.content.Context) {
                     else -> settings.manifestUrls()
                 }
                 val result = withContext(Dispatchers.IO) {
-                    UpdateChecker(token = token).checkAny(urls, BuildConfig.VERSION_CODE)
+                    UpdateChecker(context.applicationContext, token = token).checkAny(urls, BuildConfig.VERSION_CODE)
                 }
                 busy = false
                 when (result) {

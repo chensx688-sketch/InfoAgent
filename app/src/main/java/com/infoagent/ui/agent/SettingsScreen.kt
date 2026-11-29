@@ -80,10 +80,14 @@ import com.infoagent.ui.util.TimeFormat
 import kotlinx.coroutines.launch
 
 @Composable
-fun SettingsScreen(vm: AgentViewModel = androidx.lifecycle.viewmodel.compose.viewModel()) {
+fun SettingsScreen(
+    section: String? = null,
+    vm: AgentViewModel = androidx.lifecycle.viewmodel.compose.viewModel(),
+) {
     val draft by vm.draft.collectAsState()
     val toast by vm.toast.collectAsState()
     SettingsTab(
+        section = section,
         draft = draft,
         toast = toast,
         onUpdate = vm::updateDraft,
@@ -94,6 +98,7 @@ fun SettingsScreen(vm: AgentViewModel = androidx.lifecycle.viewmodel.compose.vie
 
 @Composable
 private fun SettingsTab(
+    section: String? = null,
     draft: AgentSettingsDraft,
     toast: String?,
     onUpdate: (String?, String?, String?, Double?, Int?) -> Unit,
@@ -101,6 +106,7 @@ private fun SettingsTab(
     onToastClear: () -> Unit,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
+    val show = fun(name: String) = section == null || section == name
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     var ioMessage by remember { mutableStateOf<String?>(null) }
     val exportLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -157,6 +163,7 @@ private fun SettingsTab(
     var temperature by remember { mutableStateOf(draft.temperature.toFloat()) }
     var maxTokens by remember { mutableStateOf(draft.maxTokens.toString()) }
 
+        if (show("model")) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
         Text("接口（OpenAI 兼容）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
         OutlinedTextField(
@@ -238,9 +245,13 @@ private fun SettingsTab(
         }
 
         Spacer(Modifier.height(20.dp))
+        }
+        if (show("cloud")) {
         EnrichSettingsSection(context)
+        }
             CloudSettingsSection(context)
 
+        if (show("capture")) {
         Spacer(Modifier.height(20.dp))
         Text("权限状态", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
         val granted = remember { com.infoagent.capture.NotificationAccess.isGranted(context) }
@@ -256,8 +267,10 @@ private fun SettingsTab(
             }
         }
         Spacer(Modifier.height(16.dp))
+        }
         CaptureScopeSection(context = context)
 
+        if (show("capture")) {
         Spacer(Modifier.height(16.dp))
         Text("系统岛提示", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
         Text(
@@ -300,7 +313,9 @@ private fun SettingsTab(
                 }
             }) { Text("测试系统岛") }
         }
+        }
 
+        if (show("brief")) {
         Spacer(Modifier.height(16.dp))
         Text("简报时间", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
         Text(
@@ -374,7 +389,9 @@ private fun SettingsTab(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(bottom = 4.dp),
         )
+        }
 
+        if (show("brief")) {
         Spacer(Modifier.height(16.dp))
         Text("提醒", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
         Text(
@@ -403,7 +420,9 @@ private fun SettingsTab(
                 }) { Text("去开启") }
             }
         }
+        }
 
+        if (show("data")) {
         Spacer(Modifier.height(16.dp))
         Text(
             "导入是「合并」：同 dedup_key 的消息会跳过，本地已有数据不会被清空。",
@@ -497,7 +516,9 @@ private fun SettingsTab(
                 dismissButton = { TextButton(onClick = { recycleOpen = false }) { Text("关闭") } },
             )
         }
+        }
 
+        if (show("about")) {
         Spacer(Modifier.height(20.dp))
         Text("关于", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
         Text(
@@ -524,6 +545,7 @@ private fun SettingsTab(
                 confirmButton = { TextButton(onClick = { privacyOpen = false }) { Text("知道了") } },
             )
         }
+        }
         Spacer(Modifier.height(24.dp))
     }
 }
@@ -535,3 +557,4 @@ private fun SettingsTab(
  * 小区群、家长群、广告群一天几百条，会把真正重要的事淹掉。
  * 关掉之后 NotificationListenerService 直接丢弃该会话的通知（不入库、不进 prompt、不花钱）。
  */
+

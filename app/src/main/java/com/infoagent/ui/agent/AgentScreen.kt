@@ -89,6 +89,8 @@ object AgentTabs {
 @Composable
 fun AgentScreen(
     onOpenSettings: () -> Unit = {},
+    initialSliceId: Long? = null,
+    initialDate: String? = null,
     vm: AgentViewModel = viewModel(),
 ) {
     val draft by vm.draft.collectAsState()
@@ -98,14 +100,12 @@ fun AgentScreen(
 
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var pendingSlice by remember { mutableStateOf<Long?>(null) }
-    val deepSlice by AgentDeepLink.sliceId.collectAsState()
-    val deepDate by AgentDeepLink.bizDate.collectAsState()
-    LaunchedEffect(deepSlice) {
-        val id = deepSlice ?: return@LaunchedEffect
+    // B3：路由参数深链；已在前台时参数变化也会再次触发
+    LaunchedEffect(initialSliceId, initialDate) {
+        val id = initialSliceId ?: return@LaunchedEffect
         tab = 0
-        deepDate?.let { vm.setDate(it) }
+        initialDate?.let { vm.setDate(it) }
         pendingSlice = id
-        AgentDeepLink.clear()
     }
     val refFocus by vm.refFocus.collectAsState()
     val tabRequest by AgentTabs.request.collectAsState()
@@ -146,3 +146,4 @@ fun AgentScreen(
 }
 
 /** 设置独立成页（从抽屉直接进入），不再挂在 Agent 的第三个 Tab 下 */
+

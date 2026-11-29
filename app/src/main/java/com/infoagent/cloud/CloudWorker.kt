@@ -26,10 +26,12 @@ class CloudWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
         val settings = CloudSettings(applicationContext)
         // 更新检查与状态上报分开：即使用户关掉上报，也应该能每天收一次新版本通知
         if (settings.autoUpdate()) {
-            val check = UpdateChecker().checkAny(settings.manifestUrls(), BuildConfig.VERSION_CODE)
+            val check = UpdateChecker(applicationContext, token = settings.updaterToken())
+                .checkAny(settings.manifestUrls(), BuildConfig.VERSION_CODE)
             settings.setLastCheck(describe(check))
-            if (check is UpdateCheck.Available) {
+            if (check is UpdateCheck.Available && check.info.versionCode != settings.lastNotifiedVersion()) {
                 runCatching { notifyUpdate(check.info) }
+                settings.setLastNotifiedVersion(check.info.versionCode)
             }
         }
 

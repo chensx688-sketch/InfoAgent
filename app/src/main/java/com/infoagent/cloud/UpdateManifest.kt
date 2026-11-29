@@ -111,6 +111,8 @@ object ManifestSources {
 
 /** 只读清单；不下载、不安装。[token] 非空时带上 `Authorization`（读私有仓库） */
 class UpdateChecker(
+    /** 有 Context 时启用源健康记忆；纯测试可不传 */
+    private val context: android.content.Context? = null,
     private val http: OkHttpClient = defaultHttp(),
     private val token: String = "",
 ) {
@@ -121,21 +123,39 @@ class UpdateChecker(
         deviceSdk: Int = android.os.Build.VERSION.SDK_INT,
     ): UpdateCheck = checkAny(listOf(manifestUrl), currentVersionCode, deviceSdk)
 
-    /** 多源回退：按顺序试，第一个解析成功的清单说了算；全挂才报错（带每个源的失败原因） */
+    /**
+     * 多源回退：按「源记忆」排序后依次试，第一个解析成功的清单说了算。
+     * 整体 20 秒预算：手动点检查最多等 20 秒，超时给明确原因，不再逐个源 8+ 秒叠到 80 秒。
+     */
     suspend fun checkAny(
         manifestUrls: List<String>,
         currentVersionCode: Int,
         deviceSdk: Int = android.os.Build.VERSION.SDK_INT,
     ): UpdateCheck = withContext(Dispatchers.IO) {
-        val errors = mutableListOf<String>()
-        for (url in manifestUrls.map { it.trim() }.filter { it.startsWith("http") }) {
-            val r = fetch(url, currentVersionCode, deviceSdk)
-            if (r !is UpdateCheck.Failed) return@withContext r
-            errors += "${hostOf(url)}: ${r.reason}"
+        val ordered = if (context != null) {
+            SourceHealth.order(context, manifestUrls, "manifest")
+        } else {
+            manifestUrls.map { it.trim() }.filter { it.startsWith("http") }.distinct()
         }
-        UpdateCheck.Failed(
-            if (errors.isEmpty()) "没有可用的更新清单地址" else errors.joinToString("；").take(300),
-        )
+        try {
+            kotlinx.coroutines.withTimeout(20_000L) {
+                val errors = mutableListOf<String>()
+                for (url in ordered) {
+                    val r = fetch(url, currentVersionCode, deviceSdk)
+                    if (r !is UpdateCheck.Failed) {
+                        context?.let { SourceHealth.markOk(it, url, "manifest") }
+                        return@withTimeout r
+                    }
+                    context?.let { SourceHealth.markFail(it, url, "manifest") }
+                    errors += "${hostOf(url)}: ${r.reason}"
+                }
+                UpdateCheck.Failed(
+                    if (errors.isEmpty()) "没有可用的更新清单地址" else errors.joinToString("；").take(300),
+                )
+            }
+        } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+            UpdateCheck.Failed("检查超时（网络太慢），请换网络或填写可用的清单地址")
+        }
     }
 
     private fun fetch(url: String, currentVersionCode: Int, deviceSdk: Int): UpdateCheck {

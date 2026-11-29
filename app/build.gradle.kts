@@ -35,8 +35,8 @@ android {
         applicationId = "com.infoagent"
         minSdk = 26
         targetSdk = 35
-        versionCode = 43
-        versionName = "1.6.5"
+        versionCode = 44
+        versionName = "1.7.0"
         vectorDrawables { useSupportLibrary = true }
     }
 
@@ -119,6 +119,7 @@ android {
 
 tasks.matching { it.name.startsWith("processDebugUnitTestJavaRes") || it.name.startsWith("processReleaseUnitTestJavaRes") }
     .configureEach { dependsOn(syncTestSchemas) }
+
 
 
 

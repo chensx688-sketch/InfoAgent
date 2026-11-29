@@ -43,7 +43,8 @@ class SignatureChangedException(val detail: String) : Exception(detail)
  */
 class ApkUpdater(
     private val context: Context,
-    private val http: OkHttpClient = UpdateChecker.defaultHttp(),
+    /** 下载专用：13MB 包在限速镜像上要几分钟，不能用清单的短读超时 */
+    private val http: OkHttpClient = downloadHttp(),
     /** 私有仓库只读令牌；非空时下载会带 Authorization，并在跳转到对象存储时摘掉 */
     private val token: String = "",
 ) {
@@ -54,6 +55,13 @@ class ApkUpdater(
             "a24eaec36e6c5a13b46404c32da93530a1e8bbcfe3b01650f94e03ff9e00de31"
 
         private const val DIR = "updates"
+
+        /** 下载客户端：连接 10s / 读 30s / 整次 15 分钟；清单检查仍用短超时 */
+        fun downloadHttp(): OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .callTimeout(15, TimeUnit.MINUTES)
+            .build()
 
         fun fileFor(context: Context, info: UpdateInfo): File =
             File(File(context.cacheDir, DIR), "infoagent-${info.versionCode}.apk")
@@ -71,16 +79,34 @@ class ApkUpdater(
         info: UpdateInfo,
         onProgress: (Int) -> Unit = {},
     ): Result<Downloaded> = withContext(Dispatchers.IO) {
+        cleanup(info)
         var last: Throwable? = null
-        for ((index, url) in info.apkUrls.withIndex()) {
+        val ordered = SourceHealth.order(context, info.apkUrls, "apk")
+        for ((index, url) in ordered.withIndex()) {
             try {
                 val file = fetchFrom(url, info, onProgress)
+                SourceHealth.markOk(context, url, "apk")
                 return@withContext Result.success(Downloaded(file, url, mirrored = index > 0))
             } catch (t: Throwable) {
+                // 签名不一致不是「源坏了」，冷却源没有意义，反而会把好源排到后面
+                if (t !is SignatureChangedException) SourceHealth.markFail(context, url, "apk")
                 last = t
             }
         }
         Result.failure(last ?: IllegalStateException("没有可用的下载地址"))
+    }
+
+    /** 清理缓存：只留当前版本 APK；.part 超过 7 天视为垃圾 */
+    private fun cleanup(info: UpdateInfo) {
+        val dir = File(context.cacheDir, DIR)
+        val keep = fileFor(context, info).name
+        val now = System.currentTimeMillis()
+        dir.listFiles()?.forEach { f ->
+            when {
+                f.name.endsWith(".part") && now - f.lastModified() > 7 * 24 * 3_600_000L -> f.delete()
+                f.name.endsWith(".apk") && f.name != keep -> f.delete()
+            }
+        }
     }
 
     private fun fetchFrom(url: String, info: UpdateInfo, onProgress: (Int) -> Unit): File {
@@ -108,6 +134,7 @@ class ApkUpdater(
             val len = body.contentLength()
             val total = if (len > 0) len + skip else 0L
             var read = skip
+            var lastPct = -1
             java.io.FileOutputStream(tmp, resume).use { output ->
                 body.byteStream().use { input ->
                     val buffer = ByteArray(64 * 1024)
@@ -116,7 +143,14 @@ class ApkUpdater(
                         if (n < 0) break
                         output.write(buffer, 0, n)
                         read += n
-                        if (total > 0) onProgress(((read * 100) / total).toInt().coerceIn(0, 100))
+                        if (total > 0) {
+                            // 只在百分比变化时回调：13MB 从 ~200 次重组降到 ~100 次以内
+                            val pct = ((read * 100) / total).toInt().coerceIn(0, 100)
+                            if (pct != lastPct) {
+                                lastPct = pct
+                                onProgress(pct)
+                            }
+                        }
                     }
                 }
             }

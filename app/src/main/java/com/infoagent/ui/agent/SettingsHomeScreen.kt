@@ -1,0 +1,267 @@
+package com.infoagent.ui.agent
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.Cloud
+import androidx.compose.material.icons.outlined.DeleteForever
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Memory
+import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.infoagent.BuildConfig
+import com.infoagent.capture.NotificationAccess
+import com.infoagent.data.db.InfoAgentDatabase
+import com.infoagent.data.settings.CloudSettings
+import com.infoagent.remind.BriefingPrefs
+import com.infoagent.ui.theme.ThemeMode
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.rememberCoroutineScope
+
+/** 设置首页：6 组（+外观），每行右侧直接给出当前值，不用点进去猜。 */
+@Composable
+fun SettingsHomeScreen(
+    onOpen: (String) -> Unit,
+    vm: AgentViewModel = viewModel(),
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val draft by vm.draft.collectAsState()
+    val cloud = remember { CloudSettings(context) }
+    val themeMode by ThemeMode.mode.collectAsState()
+    var confirmClear by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf<String?>(null) }
+
+    val briefSlots = remember {
+        runCatching {
+            BriefingPrefs.slots(context).joinToString(" / ") { "%02d:%02d".format(it.hour, it.minute) }
+        }.getOrDefault("")
+    }
+    val captureOn = NotificationAccess.isGranted(context)
+
+    LazyColumn(Modifier.fillMaxSize()) {
+        item {
+            GroupHeader("模型与接口")
+            SettingRow(
+                icon = Icons.Outlined.Memory,
+                title = "模型",
+                subtitle = "接口地址 / 模型名",
+                value = draft.model.ifBlank { "未配置" },
+                onClick = { onOpen("model") },
+            )
+        }
+        item {
+            GroupHeader("采集")
+            SettingRow(
+                icon = Icons.Outlined.Notifications,
+                title = "通知使用权",
+                subtitle = "微信 / QQ 静默入库",
+                value = if (captureOn) "已开启" else "未开启",
+                onClick = { onOpen("capture") },
+            )
+            SettingRow(
+                icon = Icons.Outlined.Schedule,
+                title = "简报时点",
+                subtitle = "每日自动生成",
+                value = briefSlots.ifBlank { "未设置" },
+                onClick = { onOpen("brief") },
+            )
+        }
+        item {
+            GroupHeader("云端更新")
+            SettingRow(
+                icon = Icons.Outlined.Cloud,
+                title = "版本",
+                subtitle = "更新检查 / 令牌",
+                value = "v${BuildConfig.VERSION_NAME}",
+                onClick = { onOpen("cloud") },
+            )
+        }
+        item {
+            GroupHeader("数据")
+            SettingRow(
+                icon = Icons.Outlined.Description,
+                title = "备份与回收站",
+                subtitle = "导出 / 导入 / 恢复删除",
+                value = "管理",
+                onClick = { onOpen("data") },
+            )
+        }
+        item {
+            GroupHeader("外观")
+            SettingRow(
+                icon = Icons.Outlined.Palette,
+                title = "主题",
+                subtitle = "跟随系统 / 浅色 / 深色",
+                value = when (themeMode) {
+                    ThemeMode.LIGHT -> "浅色"
+                    ThemeMode.DARK -> "深色"
+                    else -> "跟随系统"
+                },
+                onClick = {
+                    val next = when (ThemeMode.mode.value) {
+                        ThemeMode.SYSTEM -> ThemeMode.LIGHT
+                        ThemeMode.LIGHT -> ThemeMode.DARK
+                        else -> ThemeMode.SYSTEM
+                    }
+                    ThemeMode.set(context, next)
+                },
+            )
+        }
+        item {
+            GroupHeader("关于")
+            SettingRow(
+                icon = Icons.Outlined.Info,
+                title = "信息小agent",
+                subtitle = "隐私说明 / 许可证",
+                value = "v${BuildConfig.VERSION_NAME}",
+                onClick = { onOpen("about") },
+            )
+        }
+        item {
+            Spacer(Modifier.width(8.dp))
+            SettingRow(
+                icon = Icons.Outlined.DeleteForever,
+                title = "清空本机数据",
+                subtitle = "消息、备忘、简报、记忆全部删除，不可恢复",
+                value = "",
+                danger = true,
+                onClick = { confirmClear = true },
+            )
+            message?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+            }
+            Spacer(Modifier.heightIn(min = 24.dp))
+        }
+    }
+
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text("清空本机数据？") },
+            text = { Text("会删除消息、备忘、简报、长期记忆与回收站；设置和 API Key 保留。此操作不可恢复。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmClear = false
+                    scope.launch {
+                        runCatching {
+                            withContextIo { InfoAgentDatabase.get(context).clearAllTables() }
+                        }.onSuccess { message = "已清空本机数据" }
+                            .onFailure { message = "清空失败：${it.message?.take(80)}" }
+                    }
+                }) { Text("清空", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("取消") } },
+        )
+    }
+}
+
+private suspend fun withContextIo(block: () -> Unit) = kotlinx.coroutines.withContext(Dispatchers.IO) { block() }
+
+@Composable
+private fun GroupHeader(title: String) {
+    Text(
+        title,
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 6.dp),
+    )
+}
+
+@Composable
+private fun SettingRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    value: String,
+    onClick: () -> Unit,
+    danger: Boolean = false,
+) {
+    val tint = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+    Column {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 56.dp)
+                .clickable(onClick = onClick)
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Start,
+        ) {
+            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(24.dp))
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                )
+                if (subtitle.isNotBlank()) {
+                    Text(
+                        subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                    )
+                }
+            }
+            if (value.isNotBlank()) {
+                Text(
+                    value,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    modifier = Modifier.padding(start = 8.dp),
+                )
+            }
+            Icon(
+                Icons.Outlined.ChevronRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+        HorizontalDivider(
+            modifier = Modifier.padding(start = 56.dp),
+            thickness = 1.dp,
+            color = MaterialTheme.colorScheme.outlineVariant,
+        )
+    }
+}

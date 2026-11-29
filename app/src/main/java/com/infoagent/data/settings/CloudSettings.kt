@@ -95,6 +95,13 @@ class CloudSettings(context: Context) {
     fun lastReport(): String = prefs.getString(KEY_LAST_REPORT, "").orEmpty()
     fun lastReportAt(): Long = prefs.getLong(KEY_LAST_REPORT_AT, 0L)
 
+    /** A7：同一版本只弹一次通知，用户不想装时不天天打扰 */
+    fun lastNotifiedVersion(): Int = prefs.getInt(KEY_LAST_NOTIFIED, 0)
+
+    fun setLastNotifiedVersion(versionCode: Int) {
+        prefs.edit().putInt(KEY_LAST_NOTIFIED, versionCode).apply()
+    }
+
     companion object {
         /** 默认清单（raw）；完整多源列表见 [com.infoagent.cloud.ManifestSources] */
         const val DEFAULT_MANIFEST =
@@ -112,5 +119,6 @@ class CloudSettings(context: Context) {
         private const val KEY_LAST_CHECK_AT = "last_check_at"
         private const val KEY_LAST_REPORT = "last_report"
         private const val KEY_LAST_REPORT_AT = "last_report_at"
+        private const val KEY_LAST_NOTIFIED = "last_notified_version"
     }
 }

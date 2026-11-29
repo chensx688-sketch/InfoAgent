@@ -36,6 +36,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -57,34 +58,33 @@ import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
-    /** B7：通知深链目标页（0 消息 / 1 备忘 / 2 Agent） */
-    private val deepLinkPage = androidx.compose.runtime.mutableIntStateOf(0)
+    /** B3：路由参数深链；onNewIntent 时更新，NavHost 观察到就导航 */
+    private val deepLinkState = androidx.compose.runtime.mutableStateOf<com.infoagent.ui.nav.DeepLink?>(null)
+    private var startRoute = "messages"
 
-    private fun pageOf(intent: Intent?): Int = when (intent?.getStringExtra("open")) {
-        "agent" -> 2
-        "memo" -> 1
-        "settings" -> 3
-        "messages" -> 0
-        else -> 0
+    private fun routeOf(intent: Intent?): String = when (intent?.getStringExtra("open")) {
+        "agent" -> "agent"
+        "memo" -> "memos"
+        "settings" -> "settings"
+        else -> "messages"
     }
 
-    /** 简报通知带 slice_id → Agent 页滚到该片段；biz_date 用于先切到正确日期 */
-    private fun captureSliceDeepLink(intent: Intent?) {
-        if (intent?.getStringExtra("open") != "agent") return
+    private fun deepLinkOf(intent: Intent?): com.infoagent.ui.nav.DeepLink? {
+        if (intent?.getStringExtra("open") != "agent") return null
         val sliceId = intent.getLongExtra("entity_id", 0L)
-        if (sliceId > 0) {
-            com.infoagent.ui.agent.AgentDeepLink.post(
-                id = sliceId,
-                date = intent.getStringExtra("biz_date"),
-            )
-        }
+        if (sliceId <= 0) return null
+        return com.infoagent.ui.nav.DeepLink(
+            sliceId = sliceId,
+            date = intent.getStringExtra("biz_date"),
+            token = System.nanoTime(),
+        )
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        deepLinkPage.intValue = pageOf(intent)
-        captureSliceDeepLink(intent)
+        startRoute = routeOf(intent)
+        deepLinkState.value = deepLinkOf(intent)
     }
 
     override fun onResume() {
@@ -96,8 +96,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        deepLinkPage.intValue = pageOf(intent)
-        captureSliceDeepLink(intent)
+        com.infoagent.ui.theme.ThemeMode.init(this)
+        startRoute = routeOf(intent)
+        deepLinkState.value = deepLinkOf(intent)
         // 联调入口（仅 DEBUG）：发一条带岛装饰的通知，验证不会出现第二条
         if (com.infoagent.BuildConfig.DEBUG && intent?.getBooleanExtra("island_test", false) == true) {
             lifecycleScope.launch(Dispatchers.IO) {
@@ -119,7 +120,13 @@ class MainActivity : ComponentActivity() {
             }
         }
         setContent {
-            InfoAgentTheme {
+            val themeMode by com.infoagent.ui.theme.ThemeMode.mode.collectAsState()
+            val dark = when (themeMode) {
+                1 -> false
+                2 -> true
+                else -> androidx.compose.foundation.isSystemInDarkTheme()
+            }
+            InfoAgentTheme(darkTheme = dark) {
                 val context = LocalContext.current
                 val settings = androidx.compose.runtime.remember {
                     com.infoagent.data.settings.SettingsRepository(context)
@@ -133,7 +140,7 @@ class MainActivity : ComponentActivity() {
                     false -> com.infoagent.ui.onboarding.OnboardingScreen(onDone = { onboarded = true })
                     else -> {
                         RequestNotificationPermission()
-                        InfoAgentAppUi(initialPage = deepLinkPage.intValue)
+                        InfoAgentAppUi(initialRoute = startRoute, deepLink = deepLinkState.value)
                     }
                 }
             }
@@ -156,126 +163,13 @@ private fun RequestNotificationPermission() {
     }
 }
 
-private data class NavItem(val titleRes: Int, val icon: ImageVector)
-
-@OptIn(ExperimentalMaterial3Api::class)
+/** B1/B4：底部三 Tab + 顶栏齿轮；设置是二级路由，不再占主 Tab。 */
 @Composable
-fun InfoAgentAppUi(initialPage: Int = 0) {
-    val drawerState = rememberDrawerState(DrawerValue.Closed)
-    val scope = rememberCoroutineScope()
-    var selected by rememberSaveable { mutableIntStateOf(initialPage) }
-    // 切页时保存/恢复子树的 saveable 状态（LazyListState、展开项、选中项…）。
-    // AnimatedContent 切走即销毁内容，没有这层包裹，滚动位置和展开态每次切页都会归零。
-    val pageStateHolder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
-    // B7：点通知带的 open=agent/memo/messages 落到对应页
-    androidx.compose.runtime.LaunchedEffect(initialPage) {
-        if (initialPage in 0..3) selected = initialPage
-    }
-
-    // 返回键分三层（后注册者优先）：抽屉开着先关抽屉；非消息页先回消息页；再按才退出
-    androidx.activity.compose.BackHandler(enabled = drawerState.isOpen) {
-        scope.launch { drawerState.close() }
-    }
-    androidx.activity.compose.BackHandler(enabled = !drawerState.isOpen && selected != 0) {
-        selected = 0
-    }
-
-    val navItems = listOf(
-        NavItem(R.string.nav_messages, Icons.Outlined.ChatBubbleOutline),
-        NavItem(R.string.nav_memos, Icons.Outlined.EditNote),
-        NavItem(R.string.nav_agent, Icons.Outlined.AutoAwesome),
-        NavItem(R.string.nav_settings, Icons.Outlined.Settings),
-    )
-
-    ModalNavigationDrawer(
-        drawerState = drawerState,
-        drawerContent = {
-            ModalDrawerSheet(
-                modifier = Modifier.width(280.dp),
-                drawerContainerColor = MaterialTheme.colorScheme.surface,
-            ) {
-                Spacer(Modifier.height(16.dp))
-                Text(
-                    text = stringResource(R.string.app_name),
-                    style = MaterialTheme.typography.headlineSmall,
-                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
-                )
-                HorizontalDivider()
-                navItems.forEachIndexed { index, item ->
-                    NavigationDrawerItem(
-                        label = { Text(stringResource(item.titleRes)) },
-                        icon = { Icon(item.icon, contentDescription = null) },
-                        selected = selected == index,
-                        onClick = {
-                            selected = index
-                            scope.launch { drawerState.close() }
-                        },
-                        modifier = Modifier.padding(horizontal = 12.dp),
-                    )
-                }
-            }
-        },
-    ) {
-        Scaffold(
-            topBar = {
-                CenterAlignedTopAppBar(
-                    title = { Text(stringResource(navItems[selected].titleRes)) },
-                    navigationIcon = {
-                        IconButton(onClick = { scope.launch { drawerState.open() } }) {
-                            Icon(
-                                Icons.Outlined.Menu,
-                                contentDescription = stringResource(R.string.menu),
-                            )
-                        }
-                    },
-                )
-            },
-        ) { padding ->
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding),
-            ) {
-                androidx.compose.animation.AnimatedContent(
-                    targetState = selected,
-                    transitionSpec = {
-                        // 统一走 Motion 的 220ms，避免每个页面各写一套时长
-                        val spec = com.infoagent.ui.design.Motion.pageSwitch
-                        val offset = com.infoagent.ui.design.Motion.pageSwitchOffset
-                        (androidx.compose.animation.fadeIn(spec) +
-                            androidx.compose.animation.slideInHorizontally(
-                                animationSpec = offset,
-                                initialOffsetX = { it / 14 },
-                            )) togetherWith
-                            (androidx.compose.animation.fadeOut(spec) +
-                                androidx.compose.animation.slideOutHorizontally(
-                                    animationSpec = offset,
-                                    targetOffsetX = { -it / 20 },
-                                ))
-                    },
-                    label = "page",
-                ) { page ->
-                    pageStateHolder.SaveableStateProvider(page) {
-                        when (page) {
-                            0 -> com.infoagent.ui.messages.MessagesScreen()
-                            1 -> com.infoagent.ui.memos.MemosScreen()
-                            2 -> com.infoagent.ui.agent.AgentScreen(
-                                onOpenSettings = { selected = 3 },
-                            )
-                            3 -> com.infoagent.ui.agent.SettingsScreen()
-                            else -> Box(
-                                modifier = Modifier.fillMaxSize().padding(20.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = "「${stringResource(navItems[page].titleRes)}」页面 — 占位",
-                                    style = MaterialTheme.typography.bodyLarge,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
+fun InfoAgentAppUi(
+    initialRoute: String = "messages",
+    deepLink: com.infoagent.ui.nav.DeepLink? = null,
+) {
+    com.infoagent.ui.nav.AppNavHost(startRoute = initialRoute, deepLink = deepLink)
 }
+
+

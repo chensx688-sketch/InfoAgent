@@ -13,6 +13,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.dp
 
 /**
@@ -23,17 +24,33 @@ import androidx.compose.ui.unit.dp
 fun AppCard(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
-    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
-    shape: RoundedCornerShape = Radius.card,
+    containerColor: Color = Color.Transparent,
+    shape: RoundedCornerShape = Radius.sheet,
+    frosted: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
-    val border = BorderStroke(
-        1.dp,
-        Brush.verticalGradient(
-            listOf(Color.White.copy(alpha = 0.10f), Color.White.copy(alpha = 0.02f)),
-        ),
-    )
+    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val color = when {
+        containerColor != Color.Transparent -> containerColor
+        !frosted -> MaterialTheme.colorScheme.surfaceContainerLow
+        dark -> Color.White.copy(alpha = 0.06f)
+        else -> Color.White.copy(alpha = 0.72f)
+    }
+    val border = if (frosted) {
+        BorderStroke(
+            1.dp,
+            if (dark) {
+                Brush.verticalGradient(
+                    listOf(Color.White.copy(alpha = 0.14f), Color.White.copy(alpha = 0.03f)),
+                )
+            } else {
+                androidx.compose.ui.graphics.SolidColor(Color.Black.copy(alpha = 0.08f))
+            },
+        )
+    } else {
+        BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    }
     val clickModifier = if (onClick != null) {
         Modifier
             .pressScale(interaction)

@@ -1,3 +1,11 @@
+## 1.7.0 (2026-11-29) — 底部导航 + 设置重做 + 纯黑纯白 + 磨砂 + OTA 提速
+
+- **导航**：抽屉改为底部三 Tab（消息 / 备忘 / Agent），设置收进顶栏齿轮；NavHost 路由化，切 Tab 保留滚动与展开状态；通知深链改为 `agent?sliceId=..&date=..` 参数。
+- **设置**：首页 6 组 +「外观」，每行右侧直接显示当前值（模型名、通知权限、简报时点、版本、主题）；点进二级页只显示对应分区；清空数据独立红色入口 + 二次确认。
+- **色彩**：深色 `#000000` 底 / `#0B0B0E` 卡片；浅色 `#FFFFFF`；正文不用 100% 黑白；主题支持跟随系统/浅色/深色并持久化；深色禁阴影，靠描边分层。
+- **磨砂**：根布局极暗渐变 + 半透明卡片 + 渐变描边；不做真 backdrop blur（避免掉帧）。
+- **OTA**：新增源健康记忆（上次成功优先、失败源冷却 30 分钟）；清单检查 20 秒总预算；下载独立超时（connect 10s / read 30s / callTimeout 15min）+ 缓存清理 + 进度按百分比节流；同一版本只通知一次；自动检查带上私有仓库 token。
+- 测试：265 项全绿。
 ## 1.6.5 (2026-11-29) — 检查单落地 + OTA 加固
 
 - **简报渠道换 id**（`briefing_push` → `briefing_push_v2`）：1.6.3 只把 importance 从 HIGH 改成 DEFAULT，但**渠道 importance 创建后改不了**，同 id 重建不生效——老用户升级后仍是 HIGH，横幅照弹。现改为新 id 按 DEFAULT 创建，并主动删除老渠道（否则设置里出现两条「简报推送」）。提醒渠道 `key_time_reminder` 保持 HIGH + `setExactAndAllowWhileIdle` 不变。
@@ -458,6 +466,7 @@
 - 阶段 2 进行中：24 表 Room 实体（@ColumnInfo 蛇形列名=§7 DDL）、五大 DAO、MessageFtsStore（应用层 bigram 写入，P0-1）、DedupKeys/DayBoundary、P2-19 资产（time_patterns/memory_synonyms/qq_parse_cases）、JVM+Robolectric 单测基建。
 - 有意延迟（随对应阶段随类声明，避免空类占位）：NotificationListener / Worker / 前台服务等组件声明。
 - 图标暂用 vector drawable（阶段 9 更换正式图标）。
+
 
 
 

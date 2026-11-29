@@ -1,15 +1,8 @@
 {
-  "versionCode": 43,
-  "versionName": "1.6.5",
-  "apkUrl": "https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.6.5/app-release.apk",
-  "apkUrls": [
-    "https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.6.5/app-release.apk",
-    "https://ghfast.top/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.6.5/app-release.apk",
-    "https://gh-proxy.com/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.6.5/app-release.apk",
-    "https://ghproxy.net/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.6.5/app-release.apk"
-  ],
-  "sha256": "e3cf0cb416a0a90a5fb03e74871846bea9360f40f618a8c57319417ee7401d4a",
-  "notes": "1.6.5：检查单落地 + OTA 加固（渠道换 id、切页保状态、时间轴重排、消息页三段式、多源/断点续传/签名比对）。用原发布证书签名，可直接覆盖 1.6.4。",
-  "minSdk": 26,
-  "keyChange": false
+  "versionCode": 44,
+  "versionName": "1.7.0",
+  "apkUrl": "https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.7.0/app-release.apk",
+  "sha256": "2fd426e631394b4ee7540343221961e89c2a37160b34e7046cabb48456cfde47",
+  "notes": "底部导航+设置重做+纯黑纯白+磨砂+OTA提速",
+  "minSdk": 26
 }

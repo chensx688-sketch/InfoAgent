@@ -1,4 +1,4 @@
-﻿package com.infoagent.ui.agent
+package com.infoagent.ui.agent
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
@@ -593,3 +593,4 @@ private fun FreshnessStrip(
         }
     }
 }
+

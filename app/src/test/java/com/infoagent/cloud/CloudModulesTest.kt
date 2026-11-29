@@ -109,6 +109,18 @@ class CloudModulesTest {
     }
 
     @Test
+    fun `源记忆优先上次成功并冷却失败源`() {
+        val ctx = org.robolectric.RuntimeEnvironment.getApplication()
+        ctx.getSharedPreferences("ota_sources", android.content.Context.MODE_PRIVATE).edit().clear().commit()
+        SourceHealth.markOk(ctx, "https://b", "manifest")
+        assertEquals("上次成功的排第一", listOf("https://b", "https://a"), SourceHealth.order(ctx, listOf("https://a", "https://b"), "manifest"))
+        SourceHealth.markFail(ctx, "https://a", "manifest")
+        assertEquals("失败源进冷却，但仍在列表末尾", listOf("https://b", "https://a"), SourceHealth.order(ctx, listOf("https://a", "https://b"), "manifest"))
+        SourceHealth.markFail(ctx, "https://b", "manifest")
+        assertEquals("都冷却时保持稳定顺序", 2, SourceHealth.order(ctx, listOf("https://a", "https://b"), "manifest").size)
+    }
+
+    @Test
     fun `未配置上报方式时明确失败`() = runBlocking {
         val r = HealthReporter().report(ReportConfig(ReportMode.NONE, "", "", ""), snapshot())
         assertTrue(r.isFailure)
