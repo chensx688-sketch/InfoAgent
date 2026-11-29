@@ -34,6 +34,7 @@ import com.infoagent.cloud.ApkUpdater
 import com.infoagent.cloud.HealthCollector
 import com.infoagent.cloud.HealthReporter
 import com.infoagent.cloud.InstallResult
+import com.infoagent.cloud.SignatureChangedException
 import com.infoagent.cloud.ReportMode
 import com.infoagent.cloud.UpdateCheck
 import com.infoagent.cloud.UpdateChecker
@@ -73,6 +74,8 @@ internal fun CloudSettingsSection(context: android.content.Context) {
     var autoUpdate by remember { mutableStateOf(true) }
     // 已下载且校验通过的包：切页/重启后直接装，不重下
     var pending by remember { mutableStateOf<java.io.File?>(null) }
+    // 换签名的具体说明（下载校验阶段才发现）
+    var keyChanged by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
         enabled = settings.enabled()
@@ -245,13 +248,39 @@ internal fun CloudSettingsSection(context: android.content.Context) {
                                 is InstallResult.Failed -> hint = r.reason
                             }
                         },
-                        onFailure = { e -> hint = e.message?.take(120) ?: "下载失败" },
+                        onFailure = { e ->
+                            if (e is SignatureChangedException) {
+                                keyChanged = e.detail
+                            }
+                            hint = e.message?.take(160) ?: "下载失败"
+                        },
                     )
                 }
             },
             modifier = Modifier.padding(top = 8.dp),
         ) {
             Text(if (busy && progress in 0..99) "下载中 $progress%" else "下载并安装 ${info.versionName}")
+        }
+        // 换签名：系统不允许覆盖安装，只能说明白「先导出、再卸载、再装、再导入」
+        if (info.keyChange || keyChanged != null) {
+            Text(
+                keyChanged ?: "这个版本换了签名证书：系统不允许跨签名覆盖安装。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(top = 6.dp),
+            )
+            Text(
+                "一次性处理：设置页「导出备份」→ 卸载本应用 → 点下面按钮下载安装新版 → 再「导入备份」。" +
+                    "之后每次更新都不再需要这样操作。",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+            OutlinedButton(
+                enabled = !busy,
+                onClick = { updater.openReleasePage(info.apkUrls.first()) },
+                modifier = Modifier.padding(top = 6.dp),
+            ) { Text("打开下载页") }
         }
         Text(
             "清单给了 ${info.apkUrls.size} 个下载地址（直连 + 镜像）；版本 ${info.versionName}（${info.versionCode}），" +

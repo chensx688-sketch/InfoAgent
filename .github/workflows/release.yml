@@ -59,7 +59,7 @@ jobs:
           echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/ks/release.jks"
           {
             echo "sdk.dir=$ANDROID_HOME"
-            echo "RELEASE_STORE=$RUNNER_TEMP/ks/release.jks"
+            echo "RELEASE_STORE_FILE=$RUNNER_TEMP/ks/release.jks"
             echo "RELEASE_STORE_PASSWORD=$STORE_PASSWORD"
             echo "RELEASE_KEY_ALIAS=$KEY_ALIAS"
             echo "RELEASE_KEY_PASSWORD=$KEY_PASSWORD"
@@ -117,7 +117,10 @@ jobs:
           import json, sys, pathlib
           code, name, sha, tag = sys.argv[1:5]
           p = pathlib.Path("cloud/update.json")
-          notes = json.loads(p.read_text("utf-8")).get("notes", "")
+          old = json.loads(p.read_text("utf-8"))
+          notes = old.get("notes", "")
+          # keyChange 由人决定（换签名那一版置 true，迁移完成后手动删掉），流水线只负责原样保留
+          key_change = bool(old.get("keyChange", False))
           base = f"https://github.com/chensx688-sketch/InfoAgent/releases/download/{tag}/app-release.apk"
           data = {
               "versionCode": int(code),
@@ -131,6 +134,7 @@ jobs:
               "sha256": sha,
               "notes": notes or f"{name}",
               "minSdk": 26,
+              "keyChange": key_change,
           }
           p.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", "utf-8")
           print(json.dumps(data, ensure_ascii=False, indent=2))

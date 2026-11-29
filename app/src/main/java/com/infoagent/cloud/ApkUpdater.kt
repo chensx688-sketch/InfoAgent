@@ -23,6 +23,14 @@ sealed interface InstallResult {
 }
 
 /**
+ * 新包的签名和已装应用不一致。
+ *
+ * 这不是「文件坏了」，而是发布方换了签名证书——系统层面无解，只能卸载重装一次
+ * （或者用原证书重发）。单独成类是为了让界面给出**能照做**的提示，而不是一句"签名不一致"。
+ */
+class SignatureChangedException(val detail: String) : Exception(detail)
+
+/**
  * APK 下载、校验、拉起系统安装器。
  *
  * 不做静默安装：Android 必须由用户确认，本模块只负责把**正确的包**送到安装器。三道校验：
@@ -112,8 +120,13 @@ class ApkUpdater(
             error("APK 校验失败（SHA-256 不一致），已丢弃")
         }
         if (!verifySigner(tmp)) {
+            // 先把两边的指纹取出来（删了文件就读不到了）再抛，界面上能直接给人看
+            val installed = installedCertSha256()?.take(12) ?: "读不到"
+            val incoming = certSha256Of(tmp)?.take(12) ?: "读不到"
             tmp.delete()
-            error("APK 签名与当前应用不一致，拒绝安装")
+            throw SignatureChangedException(
+                "新版本换了签名证书（已装 $installed… / 新包 $incoming…），系统不允许跨签名覆盖安装。",
+            )
         }
         val archive = archiveInfo(tmp) ?: run {
             tmp.delete()
@@ -233,6 +246,16 @@ class ApkUpdater(
                 .setData(Uri.parse("package:${context.packageName}"))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             context.startActivity(intent)
+        }
+    }
+
+    /** 换签名时唯一的出路：去发布页手动下包（先卸载）。地址来自清单，不写死。 */
+    fun openReleasePage(url: String) {
+        runCatching {
+            context.startActivity(
+                Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
         }
     }
 

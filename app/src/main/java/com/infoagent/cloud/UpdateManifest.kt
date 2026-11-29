@@ -20,6 +20,8 @@ data class UpdateInfo(
     val sha256: String,
     val notes: String,
     val minSdk: Int,
+    /** 清单声明「本版换了签名」：老用户装不上，需要卸载重装一次 */
+    val keyChange: Boolean = false,
 ) {
     /** 兼容旧清单/旧代码：主地址 */
     val apkUrl: String get() = apkUrls.firstOrNull().orEmpty()
@@ -54,6 +56,7 @@ object UpdateManifest {
             sha256 = sha,
             notes = o.optString("notes").take(500),
             minSdk = o.optInt("minSdk", 26),
+            keyChange = o.optBoolean("keyChange", false),
         )
     }
 

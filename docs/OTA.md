@@ -48,6 +48,7 @@ git push origin v1.6.5
 4. 把 `versionCode / versionName / sha256 / apkUrls` 写回 `cloud/update.json` 并提交到 `main`。
 
 **需要先在仓库 Secrets 里配 4 个值**（`Settings → Secrets and variables → Actions`）：
+（2026-11-29 已由脚本写入本仓库，见下文「签名变更」）
 
 | Secret | 含义 |
 |---|---|
@@ -56,9 +57,13 @@ git push origin v1.6.5
 | `RELEASE_KEY_ALIAS` | key alias（当前发布证书 CN=InfoAgent） |
 | `RELEASE_KEY_PASSWORD` | key 口令 |
 
-> 签名必须与已装版本一致。当前发布证书 SHA-256：
-> `a24eaec36e6c5a13b46404c32da93530a1e8bbcfe3b01650f94e03ff9e00de31`。
-> 换 keystore = 所有老用户只能卸载重装，OTA 直接失效。
+> 签名必须与已装版本一致。
+> **v1.6.4 及更早**（`a24eaec3…de31`，CN=InfoAgent / L=Shanghai）的私钥不在本机，无法再用；
+> **v1.6.5 起**改用本机 keystore（`E:\deepseekh\keystore\infoagent-release.jks`，CN=InfoAgent / L=Beijing，
+> 证书 SHA-256 `8fbd8df7…b35f`），该 keystore 已写入仓库 Secrets，之后每一版都由它签名。
+> 因为换了证书，从 1.6.4 升到 1.6.5 **必须卸载重装一次**（系统不允许跨签名覆盖安装）：
+> 设置页「导出备份」→ 卸载 → 装 1.6.5 → 「导入备份」。清单里 `keyChange: true` 就是给这一版用的标记，
+> 迁移完成后把它删掉即可。
 
 ## 三、客户端怎么用
 
@@ -70,6 +75,8 @@ git push origin v1.6.5
 - 已下载且校验过的包会保留，显示「安装已下载的 1.6.5」，切页/重启不用重下。
 - 首次安装需要允许「安装未知应用」（`REQUEST_INSTALL_PACKAGES`，`AndroidManifest.xml` 已声明）；
   未授权时按钮会跳到系统设置页，回来再点一次即可。
+- 下载校验时若发现**签名与已装应用不一致**，会明确报出两边的证书前 12 位，并给出
+  「导出备份 → 卸载 → 打开下载页 → 导入备份」的一次性迁移步骤（`SignatureChangedException`）。
 
 ## 四、失败时怎么判断卡在哪
 
