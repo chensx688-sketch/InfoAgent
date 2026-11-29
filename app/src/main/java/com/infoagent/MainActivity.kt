@@ -63,7 +63,8 @@ class MainActivity : ComponentActivity() {
     private val startRouteState = androidx.compose.runtime.mutableStateOf("messages")
 
     private fun routeOf(intent: Intent?): String = when (intent?.getStringExtra("open")) {
-        "agent" -> "agent"
+        // 带 slice 的简报通知先落在消息页，再压入 Agent，返回一次即回一级
+        "agent" -> if (intent?.getLongExtra("entity_id", 0L)?.let { it > 0 } == true) "messages" else "agent"
         "memo" -> "memos"
         "settings" -> "settings"
         else -> "messages"
@@ -171,6 +172,7 @@ fun InfoAgentAppUi(
 ) {
     com.infoagent.ui.nav.AppNavHost(startRoute = initialRoute, deepLink = deepLink)
 }
+
 
 
 

@@ -131,10 +131,10 @@ fun MessagesScreen(vm: MessagesViewModel = viewModel()) {
 
     Column(Modifier.fillMaxSize()) {
         AnimatedVisibility(visible = !granted, enter = fadeIn(), exit = fadeOut()) {
-            Card(
+            com.infoagent.ui.design.AppCard(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
-                shape = RoundedCornerShape(16.dp),
+                containerColor = MaterialTheme.colorScheme.errorContainer,
+                shape = com.infoagent.ui.design.Radius.sheet,
             ) {
                 Column(Modifier.padding(14.dp)) {
                     Text("还没开启通知使用权", fontWeight = FontWeight.SemiBold)
@@ -340,10 +340,9 @@ private fun CaptureStatusCard(
         }
         return
     }
-    Card(
+    com.infoagent.ui.design.AppCard(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = com.infoagent.ui.design.Radius.sheet,
     ) {
         Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -519,13 +518,12 @@ private fun ConversationRow(
 ) {
     var menu by remember { mutableStateOf(false) }
     val color = avatarColor(conv.name)
-    Card(
+    com.infoagent.ui.design.AppCard(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 3.dp)
             .combinedClickable(onClick = onClick, onLongClick = { menu = true }),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = com.infoagent.ui.design.Radius.sheet,
     ) {
         Box {
             Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -627,14 +625,13 @@ private fun SearchResults(results: List<WechatMessageEntity>, query: String, onO
     }
     LazyColumn(Modifier.fillMaxSize()) {
         items(results, key = { it.id }) { m ->
-            Card(
+            com.infoagent.ui.design.AppCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 3.dp)
                     .animateItem()
                     .combinedClickable(onClick = { onOpen(m) }, onLongClick = {}),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                shape = com.infoagent.ui.design.Radius.sheet,
             ) {
                 Column(Modifier.padding(12.dp)) {
                     Text(
@@ -706,5 +703,6 @@ private fun ImportDialog(onDismiss: () -> Unit, onImport: (String) -> Unit) {
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )
 }
+
 
 

@@ -2,6 +2,8 @@ package com.infoagent.ui.agent
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -309,10 +311,15 @@ private fun SliceRow(
         label = "chevron",
     )
 
+    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val cardShape = RoundedCornerShape(14.dp)
     Row(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .padding(vertical = 2.dp)
+            .clip(cardShape)
+            .background(if (dark) Color.White.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.72f))
+            .border(1.dp, if (dark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f), cardShape)
             .clickable(onClick = onToggle),
     ) {
         TimelineRail(first = first, last = last, nodeColor = nodeColor, filled = unread || failed)
@@ -593,4 +600,6 @@ private fun FreshnessStrip(
         }
     }
 }
+
+
 

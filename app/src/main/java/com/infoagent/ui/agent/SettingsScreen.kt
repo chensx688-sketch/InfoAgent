@@ -58,6 +58,7 @@ import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -71,6 +72,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.infoagent.agent.BriefRun
 import com.infoagent.agent.model.Brief
@@ -82,10 +86,25 @@ import kotlinx.coroutines.launch
 @Composable
 fun SettingsScreen(
     section: String? = null,
-    vm: AgentViewModel = androidx.lifecycle.viewmodel.compose.viewModel(),
+    vm: SettingsViewModel,
 ) {
     val draft by vm.draft.collectAsState()
     val toast by vm.toast.collectAsState()
+    val loading by vm.loading.collectAsState()
+    if (loading) {
+        com.infoagent.ui.design.AppSkeleton(lines = 6, label = "正在读取设置…", modifier = androidx.compose.ui.Modifier.padding(16.dp))
+        return
+    }
+    // P1-3：section 缺失只显示空态，不 fallback 成全部区块
+    if (section == null) {
+        com.infoagent.ui.design.AppEmptyState(
+            icon = null,
+            title = "未选择分区",
+            description = "请从设置首页进入具体分组",
+            modifier = androidx.compose.ui.Modifier.fillMaxSize(),
+        )
+        return
+    }
     SettingsTab(
         section = section,
         draft = draft,
@@ -160,11 +179,14 @@ private fun SettingsTab(
     var endpoint by remember { mutableStateOf(draft.endpoint) }
     var model by remember { mutableStateOf(draft.model) }
     var apiKey by remember { mutableStateOf("") }
+    LaunchedEffect(toast) {
+        if (toast == "已保存") apiKey = ""
+    }
     var temperature by remember { mutableStateOf(draft.temperature.toFloat()) }
     var maxTokens by remember { mutableStateOf(draft.maxTokens.toString()) }
 
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
         if (show("model")) {
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
         Text("接口（OpenAI 兼容）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
         OutlinedTextField(
             value = baseUrl,
@@ -245,16 +267,26 @@ private fun SettingsTab(
         }
 
         Spacer(Modifier.height(20.dp))
-        }
-        if (show("cloud")) {
         EnrichSettingsSection(context)
         }
+        if (show("cloud")) {
             CloudSettingsSection(context)
+        }
 
         if (show("capture")) {
         Spacer(Modifier.height(20.dp))
         Text("权限状态", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-        val granted = remember { com.infoagent.capture.NotificationAccess.isGranted(context) }
+        var granted by remember { mutableStateOf(com.infoagent.capture.NotificationAccess.isGranted(context)) }
+        val lifecycleOwner = LocalLifecycleOwner.current
+        DisposableEffect(lifecycleOwner) {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    granted = com.infoagent.capture.NotificationAccess.isGranted(context)
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        }
         Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(
                 if (granted) "通知使用权已开启" else "通知使用权未开启",
@@ -267,8 +299,8 @@ private fun SettingsTab(
             }
         }
         Spacer(Modifier.height(16.dp))
-        }
         CaptureScopeSection(context = context)
+        }
 
         if (show("capture")) {
         Spacer(Modifier.height(16.dp))
@@ -557,4 +589,9 @@ private fun SettingsTab(
  * 小区群、家长群、广告群一天几百条，会把真正重要的事淹掉。
  * 关掉之后 NotificationListenerService 直接丢弃该会话的通知（不入库、不进 prompt、不花钱）。
  */
+
+
+
+
+
 

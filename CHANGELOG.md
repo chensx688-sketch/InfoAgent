@@ -1,3 +1,13 @@
+## 1.77 (2026-11-30) — UI 缺陷修复
+
+- 设置分区：采集范围/云端/Enrich 归位，进「关于」不再串出采集范围。
+- 设置状态：新增 SettingsViewModel，Activity 级共享；二级页不再新建 VM、草稿不丢。
+- 授权刷新：通知使用权在 ON_RESUME 重新读取。
+- 保存 Key：成功后清空输入框，避免重复写入。
+- 磨砂：背景加光斑/噪点/BitmapShader，时间轴与消息卡片改用半透明+高光边。
+- 主题：三档明选；顶/底栏加 scrim。
+- 深链：避免重复入栈，返回一次回一级。
+- 空分区：section 为空显示空态，不再渲染全部。
 ## 1.7.0 (2026-11-29) — 底部导航 + 设置重做 + 纯黑纯白 + 磨砂 + OTA 提速
 
 - **导航**：抽屉改为底部三 Tab（消息 / 备忘 / Agent），设置收进顶栏齿轮；NavHost 路由化，切 Tab 保留滚动与展开状态；通知深链改为 `agent?sliceId=..&date=..` 参数。
@@ -466,6 +476,7 @@
 - 阶段 2 进行中：24 表 Room 实体（@ColumnInfo 蛇形列名=§7 DDL）、五大 DAO、MessageFtsStore（应用层 bigram 写入，P0-1）、DedupKeys/DayBoundary、P2-19 资产（time_patterns/memory_synonyms/qq_parse_cases）、JVM+Robolectric 单测基建。
 - 有意延迟（随对应阶段随类声明，避免空类占位）：NotificationListener / Worker / 前台服务等组件声明。
 - 图标暂用 vector drawable（阶段 9 更换正式图标）。
+
 
 
 

@@ -473,7 +473,7 @@ private fun MemoRow(
         label = "scale",
     )
 
-    Card(
+    com.infoagent.ui.design.AppCard(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 3.dp)
@@ -485,8 +485,6 @@ private fun MemoRow(
             }
             .combinedClickable(onClick = { onEdit() }, onLongClick = { menu = true }),
         shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = if (dragging) 8.dp else 0.dp),
     ) {
         Row(Modifier.padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Checkbox(checked = done, onCheckedChange = onToggle, modifier = Modifier.size(24.dp))

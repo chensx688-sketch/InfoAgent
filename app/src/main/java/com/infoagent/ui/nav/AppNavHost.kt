@@ -1,5 +1,9 @@
 package com.infoagent.ui.nav
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -52,6 +56,7 @@ fun AppNavHost(
     startRoute: String = "messages",
     deepLink: DeepLink? = null,
 ) {
+    val settingsVm: com.infoagent.ui.agent.SettingsViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
     val nav = rememberNavController()
     val backStack by nav.currentBackStackEntryAsState()
     val route = backStack?.destination?.route.orEmpty()
@@ -68,6 +73,7 @@ fun AppNavHost(
     LaunchedEffect(deepLink?.token) {
         val d = deepLink ?: return@LaunchedEffect
         nav.navigate("agent?sliceId=${d.sliceId}&date=${d.date.orEmpty()}") {
+            popUpTo(nav.graph.findStartDestination().id) { saveState = true }
             launchSingleTop = true
         }
     }
@@ -76,6 +82,7 @@ fun AppNavHost(
         Scaffold(
             containerColor = androidx.compose.ui.graphics.Color.Transparent,
             topBar = {
+                androidx.compose.foundation.layout.Box {
                 CenterAlignedTopAppBar(
                     colors = androidx.compose.material3.TopAppBarDefaults.centerAlignedTopAppBarColors(
                         containerColor = androidx.compose.ui.graphics.Color.Transparent,
@@ -96,26 +103,53 @@ fun AppNavHost(
                         }
                     },
                 )
+                    androidx.compose.foundation.layout.Box(
+                        Modifier.align(androidx.compose.ui.Alignment.BottomCenter)
+                            .fillMaxWidth().height(12.dp)
+                            .background(
+                                androidx.compose.ui.graphics.Brush.verticalGradient(
+                                    listOf(
+                                        androidx.compose.ui.graphics.Color.Transparent,
+                                        MaterialTheme.colorScheme.background,
+                                    ),
+                                ),
+                            ),
+                    )
+                }
             },
             bottomBar = {
                 if (!isSettings) {
-                    NavigationBar(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.92f),
-                    ) {
-                        tabs.forEach { tab ->
-                            NavigationBarItem(
-                                selected = route.startsWith(tab.route),
-                                onClick = {
-                                    nav.navigate(tab.route) {
-                                        popUpTo(nav.graph.findStartDestination().id) { saveState = true }
-                                        launchSingleTop = true
-                                        restoreState = true
-                                    }
-                                },
-                                icon = { Icon(tab.icon, contentDescription = null) },
-                                label = { Text(tab.label) },
-                            )
+                    androidx.compose.foundation.layout.Box {
+                        NavigationBar(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.92f),
+                        ) {
+                            tabs.forEach { tab ->
+                                NavigationBarItem(
+                                    selected = route.startsWith(tab.route),
+                                    onClick = {
+                                        nav.navigate(tab.route) {
+                                            popUpTo(nav.graph.findStartDestination().id) { saveState = true }
+                                            launchSingleTop = true
+                                            restoreState = true
+                                        }
+                                    },
+                                    icon = { Icon(tab.icon, contentDescription = null) },
+                                    label = { Text(tab.label) },
+                                )
+                            }
                         }
+                        androidx.compose.foundation.layout.Box(
+                            Modifier.align(androidx.compose.ui.Alignment.TopCenter)
+                                .fillMaxWidth().height(12.dp)
+                                .background(
+                                    androidx.compose.ui.graphics.Brush.verticalGradient(
+                                        listOf(
+                                            MaterialTheme.colorScheme.background,
+                                            androidx.compose.ui.graphics.Color.Transparent,
+                                        ),
+                                    ),
+                                ),
+                        )
                     }
                 }
             },
@@ -144,10 +178,11 @@ fun AppNavHost(
                     composable("settings") {
                         com.infoagent.ui.agent.SettingsHomeScreen(
                             onOpen = { section -> nav.navigate("settings/$section") },
+                            vm = settingsVm,
                         )
                     }
                     composable("settings/{section}") { entry ->
-                        SettingsScreen(section = entry.arguments?.getString("section"))
+                        SettingsScreen(section = entry.arguments?.getString("section"), vm = settingsVm)
                     }
                 }
             }
@@ -159,9 +194,23 @@ private fun titleOf(route: String): String = when {
     route.startsWith("messages") -> "消息"
     route.startsWith("memos") -> "备忘"
     route.startsWith("agent") -> "Agent"
-    route.startsWith("settings") -> "设置"
+    route == "settings" -> "设置"
+    route.startsWith("settings/") -> when (route.removePrefix("settings/")) {
+        "model" -> "模型与接口"
+        "capture" -> "采集"
+        "brief" -> "简报"
+        "cloud" -> "云端更新"
+        "data" -> "数据"
+        "about" -> "关于"
+        else -> "设置"
+    }
     else -> "InfoAgent"
 }
+
+
+
+
+
 
 
 

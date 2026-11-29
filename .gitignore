@@ -30,3 +30,13 @@ mcp.json
 # 本机环境修补脚本与备份
 /gradle/wrapper/*.bak
 /fix-gpu-tdr.cmd
+
+# 本地调试残留（截图 / UI 转储 / 网络与硬件诊断，不进仓库）
+/shot_*.png
+/u2.xml
+/ui.xml
+/v.xml
+/hosts.bak*
+/dxdiag*.txt
+/monitor-test.ps1
+/fix-hosts.ps1

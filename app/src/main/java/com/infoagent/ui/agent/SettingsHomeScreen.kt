@@ -48,28 +48,51 @@ import com.infoagent.remind.BriefingPrefs
 import com.infoagent.ui.theme.ThemeMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 
 /** 设置首页：6 组（+外观），每行右侧直接给出当前值，不用点进去猜。 */
 @Composable
 fun SettingsHomeScreen(
     onOpen: (String) -> Unit,
-    vm: AgentViewModel = viewModel(),
+    vm: SettingsViewModel = viewModel(),
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val draft by vm.draft.collectAsState()
+    val loading by vm.loading.collectAsState()
     val cloud = remember { CloudSettings(context) }
     val themeMode by ThemeMode.mode.collectAsState()
     var confirmClear by remember { mutableStateOf(false) }
+    var themePicker by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
+    var resumeTick by remember { mutableIntStateOf(0) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) resumeTick++
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
-    val briefSlots = remember {
+    val briefSlots = remember(resumeTick) {
         runCatching {
             BriefingPrefs.slots(context).joinToString(" / ") { "%02d:%02d".format(it.hour, it.minute) }
         }.getOrDefault("")
     }
     val captureOn = NotificationAccess.isGranted(context)
+
+    if (loading) {
+        androidx.compose.foundation.layout.Column(Modifier.fillMaxSize().padding(16.dp)) {
+            com.infoagent.ui.design.AppSkeleton(lines = 6, label = "正在读取设置…")
+        }
+        return
+    }
 
     LazyColumn(Modifier.fillMaxSize()) {
         item {
@@ -130,14 +153,7 @@ fun SettingsHomeScreen(
                     ThemeMode.DARK -> "深色"
                     else -> "跟随系统"
                 },
-                onClick = {
-                    val next = when (ThemeMode.mode.value) {
-                        ThemeMode.SYSTEM -> ThemeMode.LIGHT
-                        ThemeMode.LIGHT -> ThemeMode.DARK
-                        else -> ThemeMode.SYSTEM
-                    }
-                    ThemeMode.set(context, next)
-                },
+                onClick = { themePicker = true },
             )
         }
         item {
@@ -172,6 +188,45 @@ fun SettingsHomeScreen(
         }
     }
 
+    if (themePicker) {
+        AlertDialog(
+            onDismissRequest = { themePicker = false },
+            title = { Text("主题") },
+            text = {
+                Column {
+                    listOf(
+                        ThemeMode.SYSTEM to "跟随系统",
+                        ThemeMode.LIGHT to "始终浅色",
+                        ThemeMode.DARK to "始终深色",
+                    ).forEach { (mode, label) ->
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    ThemeMode.set(context, mode)
+                                    themePicker = false
+                                }
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            androidx.compose.material3.RadioButton(
+                                selected = themeMode == mode,
+                                onClick = {
+                                    ThemeMode.set(context, mode)
+                                    themePicker = false
+                                },
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(label, style = MaterialTheme.typography.bodyLarge)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { themePicker = false }) { Text("关闭") }
+            },
+        )
+    }
     if (confirmClear) {
         AlertDialog(
             onDismissRequest = { confirmClear = false },
@@ -271,3 +326,6 @@ private fun SettingRow(
         )
     }
 }
+
+
+
