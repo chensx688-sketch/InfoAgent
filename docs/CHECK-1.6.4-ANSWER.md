@@ -75,6 +75,8 @@ Android 的渠道 `importance` 一旦创建就不可修改，`createNotification
 | ③ 迁移 | 版本单一真源 + 全档迁移测试 + schema 同步 + CI 守护 | `data/db/DbSchema.kt`(新增)、`InfoAgentDatabase.kt`、`app/build.gradle.kts`、`.github/workflows/ci.yml`、`test/.../MigrationChainTest.kt`(新增) |
 | P1 时间轴 | 竖线+节点；折叠只留「时间/一句话/箭头」；区间·tokens·触发方式下沉；底部固定「现在补一份」悬浮条；生成中骨架屏；摘要规则 `TimelineSummary`（后台线程算，首帧先显示兜底文案） | `ui/agent/TimelineTab.kt`（重写）、`ui/agent/TimelineSummary.kt`(新增)、`AgentViewModel.sliceSummary` |
 | P4 备忘 | 三个分区「已完成」默认折叠；勾选框 24dp | `ui/memos/MemosScreen.kt` |
+| P2 消息页 | 三段式会话行（名字+群标+时间 / 最后一条 / 今日要点）；今天·昨天·更早粘性分组；最后一条按 `MAX(id)` 取；非文本占位符、群聊带发送者、自发标「我：」；采集正常收成一行绿点 | `ui/messages/ConversationGrouping.kt`(新增)、`MessagesScreen.kt`、`MessagesViewModel.kt`、`data/db/MessageDao.kt` |
+| P2 守门 | 分组按自然日 + 空桶不出现 + 预览占位符/前缀；`MAX(id)` 取最后一条 | `ConversationGroupingTest`(5 例)、`LastMessageQueryTest`(2 例) |
 | P4 引导 | 4 步 → 3 步（欢迎+权限合一屏） | `ui/onboarding/OnboardingScreen.kt` |
 | 测试基建 | `InfoAgentDatabase.resetSingletonForTest()`：修「单跑绿、整套跑红」的静态单例跨用例失效 | `data/db/InfoAgentDatabase.kt` |
 
@@ -89,7 +91,7 @@ Android 的渠道 `importance` 一旦创建就不可修改，`createNotification
 | 时间轴首屏一眼看出「最新一条说了什么」 | 已实现（折叠三要素 + 摘要优先级） |
 | 锁屏提醒仍弹横幅 | 渠道 HIGH + 精确闹钟（Robolectric 断言通过）｜锁屏需真机验一次 |
 | 简报不再弹横幅（含老用户升级） | 已实现（换 id 才是关键）｜真机验：升级安装后看渠道设置里是否只剩「简报推送」一条 |
-| `testDebugUnitTest` 全绿 | **247 / 247** |
+| `testDebugUnitTest` 全绿 | **254 / 254** |
 | 迁移覆盖 1→12 全链 | `MigrationChainTest` 逐档通过 |
 
 真机自测：
@@ -101,7 +103,7 @@ Android 的渠道 `importance` 一旦创建就不可修改，`createNotification
 
 ## 4. 还没做 / 下一批
 
-1. **P2 消息页**（本批未动）：会话行三段式（名字+时间 / 最后一条 / 今日要点）、今天·昨天·更早粘性分组、采集状态收成一个绿点。需要给 `ConversationUi` 加 `preview`、给 `MessageDao` 加「每个 peer 最大 id」的查询（按 `MAX(id)` 而非 `MAX(ts)`，否则同分钟连发会错行）。
+1. ~~P2 消息页~~：本批已完成（见 §2）。剩下的可选项：会话置顶、未读角标。
 2. **P3 NavHost 迁移**：把 `selected: Int`、`AgentDeepLink` 全局单例、`AgentTabs.request` 换成 route + `SavedStateHandle`，深链改 `navController.navigate("agent?sliceId=..")`；`SaveableStateProvider` 方案可平滑替换。
 3. **P5 剩余**：展开/收起动画统一走 `Motion.expand()`（各页面还有写死的 `spring(stiffness=…)`）。
 4. **版本号**：本批只加了 CHANGELOG「1.6.5（未发布）」，`versionCode/versionName` 未改（避免和他们自己的发版节奏打架）。

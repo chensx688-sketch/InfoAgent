@@ -27,6 +27,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.ContentPaste
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material3.AlertDialog
@@ -251,26 +253,27 @@ fun MessagesScreen(vm: MessagesViewModel = viewModel()) {
                 onCopy = { clipboard.setText(AnnotatedString(it)) },
             )
             conversations.isEmpty() -> EmptyConversations()
-            else -> LazyColumn(Modifier.fillMaxSize()) {
-                item {
-                    Text(
-                        "共 ${conversations.size} 个会话",
-                        Modifier.padding(20.dp, 2.dp),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+            else -> {
+                // 今天 / 昨天 / 更早：粘性分组标题，长列表里滚起来也不会"失去时间感"
+                val grouped = remember(conversations) { ConversationGrouping.group(conversations) }
+                LazyColumn(Modifier.fillMaxSize()) {
+                    grouped.forEach { (day, items) ->
+                        stickyHeader(key = "header-${day.name}") {
+                            DayGroupHeader(label = day.label, count = items.size)
+                        }
+                        items(items, key = { it.peerId }) { conv ->
+                            ConversationRow(
+                                conv = conv,
+                                point = convPoints[conv.peerId],
+                                focused = conv.peerId in focusPeers,
+                                modifier = Modifier.animateItem(),
+                                onToggleFocus = { vm.toggleFocus(conv.peerId) },
+                                onToggleGroup = { vm.setGroup(conv.peerId, !conv.isGroup) },
+                            ) { selectedPeer = conv.peerId }
+                        }
+                    }
+                    item { Spacer(Modifier.height(16.dp)) }
                 }
-                items(conversations, key = { it.peerId }) { conv ->
-                    ConversationRow(
-                        conv = conv,
-                        point = convPoints[conv.peerId],
-                        focused = conv.peerId in focusPeers,
-                        modifier = Modifier.animateItem(),
-                        onToggleFocus = { vm.toggleFocus(conv.peerId) },
-                        onToggleGroup = { vm.setGroup(conv.peerId, !conv.isGroup) },
-                    ) { selectedPeer = conv.peerId }
-                }
-                item { Spacer(Modifier.height(16.dp)) }
             }
         }
     }
@@ -303,6 +306,40 @@ private fun CaptureStatusCard(
     onStartCapture: () -> Unit = {},
     onStopKeepAlive: () -> Unit = {},
 ) {
+    val normal = permission && connected && !rebinding && message == null
+    // 一切正常时只占一行（绿点 + 今日条数），异常才展开成整块——首屏把位置让给会话列表
+    var details by rememberSaveable { mutableStateOf(false) }
+    if (normal && !details) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clickable { details = true }
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.size(8.dp).background(Color(0xFF2FBE6B), RoundedCornerShape(50)))
+            Spacer(Modifier.width(8.dp))
+            Text(
+                "采集正常",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.weight(1f))
+            Text(
+                "今日 $todayCount 条" +
+                    (if (lastIngestAt > 0L) " · ${TimeFormat.listTime(lastIngestAt)}" else ""),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Icon(
+                Icons.Outlined.ExpandMore,
+                contentDescription = "展开采集详情",
+                modifier = Modifier.size(18.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        return
+    }
     Card(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
         shape = RoundedCornerShape(16.dp),
@@ -338,6 +375,17 @@ private fun CaptureStatusCard(
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                if (normal) {
+                    // 展开态也要能收回去，否则正常的时候这块永远占着首屏
+                    IconButton(onClick = { details = false }, modifier = Modifier.size(24.dp)) {
+                        Icon(
+                            Icons.Outlined.ExpandLess,
+                            contentDescription = "收起采集详情",
+                            modifier = Modifier.size(18.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
             }
             Text(
                 buildString {
@@ -433,6 +481,32 @@ internal fun avatarColor(name: String): Color {
 }
 
 @OptIn(ExperimentalFoundationApi::class)
+/** 粘性分组标题：今天 / 昨天 / 更早 */
+@Composable
+private fun DayGroupHeader(label: String, count: Int) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface)
+            .padding(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(
+            "$count 个会话",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ConversationRow(
     conv: ConversationUi,
@@ -463,6 +537,7 @@ private fun ConversationRow(
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
+                // 第一段：名字 + 群标 + 时间（时间靠右，扫视时不用来回跳）
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         conv.name,
@@ -483,28 +558,34 @@ private fun ConversationRow(
                         }
                     }
                     Spacer(Modifier.weight(1f))
-                    if (conv.count > 0) {
-                        Text(
-                            "${conv.count} 条",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-                Text(
-                    TimeFormat.listTime(conv.lastTs),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (!point.isNullOrBlank()) {
                     Text(
-                        "要点：$point",
+                        TimeFormat.listTime(conv.lastTs),
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                Spacer(Modifier.height(2.dp))
+                // 第二段：最后一条说了什么（非文本消息显示占位符，不留空白）
+                Text(
+                    conv.preview.ifBlank { "（暂无内容）" },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(2.dp))
+                // 第三段：今日要点（没有要点就退回条数）
+                Text(
+                    if (!point.isNullOrBlank()) "要点 · $point" else "共 ${conv.count} 条",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (!point.isNullOrBlank()) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 DropdownMenuItem(

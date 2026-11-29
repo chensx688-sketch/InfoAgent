@@ -96,6 +96,32 @@ interface MessageDao {
     @Query("SELECT peer_id AS peerId, COUNT(*) AS cnt FROM wechat_message GROUP BY peer_id")
     fun observeCountsByPeer(): kotlinx.coroutines.flow.Flow<List<PeerCount>>
 
+    /** 每个会话最新一条消息（会话列表第二行用） */
+    data class LastPeerMessage(
+        @androidx.room.ColumnInfo(name = "peerId") val peerId: String,
+        @androidx.room.ColumnInfo(name = "content") val content: String?,
+        @androidx.room.ColumnInfo(name = "sender") val sender: String?,
+        @androidx.room.ColumnInfo(name = "msgType") val msgType: String?,
+        @androidx.room.ColumnInfo(name = "direction") val direction: String?,
+        @androidx.room.ColumnInfo(name = "ts") val ts: Long?,
+    )
+
+    /**
+     * 每个会话的最后一条消息。
+     *
+     * 用 **MAX(id)** 而不是 MAX(ts)：同一分钟的连发时间戳会并列，
+     * 按 ts 取会把第二行显示成更早那句（用户以为消息丢了）。
+     */
+    @Query(
+        """
+        SELECT m.peer_id AS peerId, m.content AS content, m.sender AS sender,
+               m.msg_type AS msgType, m.direction AS direction, m.ts AS ts
+        FROM wechat_message m
+        JOIN (SELECT peer_id, MAX(id) AS maxId FROM wechat_message GROUP BY peer_id) latest
+          ON m.id = latest.maxId
+        """,
+    )
+    fun observeLastMessages(): kotlinx.coroutines.flow.Flow<List<LastPeerMessage>>
     /** 简报可视化：某天 0–23 点每小时的入站消息量（按本机时区取小时） */
     data class HourCount(
         @androidx.room.ColumnInfo(name = "hr") val hour: Int,

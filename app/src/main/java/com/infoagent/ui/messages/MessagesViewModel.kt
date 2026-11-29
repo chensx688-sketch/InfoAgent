@@ -25,6 +25,8 @@ data class ConversationUi(
     val isGroup: Boolean,
     val lastTs: Long,
     val count: Int = 0,
+    /** 最后一条消息的预览（会话列表第二行） */
+    val preview: String = "",
 )
 
 data class CaptureUiState(
@@ -149,15 +151,26 @@ class MessagesViewModel(app: Application) : AndroidViewModel(app) {
         db.messageDao().observeConversations(),
         // C11：条数用 SQL 聚合（会随入库自动刷新），避免「只统计最近 400 条」失真
         db.messageDao().observeCountsByPeer(),
-    ) { list, peerCounts ->
+        // 会话列表第二行：每个会话最新一条说了什么
+        db.messageDao().observeLastMessages(),
+    ) { list, peerCounts, lastMessages ->
         val counts = peerCounts.associate { it.peerId to it.cnt }
+        val lastByPeer = lastMessages.associateBy { it.peerId }
         list.map {
+            val last = lastByPeer[it.peerId]
             ConversationUi(
                 peerId = it.peerId,
                 name = it.name.ifEmpty { it.peerId },
                 isGroup = it.isGroup == 1L,
                 lastTs = it.lastTs ?: 0L,
                 count = (counts[it.peerId] ?: 0L).toInt(),
+                preview = ConversationGrouping.previewOf(
+                    msgType = last?.msgType,
+                    direction = last?.direction,
+                    sender = last?.sender,
+                    content = last?.content,
+                    isGroup = it.isGroup == 1L,
+                ),
             )
         }
     }
