@@ -87,8 +87,11 @@ fun FloatingGlassDock(
 private fun DockTab(item: DockItem, selected: Boolean, onClick: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     val accent = MaterialTheme.colorScheme.primary
+    // 未选中必须是 slate-400 级(#9CA9BD)：再暗就"看不清"，等于告诉用户这个 Tab 不可用
+    val idle = com.infoagent.ui.theme.TextMuted
+    val active = com.infoagent.ui.theme.TextSecondary
     val tint by animateColorAsState(
-        targetValue = if (selected) accent else MaterialTheme.colorScheme.onSurfaceVariant,
+        targetValue = if (selected) active else idle,
         animationSpec = Motion.color,
         label = "dockTint",
     )
@@ -125,7 +128,12 @@ private fun DockTab(item: DockItem, selected: Boolean, onClick: () -> Unit) {
             modifier = Modifier.size(20.dp).scale(iconScale),
         )
         Spacer(Modifier.height(2.dp))
-        Text(item.label, color = tint, style = MaterialTheme.typography.labelSmall)
+        Text(
+            item.label,
+            color = tint,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = if (selected) androidx.compose.ui.text.font.FontWeight.Medium else androidx.compose.ui.text.font.FontWeight.Normal,
+        )
     }
 }
 

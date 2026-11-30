@@ -130,6 +130,18 @@ private fun DrawScope.drawOrb(
         )
     }
 
+    // 4.5) 底部同色倒影（约 30px 高、大范围散开）：球是"浮"在空间里的，
+    // 没有这层它就是贴在屏幕上的贴纸；有它才有"下方还有空间"的纵深
+    drawOval(
+        brush = Brush.radialGradient(
+            colors = listOf(accent.copy(alpha = 0.38f), accent.copy(alpha = 0.12f), Color.Transparent),
+            center = Offset(center.x, center.y + radius * 0.92f),
+            radius = radius * 0.95f,
+        ),
+        topLeft = Offset(center.x - radius * 1.05f, center.y + radius * 0.72f),
+        size = Size(radius * 2.10f, radius * 0.62f),
+    )
+
     // 5) 接触阴影：压扁的黑椭圆，让球有落点而不是飘着
     drawOval(
         brush = Brush.radialGradient(

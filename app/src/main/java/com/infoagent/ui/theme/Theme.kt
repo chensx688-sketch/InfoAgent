@@ -25,8 +25,10 @@ val Ink850 = Color(0xFF0B0F16) // 卡片底
 val Ink800 = Color(0xFF0F141C)
 val Ink750 = Color(0xFF141A24) // 悬浮层
 val Ink700 = Color(0xFF1A212D) // 最高层（弹层/输入框）
-val OnDark = Color(0xFFE9EDF5)
-val OnVariantDark = Color(0xFF98A3B6)
+val OnDark = Color(0xFFF7F9FC)          // 主文字：接近纯白，深色底上才叫"看得清"
+val TextSecondary = Color(0xFFCBD5E1)     // slate-300：副标题
+val TextMuted = Color(0xFF9CA9BD)         // slate-400：坞未选中、辅助说明
+val OnVariantDark = Color(0xFF9CA9BD)
 val OutlineDark = Color(0x1FFFFFFF)
 val DividerDark = Color(0x12FFFFFF)
 
@@ -47,6 +49,9 @@ val PrimaryLight = Color(0xFF4E5FC4)
 val WarnAmber = Color(0xFFFF9E7A)
 val WarnSoft = Color(0x24FF9E7A)
 val ErrorRed = Color(0xFFFF6B6B)
+/** 告警主色：偏橙的红，深色底上既不刺眼又一眼看见 */
+val AlertRed = Color(0xFFFF5A47)
+val AlertRedLight = Color(0xFFFF8A6B)
 val SuccessGreen = Color(0xFF5FD3A3)
 val WeChatGreen = Color(0xFF4EC07A)
 /** 图表/备忘的细高光渐变：同一色相内的微妙变化，不做跨色相彩虹 */

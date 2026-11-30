@@ -35,8 +35,12 @@ fun FrostedBackground(content: @Composable () -> Unit) {
     val middle = if (dark) Color(0xFF070A10) else Color(0xFFFFFFFF)
     val bottom = if (dark) Color(0xFF04060A) else Color(0xFFF4F6FB)
     // Alpha 压在 8% / 6%：一束光只要"能被玻璃透出来"就够，扫得满屏都是就变奶白塑料
-    val coolSpot = if (dark) Color(0x0FA3B6FF) else Color(0x123D50C8)
-    val deepSpot = if (dark) Color(0x0C5E7BFF) else Color(0x0E7C5BC8)
+    // 两束环境光，各四个色标（等价于 blur 100px：中心实、边缘化得开）。
+    // 上一版把 Alpha 压到 6% 想"克制"，结果玻璃压在纯黑上什么都不透——那才叫塑料。
+    val coolSpot = if (dark) Color(0x335B4BFF) else Color(0x143D50C8)   // 左上：深蓝紫 20%
+    val coolSpotEdge = if (dark) Color(0x145B4BFF) else Color(0x063D50C8)
+    val warmSpot = if (dark) Color(0x2438C8DC) else Color(0x0E7C5BC8)   // 右下：青 14%
+    val warmSpotEdge = if (dark) Color(0x0E38C8DC) else Color(0x047C5BC8)
 
     // 噪点预生成 128×128 位图平铺；比每帧画粒子便宜几个数量级
     val noiseBrush = remember(dark) {
@@ -63,23 +67,23 @@ fun FrostedBackground(content: @Composable () -> Unit) {
                 .drawBehind {
                     drawRect(
                         Brush.radialGradient(
-                            listOf(coolSpot, Color.Transparent),
-                            center = Offset(size.width * 0.06f, -size.height * 0.05f),
-                            radius = size.maxDimension * 0.34f,
+                            colors = listOf(coolSpot, coolSpotEdge, Color.Transparent),
+                            center = Offset(size.width * 0.04f, -size.height * 0.02f),
+                            radius = size.maxDimension * 0.78f,
                         ),
                     )
                     drawRect(
                         Brush.radialGradient(
-                            listOf(deepSpot, Color.Transparent),
-                            center = Offset(size.width * 0.96f, size.height * 1.03f),
-                            radius = size.maxDimension * 0.30f,
+                            colors = listOf(warmSpot, warmSpotEdge, Color.Transparent),
+                            center = Offset(size.width * 1.02f, size.height * 0.90f),
+                            radius = size.maxDimension * 0.66f,
                         ),
                     )
                     // 压角暗角：屏幕边缘比中间更沉，画面才有纵深，不然像一张纯色壁纸
                     if (dark) {
                         drawRect(
                             Brush.radialGradient(
-                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.38f)),
+                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.30f)),
                                 center = Offset(size.width * 0.5f, size.height * 0.42f),
                                 radius = size.maxDimension * 0.78f,
                             ),

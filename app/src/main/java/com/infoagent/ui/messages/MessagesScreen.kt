@@ -122,7 +122,6 @@ fun MessagesScreen(vm: MessagesViewModel = viewModel()) {
         }
     }
 
-    var granted by remember { mutableStateOf(vm.permissionGranted()) }
     var selectedPeer by rememberSaveable { mutableStateOf<String?>(null) }
     // 切 Tab 再回来要保住搜索态（配合 MainActivity 的 SaveableStateHolder）
     var searchOpen by rememberSaveable { mutableStateOf(false) }
@@ -136,28 +135,6 @@ fun MessagesScreen(vm: MessagesViewModel = viewModel()) {
     val selectedName = conversations.firstOrNull { it.peerId == selectedPeer }?.name ?: selectedPeer.orEmpty()
 
     Column(Modifier.fillMaxSize()) {
-        AnimatedVisibility(visible = !granted, enter = fadeIn(), exit = fadeOut()) {
-            com.infoagent.ui.design.AppCard(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-                containerColor = MaterialTheme.colorScheme.errorContainer,
-                shape = com.infoagent.ui.design.Radius.sheet,
-            ) {
-                Column(Modifier.padding(14.dp)) {
-                    Text("还没开启通知使用权", fontWeight = FontWeight.SemiBold)
-                    Text(
-                        "开启后微信/QQ 新消息会自动静默入库，不会打扰你。",
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(top = 4.dp),
-                    )
-                    Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(onClick = { com.infoagent.capture.NotificationAccess.openSettings(context) }) {
-                            Text("去开启")
-                        }
-                        TextButton(onClick = { granted = vm.permissionGranted() }) { Text("已开启，刷新") }
-                    }
-                }
-            }
-        }
 
         CaptureStatusCard(
             permission = capture.permission,
@@ -396,118 +373,118 @@ private fun CaptureStatusCard(
     onStopKeepAlive: () -> Unit = {},
 ) {
     val normal = permission && connected && !rebinding && message == null
-    // 正常态默认收成一行，异常态默认展开：异常必须被看见，但不必用大红块砸脸
+    // 正常态收成一行；异常态整块展开（不折叠：这条就是"要你处理"的，不该藏起来）
     var details by rememberSaveable { mutableStateOf(false) }
+
     val tone = when {
-        !permission -> MaterialTheme.colorScheme.error
-        message != null -> com.infoagent.ui.theme.WarnAmber
+        !permission -> com.infoagent.ui.theme.AlertRed
+        message != null -> com.infoagent.ui.theme.AlertRed
         connected -> com.infoagent.ui.theme.SuccessGreen
-        else -> MaterialTheme.colorScheme.error
+        else -> com.infoagent.ui.theme.AlertRed
     }
     val title = when {
-        !permission -> "通知使用权未开启"
-        message != null -> "采集异常"
+        !permission -> "还没开启通知使用权"
+        message != null -> "采集出了点问题"
         connected -> "采集正常"
         else -> "监听已断开"
     }
+    val subtitle = when {
+        !permission -> "开启后微信 / QQ 新消息自动静默入库，不会打扰你。"
+        message != null -> message
+        connected -> null
+        else -> "后台监听被系统回收了，点「立即重连」通常能恢复。"
+    }
 
-    Column(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        // 状态胶囊：一行、有玻璃、低对比。异常时只把圆点和文字换成柔和橙红
-        com.infoagent.ui.design.GlassPill(
-            modifier = Modifier.fillMaxWidth(),
-            strong = !normal,
-            onClick = { details = !details },
-        ) {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 9.dp),
-                verticalAlignment = Alignment.CenterVertically,
+    if (normal && !details) {
+        // 一切正常：只留一行玻璃细条，把首屏让给会话列表
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+            com.infoagent.ui.design.GlassPill(
+                modifier = Modifier.fillMaxWidth(),
+                onClick = { details = true },
             ) {
-                com.infoagent.ui.design.StatusDot(if (normal) com.infoagent.ui.theme.SuccessGreen else tone, size = 7.dp)
-                Spacer(Modifier.width(9.dp))
-                Text(
-                    title,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = if (normal) MaterialTheme.colorScheme.onSurfaceVariant else tone,
-                )
-                Spacer(Modifier.weight(1f))
-                Text(
-                    "今日 $todayCount",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
-                )
-                Icon(
-                    if (details) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                    contentDescription = if (details) "收起采集详情" else "展开采集详情",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                    modifier = Modifier.size(16.dp),
-                )
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    com.infoagent.ui.design.StatusDot(com.infoagent.ui.theme.SuccessGreen, size = 7.dp)
+                    Spacer(Modifier.width(9.dp))
+                    Text(
+                        "采集正常",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = com.infoagent.ui.theme.TextMuted,
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        "今日 $todayCount",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = com.infoagent.ui.theme.TextMuted,
+                    )
+                    Icon(
+                        Icons.Outlined.ExpandMore,
+                        contentDescription = "展开采集详情",
+                        tint = com.infoagent.ui.theme.TextMuted,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
             }
         }
-        androidx.compose.animation.AnimatedVisibility(
-            visible = details,
-            enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.expandVertically(),
-            exit = androidx.compose.animation.fadeOut() + androidx.compose.animation.shrinkVertically(),
-        ) {
-            com.infoagent.ui.design.GlassSurface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = com.infoagent.ui.design.Radius.card,
-                strong = true,
-            ) {
-                Column(
-                    Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            "最近入库 " + (if (lastIngestAt > 0L) TimeFormat.listTime(lastIngestAt) else "—"),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Spacer(Modifier.weight(1f))
-                        Text(
-                            "事件 " + lastOutcome.ifBlank { "—" },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        // 主操作留在最左，但降级为玻璃幽灵按钮：状态条不该比内容更重
-                        com.infoagent.ui.design.GhostPill(
-                            text = when {
-                                rebinding -> "正在启动…"
-                                keepAlive -> "停止保活"
-                                else -> "启动后台采集"
-                            },
-                            onClick = { if (keepAlive) onStopKeepAlive() else onStartCapture() },
-                        )
-                        com.infoagent.ui.design.GhostPill(
-                            text = if (rebinding) "重连中…" else "立即重连",
-                            onClick = onRebind,
-                        )
-                        Spacer(Modifier.weight(1f))
-                        com.infoagent.ui.design.InlineAction("设置", onClick = onOpenSettings)
-                    }
-                    message?.let {
-                        Text(
-                            it,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (connected) MaterialTheme.colorScheme.primary else tone,
-                        )
-                    }
-                    if (permission && !connected && !rebinding && message == null) {
-                        Text(
-                            "若点「启动后台采集」仍无效：到通知使用权设置里把本应用关掉再打开即可恢复。",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        return
+    }
+
+    // 异常 / 展开态：告警卡（发光竖条）+ 最近入库 + 操作，全部合并成一块
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        com.infoagent.ui.design.AlertGlassCard(title = title, subtitle = subtitle, tone = tone) {
+            // 最近入库：并进同一块，不再单独占一条细线
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "最近入库 " + (if (lastIngestAt > 0L) TimeFormat.listTime(lastIngestAt) else "—"),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = com.infoagent.ui.theme.TextMuted,
+                )
+                Spacer(Modifier.width(10.dp))
+                Text("·", style = MaterialTheme.typography.labelSmall, color = com.infoagent.ui.theme.TextMuted)
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    "今日 $todayCount 条",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = com.infoagent.ui.theme.TextMuted,
+                )
+                Spacer(Modifier.weight(1f))
+                if (normal) {
+                    IconButton(onClick = { details = false }, modifier = Modifier.size(22.dp)) {
+                        Icon(
+                            Icons.Outlined.ExpandLess,
+                            contentDescription = "收起",
+                            tint = com.infoagent.ui.theme.TextMuted,
+                            modifier = Modifier.size(16.dp),
                         )
                     }
                 }
+            }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (!permission) {
+                    // 主操作：实心高亮 + 光晕，一眼就想点
+                    com.infoagent.ui.design.GlowActionPill(
+                        text = "去开启",
+                        color = com.infoagent.ui.theme.AlertRed,
+                        onClick = onOpenSettings,
+                    )
+                } else {
+                    com.infoagent.ui.design.TintedPill(
+                        text = if (rebinding) "正在启动…" else if (keepAlive) "停止保活" else "启动后台采集",
+                        onClick = { if (keepAlive) onStopKeepAlive() else onStartCapture() },
+                    )
+                }
+                com.infoagent.ui.design.TintedPill(
+                    text = if (rebinding) "重连中…" else "立即重连",
+                    onClick = onRebind,
+                )
             }
         }
     }
