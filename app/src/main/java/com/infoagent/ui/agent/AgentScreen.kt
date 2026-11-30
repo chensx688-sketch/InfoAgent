@@ -123,7 +123,8 @@ fun AgentScreen(
     }
 
     Column(Modifier.fillMaxSize()) {
-        TabRow(selectedTabIndex = tab, containerColor = MaterialTheme.colorScheme.surface) {
+        // 透明：Tab 行不铺不透明底，否则磨砂背景被切成两段，玻璃感当场没了
+        TabRow(selectedTabIndex = tab, containerColor = androidx.compose.ui.graphics.Color.Transparent) {
             listOf("简报", "记忆").forEachIndexed { i, label ->
                 Tab(selected = tab == i, onClick = { tab = i }, text = { Text(label) })
             }

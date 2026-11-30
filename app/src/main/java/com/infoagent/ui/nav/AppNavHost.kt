@@ -1,9 +1,6 @@
 package com.infoagent.ui.nav
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.ui.unit.dp
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -13,19 +10,21 @@ import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -35,23 +34,34 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.infoagent.ui.agent.AgentScreen
 import com.infoagent.ui.agent.SettingsScreen
+import com.infoagent.ui.design.DockItem
+import com.infoagent.ui.design.DockHeight
+import com.infoagent.ui.design.FloatingGlassDock
 import com.infoagent.ui.design.FrostedBackground
 import com.infoagent.ui.memos.MemosScreen
 import com.infoagent.ui.messages.MessagesScreen
 
-private data class Tab(val route: String, val label: String, val icon: ImageVector)
-
 private val tabs = listOf(
-    Tab("messages", "消息", Icons.Outlined.ChatBubbleOutline),
-    Tab("memos", "备忘", Icons.Outlined.EditNote),
-    Tab("agent", "Agent", Icons.Outlined.AutoAwesome),
+    DockItem("messages", "消息", Icons.Outlined.ChatBubbleOutline),
+    DockItem("memos", "备忘", Icons.Outlined.EditNote),
+    DockItem("agent", "Agent", Icons.Outlined.AutoAwesome),
 )
 
 /** 通知/外部跳转带入的深链；token 变化用于在已打开时也触发一次导航 */
 data class DeepLink(val sliceId: Long, val date: String?, val token: Long = System.nanoTime())
 
-@Composable
+/**
+ * 页面骨架：**极简顶栏 + 悬浮玻璃坞**。
+ *
+ * 设计判断：
+ * - 顶栏只保留"当前在哪"和"设置"，文字用小字重（Medium）+ 收紧字距，
+ *   不再用 CenterAligned 的大标题压在上面（大标题 + 玻璃卡片会让首屏没地方呼吸）；
+ * - 底部不再贴边放 `NavigationBar`，换成漂浮的玻璃坞；内容区按坞高度留白，
+ *   列表最后一项不会钻到玻璃下面；
+ * - 顶栏下面留一条 24dp 的透明渐变，滚动的列表会柔和地"没入"顶部，而不是被硬切一刀。
+ */
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
 fun AppNavHost(
     startRoute: String = "messages",
     deepLink: DeepLink? = null,
@@ -80,14 +90,20 @@ fun AppNavHost(
 
     FrostedBackground {
         Scaffold(
-            containerColor = androidx.compose.ui.graphics.Color.Transparent,
+            containerColor = Color.Transparent,
             topBar = {
-                androidx.compose.foundation.layout.Box {
-                CenterAlignedTopAppBar(
-                    colors = androidx.compose.material3.TopAppBarDefaults.centerAlignedTopAppBarColors(
-                        containerColor = androidx.compose.ui.graphics.Color.Transparent,
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = Color.Transparent,
+                        scrolledContainerColor = Color.Transparent,
                     ),
-                    title = { Text(titleOf(route)) },
+                    title = {
+                        Text(
+                            titleOf(route),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    },
                     navigationIcon = {
                         if (isSettings) {
                             IconButton(onClick = { nav.popBackStack() }) {
@@ -98,59 +114,29 @@ fun AppNavHost(
                     actions = {
                         if (!isSettings) {
                             IconButton(onClick = { nav.navigate("settings") }) {
-                                Icon(Icons.Outlined.Settings, contentDescription = "设置")
+                                Icon(
+                                    Icons.Outlined.Settings,
+                                    contentDescription = "设置",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                             }
                         }
                     },
                 )
-                    androidx.compose.foundation.layout.Box(
-                        Modifier.align(androidx.compose.ui.Alignment.BottomCenter)
-                            .fillMaxWidth().height(12.dp)
-                            .background(
-                                androidx.compose.ui.graphics.Brush.verticalGradient(
-                                    listOf(
-                                        androidx.compose.ui.graphics.Color.Transparent,
-                                        MaterialTheme.colorScheme.background,
-                                    ),
-                                ),
-                            ),
-                    )
-                }
             },
             bottomBar = {
                 if (!isSettings) {
-                    androidx.compose.foundation.layout.Box {
-                        NavigationBar(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.92f),
-                        ) {
-                            tabs.forEach { tab ->
-                                NavigationBarItem(
-                                    selected = route.startsWith(tab.route),
-                                    onClick = {
-                                        nav.navigate(tab.route) {
-                                            popUpTo(nav.graph.findStartDestination().id) { saveState = true }
-                                            launchSingleTop = true
-                                            restoreState = true
-                                        }
-                                    },
-                                    icon = { Icon(tab.icon, contentDescription = null) },
-                                    label = { Text(tab.label) },
-                                )
+                    FloatingGlassDock(
+                        items = tabs,
+                        currentRoute = route,
+                        onSelect = { tab ->
+                            nav.navigate(tab.route) {
+                                popUpTo(nav.graph.findStartDestination().id) { saveState = true }
+                                launchSingleTop = true
+                                restoreState = true
                             }
-                        }
-                        androidx.compose.foundation.layout.Box(
-                            Modifier.align(androidx.compose.ui.Alignment.TopCenter)
-                                .fillMaxWidth().height(12.dp)
-                                .background(
-                                    androidx.compose.ui.graphics.Brush.verticalGradient(
-                                        listOf(
-                                            MaterialTheme.colorScheme.background,
-                                            androidx.compose.ui.graphics.Color.Transparent,
-                                        ),
-                                    ),
-                                ),
-                        )
-                    }
+                        },
+                    )
                 }
             },
         ) { padding ->
@@ -206,11 +192,3 @@ private fun titleOf(route: String): String = when {
     }
     else -> "InfoAgent"
 }
-
-
-
-
-
-
-
-

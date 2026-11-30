@@ -146,7 +146,7 @@ private fun StepWelcome() {
 
 @Composable
 private fun StepPermission(granted: Boolean, onOpen: () -> Unit) {
-    Card(shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+    Card(shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.Transparent)) {
         Column(Modifier.padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Icon(Icons.Outlined.NotificationsActive, contentDescription = null, modifier = Modifier.height(40.dp))
             Spacer(Modifier.height(10.dp))

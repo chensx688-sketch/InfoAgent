@@ -8,31 +8,54 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import com.infoagent.ui.design.InfoTypography
 
-// 1.7.0 色板：纯黑/纯白底，靠描边和底色差分层
-val PrimaryDark = Color(0xFF5AC8FA)
-val PrimaryLight = Color(0xFF0A84FF)
-val SurfaceDark = Color(0xFF000000)
-val CardDark = Color(0xFF0B0B0E)
-val CardHighDark = Color(0xFF141419)
-val OnDark = Color(0xFFEDEDF0)
-val OnVariantDark = Color(0xFF8A8A90)
-val OutlineDark = Color(0x1FFFFFFF)
-val DividerDark = Color(0x0FFFFFFF)
+/**
+ * 1.78 色板：石墨蓝灰 + 玻璃层。
+ *
+ * 三条规则（参考 Cohere 的克制与 Linear 的深色层次）：
+ * 1. **底色是石墨蓝灰，不是纯黑**——纯黑上做半透明玻璃等于没有，透不出任何层次；
+ * 2. **彩色只出现在「状态」上**：选中/强调用一个低饱和粉蓝，警告用柔和橙红，成功用薄荷绿；
+ *    不用大面积亮蓝，也不做蓝紫渐变（那是模板化 AI 味的来源）；
+ * 3. 层级靠 `surfaceContainer*` 四档明度 + 1dp 发丝边框，不靠大投影压人。
+ */
 
-val SurfaceLight = Color(0xFFFFFFFF)
+// ── 深色（主场景）─────────────────────────────────────────────
+val Ink950 = Color(0xFF05070B) // 页面底（slate-950 偏蓝）
+val Ink900 = Color(0xFF080B11)
+val Ink850 = Color(0xFF0B0F16) // 卡片底
+val Ink800 = Color(0xFF0F141C)
+val Ink750 = Color(0xFF141A24) // 悬浮层
+val Ink700 = Color(0xFF1A212D) // 最高层（弹层/输入框）
+val OnDark = Color(0xFFE9EDF5)
+val OnVariantDark = Color(0xFF98A3B6)
+val OutlineDark = Color(0x1FFFFFFF)
+val DividerDark = Color(0x12FFFFFF)
+
+// ── 浅色（保留可用，同样走「磨砂纸」而不是刺眼纯白）──────────
+val SurfaceLight = Color(0xFFF7F8FB)
 val CardLight = Color(0xFFFFFFFF)
-val CardHighLight = Color(0xFFF7F8FC)
-val OnLight = Color(0xFF0B0B0F)
-val OnVariantLight = Color(0xFF6B6B72)
+val CardHighLight = Color(0xFFEFF2F8)
+val OnLight = Color(0xFF0C1017)
+val OnVariantLight = Color(0xFF5C6675)
 val OutlineLight = Color(0x14000000)
 val DividerLight = Color(0x0F000000)
 
-val WeChatGreen = Color(0xFF07C160)
-val AiGradientStart = Color(0xFF4C5BFF)
-val AiGradientEnd = Color(0xFF8A5CFF)
-val ErrorRed = Color(0xFFE5484D)
-val SuccessGreen = Color(0xFF2FBE6B)
-val WarnAmber = Color(0xFFF5A623)
+// ── 状态色（低饱和，只在需要被看见的地方用）──────────────────
+/** 强调：粉蓝（powder blue），不用 iOS 亮蓝，也不用紫 */
+val PrimaryDark = Color(0xFFA3B6FF)
+val PrimaryLight = Color(0xFF4E5FC4)
+/** 警告：柔和橙红（coral），顶部采集告警只用它 */
+val WarnAmber = Color(0xFFFF9E7A)
+val WarnSoft = Color(0x24FF9E7A)
+val ErrorRed = Color(0xFFFF6B6B)
+val SuccessGreen = Color(0xFF5FD3A3)
+val WeChatGreen = Color(0xFF4EC07A)
+/** 图表/备忘的细高光渐变：同一色相内的微妙变化，不做跨色相彩虹 */
+val AiGradientStart = Color(0xFFA9BAFF)
+val AiGradientEnd = Color(0xFF7F93E0)
+
+val SurfaceDark = Ink950
+val CardDark = Ink850
+val CardHighDark = Ink750
 
 private val LightColors = lightColorScheme(
     primary = PrimaryLight,
@@ -43,10 +66,12 @@ private val LightColors = lightColorScheme(
     surface = SurfaceLight,
     onSurface = OnLight,
     onSurfaceVariant = OnVariantLight,
-    surfaceContainerLowest = Color.White,
+    surfaceVariant = CardHighLight,
+    surfaceContainerLowest = CardLight,
     surfaceContainerLow = CardLight,
     surfaceContainer = CardHighLight,
-    surfaceContainerHigh = Color(0xFFF0F2F8),
+    surfaceContainerHigh = Color(0xFFE7EBF4),
+    surfaceContainerHighest = Color(0xFFDFE5F0),
     outline = OutlineLight,
     outlineVariant = DividerLight,
     error = ErrorRed,
@@ -54,20 +79,28 @@ private val LightColors = lightColorScheme(
 
 private val DarkColors = darkColorScheme(
     primary = PrimaryDark,
-    onPrimary = Color(0xFF00131C),
+    onPrimary = Color(0xFF0A1020),
     secondary = PrimaryDark,
-    background = SurfaceDark,
+    onSecondary = Color(0xFF0A1020),
+    background = Ink950,
     onBackground = OnDark,
-    surface = SurfaceDark,
+    surface = Ink950,
     onSurface = OnDark,
     onSurfaceVariant = OnVariantDark,
-    surfaceContainerLowest = Color.Black,
-    surfaceContainerLow = CardDark,
-    surfaceContainer = Color(0xFF0F0F13),
-    surfaceContainerHigh = CardHighDark,
+    surfaceVariant = Ink800,
+    surfaceTint = Color.Transparent,
+    surfaceContainerLowest = Ink950,
+    surfaceContainerLow = Ink850,
+    surfaceContainer = Ink800,
+    surfaceContainerHigh = Ink750,
+    surfaceContainerHighest = Ink700,
     outline = OutlineDark,
     outlineVariant = DividerDark,
     error = ErrorRed,
+    errorContainer = Color(0x33FF6B6B),
+    onErrorContainer = Color(0xFFFFC9C9),
+    secondaryContainer = Color(0x1FA3B6FF),
+    onSecondaryContainer = PrimaryDark,
 )
 
 @Composable

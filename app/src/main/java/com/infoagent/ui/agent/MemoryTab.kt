@@ -120,7 +120,7 @@ internal fun MemoryTab(
             items(facts, key = { it.id }) { fact ->
                 Card(
                     shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.Transparent),
                     modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                 ) {
                     Column(Modifier.padding(14.dp)) {

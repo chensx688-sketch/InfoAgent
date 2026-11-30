@@ -448,10 +448,11 @@ private fun MessageBubble(
 
     var menu by remember { mutableStateOf(false) }
     val isOut = message.direction == "OUT"
+    // 气泡也是玻璃：自己发的染一点强调色，收到的只是白 6%——两边都不实心，背景的光才透得上来
     val bubbleColor = if (isOut) {
-        MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
     } else {
-        MaterialTheme.colorScheme.surfaceVariant
+        Color.White.copy(alpha = 0.055f)
     }
     val maxBubble = (LocalConfiguration.current.screenWidthDp * 0.78f).coerceAtMost(320f).dp
     val typeLabel = ChatRows.typeLabel(message.msgType)

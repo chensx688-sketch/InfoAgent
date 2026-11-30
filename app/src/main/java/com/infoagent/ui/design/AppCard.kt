@@ -1,56 +1,32 @@
 package com.infoagent.ui.design
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.unit.dp
 
 /**
- * 统一卡片：surfaceContainer 层级 + 1dp 顶部渐变描边（不用 elevation，深色更稳）。
- * 需要点击时传 [onClick]，自动带按压缩放。
+ * 统一卡片 = 一块低强度玻璃。
+ *
+ * 与 [GlassSurface] 的分工：卡片**不投影**——一屏里十几个卡片都带阴影会糊成一片，
+ * 靠 5% 白底 + 发丝描边 + 顶部内高光分层就够；只有真正悬浮的东西（底部坞、
+ * 弹层、顶部警告胶囊）才加阴影。
  */
 @Composable
 fun AppCard(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
     containerColor: Color = Color.Transparent,
-    shape: RoundedCornerShape = Radius.sheet,
+    shape: RoundedCornerShape = Radius.card,
     frosted: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
-    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val color = when {
-        containerColor != Color.Transparent -> containerColor
-        !frosted -> MaterialTheme.colorScheme.surfaceContainerLow
-        dark -> Color.White.copy(alpha = 0.06f)
-        else -> Color.White.copy(alpha = 0.72f)
-    }
-    val border = if (frosted) {
-        BorderStroke(
-            1.dp,
-            if (dark) {
-                Brush.verticalGradient(
-                    listOf(Color.White.copy(alpha = 0.14f), Color.White.copy(alpha = 0.03f)),
-                )
-            } else {
-                androidx.compose.ui.graphics.SolidColor(Color.Black.copy(alpha = 0.08f))
-            },
-        )
-    } else {
-        BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-    }
     val clickModifier = if (onClick != null) {
         Modifier
             .pressScale(interaction)
@@ -58,11 +34,11 @@ fun AppCard(
     } else {
         Modifier
     }
-    Surface(
+    GlassSurface(
         modifier = modifier.then(clickModifier),
-        color = containerColor,
         shape = shape,
-        border = border,
+        strong = frosted,
+        fillOverride = containerColor.takeIf { it != Color.Transparent },
     ) {
         Column(content = content)
     }

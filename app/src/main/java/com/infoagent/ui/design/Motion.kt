@@ -11,41 +11,57 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.IntOffset
 
 /**
  * 全项目统一的动效：时长与曲线只在这里定义一次。
  *
- * 之前时长散落在各页面（切页 220/260/140/200ms 四套并存），同一个动作在不同页面手感不一样。
+ * 1.78 调快的理由：**画面切换要快**。220ms 在玻璃层级多的页面上会显得拖沓，
+ * 手比眼睛快，切 Tab 时人希望"已经在那儿了"，所以压到 160ms 并把曲线换成前快后慢。
  */
 object Motion {
-    /** 页面切换：进出都 220ms */
-    const val PAGE_SWITCH_MS = 220
+    /** 页面切换：进出都 160ms（原来 220ms，玻璃层多时显得粘手） */
+    const val PAGE_SWITCH_MS = 160
 
     /** 勾选 / 选中类微动效 */
-    const val CHECK_MS = 150
+    const val CHECK_MS = 120
 
-    /** 展开 / 收起：0.78 阻尼，有回弹但不抖 */
-    const val EXPAND_DAMPING = 0.78f
+    /** 玻璃坞选中项的背景移动 */
+    const val DOCK_MS = 220
+
+    /** 展开 / 收起：0.8 阻尼，有回弹但不抖 */
+    const val EXPAND_DAMPING = 0.8f
 
     // 同一份时长要同时喂给 fade（Float）和 slide（IntOffset），所以两种都备好
     val pageSwitch: TweenSpec<Float> = tween(PAGE_SWITCH_MS, easing = FastOutSlowInEasing)
     val pageSwitchOffset: TweenSpec<IntOffset> = tween(PAGE_SWITCH_MS, easing = FastOutSlowInEasing)
     val check: TweenSpec<Float> = tween(CHECK_MS, easing = FastOutSlowInEasing)
+    /** 颜色（坞选中、图标变色）走同一份时长，保证和布局同步 */
+    val color: TweenSpec<Color> = tween(PAGE_SWITCH_MS, easing = FastOutSlowInEasing)
 
     /** 展开/收起用这条 spring，避免各处写死的 stiffness 各不相同 */
     fun <T> expand(): androidx.compose.animation.core.SpringSpec<T> =
         spring(dampingRatio = EXPAND_DAMPING, stiffness = Spring.StiffnessMediumLow)
+
+    /** 按压回弹：比 expand 更"实"，用在按钮和玻璃坞上 */
+    fun <T> press(): androidx.compose.animation.core.SpringSpec<T> =
+        spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessMedium)
 }
 
-/** 全项目统一的按压反馈：0.98 缩放 + spring 回弹（不叠加 ripple） */
+/**
+ * 全项目统一的按压反馈：0.975 缩放 + spring 回弹（不叠加 ripple）。
+ *
+ * 玻璃面板上不做水波纹——半透明层上淌一圈灰色涟漪是最"安卓默认控件"的观感，
+ * 缩放反而更像实体按键。
+ */
 @Composable
-fun Modifier.pressScale(interaction: InteractionSource): Modifier {
+fun Modifier.pressScale(interaction: InteractionSource, pressedScale: Float = 0.975f): Modifier {
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.98f else 1f,
-        animationSpec = Motion.expand(),
+        targetValue = if (pressed) pressedScale else 1f,
+        animationSpec = Motion.press(),
         label = "pressScale",
     )
     return graphicsLayer {

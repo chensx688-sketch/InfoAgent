@@ -396,181 +396,162 @@ private fun CaptureStatusCard(
     onStopKeepAlive: () -> Unit = {},
 ) {
     val normal = permission && connected && !rebinding && message == null
-    // 一切正常时只占一行（绿点 + 今日条数），异常才展开成整块——首屏把位置让给会话列表
+    // 正常态默认收成一行，异常态默认展开：异常必须被看见，但不必用大红块砸脸
     var details by rememberSaveable { mutableStateOf(false) }
-    if (normal && !details) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .clickable { details = true }
-                .padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(Modifier.size(8.dp).background(Color(0xFF2FBE6B), RoundedCornerShape(50)))
-            Spacer(Modifier.width(8.dp))
-            Text(
-                "采集正常",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.weight(1f))
-            Text(
-                "今日 $todayCount 条" +
-                    (if (lastIngestAt > 0L) " · ${TimeFormat.listTime(lastIngestAt)}" else ""),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Icon(
-                Icons.Outlined.ExpandMore,
-                contentDescription = "展开采集详情",
-                modifier = Modifier.size(18.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        return
+    val tone = when {
+        !permission -> MaterialTheme.colorScheme.error
+        message != null -> com.infoagent.ui.theme.WarnAmber
+        connected -> com.infoagent.ui.theme.SuccessGreen
+        else -> MaterialTheme.colorScheme.error
     }
-    com.infoagent.ui.design.AppCard(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-        shape = com.infoagent.ui.design.Radius.sheet,
+    val title = when {
+        !permission -> "通知使用权未开启"
+        message != null -> "采集异常"
+        connected -> "采集正常"
+        else -> "监听已断开"
+    }
+
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier
-                        .size(8.dp)
-                        .background(
-                            when {
-                                !permission -> MaterialTheme.colorScheme.error
-                                connected -> Color(0xFF2FBE6B)
-                                else -> MaterialTheme.colorScheme.error
-                            },
-                            RoundedCornerShape(50),
-                        ),
-                )
-                Spacer(Modifier.width(8.dp))
+        // 状态胶囊：一行、有玻璃、低对比。异常时只把圆点和文字换成柔和橙红
+        com.infoagent.ui.design.GlassPill(
+            modifier = Modifier.fillMaxWidth(),
+            strong = !normal,
+            onClick = { details = !details },
+        ) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                com.infoagent.ui.design.StatusDot(if (normal) com.infoagent.ui.theme.SuccessGreen else tone, size = 7.dp)
+                Spacer(Modifier.width(9.dp))
                 Text(
-                    when {
-                        !permission -> "采集：未授权"
-                        connected -> "采集：监听在线"
-                        else -> "采集：监听已断开"
-                    },
-                    fontWeight = FontWeight.SemiBold,
-                    style = MaterialTheme.typography.bodyMedium,
+                    title,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (normal) MaterialTheme.colorScheme.onSurfaceVariant else tone,
                 )
                 Spacer(Modifier.weight(1f))
                 Text(
-                    "今日入库 $todayCount",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    "今日 $todayCount",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
                 )
-                if (normal) {
-                    // 展开态也要能收回去，否则正常的时候这块永远占着首屏
-                    IconButton(onClick = { details = false }, modifier = Modifier.size(24.dp)) {
-                        Icon(
-                            Icons.Outlined.ExpandLess,
-                            contentDescription = "收起采集详情",
-                            modifier = Modifier.size(18.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                Icon(
+                    if (details) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                    contentDescription = if (details) "收起采集详情" else "展开采集详情",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+        androidx.compose.animation.AnimatedVisibility(
+            visible = details,
+            enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.expandVertically(),
+            exit = androidx.compose.animation.fadeOut() + androidx.compose.animation.shrinkVertically(),
+        ) {
+            com.infoagent.ui.design.GlassSurface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = com.infoagent.ui.design.Radius.card,
+                strong = true,
+            ) {
+                Column(
+                    Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "最近入库 " + (if (lastIngestAt > 0L) TimeFormat.listTime(lastIngestAt) else "—"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            "事件 " + lastOutcome.ifBlank { "—" },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        // 主操作留在最左，但降级为玻璃幽灵按钮：状态条不该比内容更重
+                        com.infoagent.ui.design.GhostPill(
+                            text = when {
+                                rebinding -> "正在启动…"
+                                keepAlive -> "停止保活"
+                                else -> "启动后台采集"
+                            },
+                            onClick = { if (keepAlive) onStopKeepAlive() else onStartCapture() },
+                        )
+                        com.infoagent.ui.design.GhostPill(
+                            text = if (rebinding) "重连中…" else "立即重连",
+                            onClick = onRebind,
+                        )
+                        Spacer(Modifier.weight(1f))
+                        com.infoagent.ui.design.InlineAction("设置", onClick = onOpenSettings)
+                    }
+                    message?.let {
+                        Text(
+                            it,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (connected) MaterialTheme.colorScheme.primary else tone,
+                        )
+                    }
+                    if (permission && !connected && !rebinding && message == null) {
+                        Text(
+                            "若点「启动后台采集」仍无效：到通知使用权设置里把本应用关掉再打开即可恢复。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
             }
-            Text(
-                buildString {
-                    append("最近入库 ")
-                    append(if (lastIngestAt > 0L) TimeFormat.listTime(lastIngestAt) else "—")
-                    append("　事件 ")
-                    append(lastOutcome.ifBlank { "—" })
-                },
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                // 主操作：真的把采集跑起来（绑监听 + 起前台保活），并如实回报结果
-                Button(
-                    onClick = if (keepAlive) onStopKeepAlive else onStartCapture,
-                    enabled = !rebinding,
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
-                ) {
-                    Text(
-                        when {
-                            rebinding -> "正在启动…"
-                            keepAlive -> "已保活 · 点击停止"
-                            else -> "启动后台采集"
-                        },
-                        style = MaterialTheme.typography.labelLarge,
-                    )
-                }
-                Spacer(Modifier.width(6.dp))
-                TextButton(onClick = onRebind, enabled = !rebinding) {
-                    Text(if (rebinding) "重连中…" else "立即重连", style = MaterialTheme.typography.labelMedium)
-                }
-                TextButton(onClick = onOpenSettings) {
-                    Text("通知使用权设置", style = MaterialTheme.typography.labelMedium)
-                }
-            }
-            message?.let {
-                Text(
-                    it,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (connected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
-                    modifier = Modifier.padding(top = 2.dp),
-                )
-            }
-            if (permission && !connected && !rebinding && message == null) {
-                Text(
-                    "若点「启动后台采集」仍无效：到「通知使用权设置」里把本应用关掉再打开即可恢复。",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
         }
     }
 }
-
 @Composable
 private fun EmptyConversations(
     onEnableCapture: () -> Unit,
     onImport: () -> Unit,
 ) {
     Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(
-                Modifier
-                    .size(64.dp)
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f), RoundedCornerShape(22.dp)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    Icons.Outlined.ContentPaste,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(28.dp),
-                )
-            }
-            Spacer(Modifier.height(12.dp))
-            Text("还没有消息", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(4.dp))
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.widthIn(max = 300.dp),
+        ) {
+            // 主视觉：一颗安静发光的玻璃球（含接触阴影），不是扁平剪贴板图标
+            com.infoagent.ui.design.GlowOrb(size = 104.dp)
+            Spacer(Modifier.height(20.dp))
             Text(
-                "消息只留在本机。两种进来方式，任选一种即可开始。",
+                "还没有消息",
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "消息只留在本机。开启通知使用权自动收，或者先粘一段微信聊天记录试试。",
                 style = MaterialTheme.typography.bodySmall,
                 textAlign = TextAlign.Center,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            // 空态直接给出口，不用再让用户去右上角找按钮
+            // 层级：主操作是近白实心药丸，次操作是玻璃描边——不再两个一样重的按钮并排
             Row(
-                Modifier.padding(top = 14.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                Modifier.padding(top = 22.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                androidx.compose.material3.FilledTonalButton(onClick = onEnableCapture) { Text("开启通知权限") }
-                OutlinedButton(onClick = onImport) { Text("粘贴导入") }
+                com.infoagent.ui.design.PrimaryPill(text = "开启通知权限", onClick = onEnableCapture)
+                com.infoagent.ui.design.GhostPill(text = "粘贴导入", onClick = onImport)
             }
             Text(
-                "通知使用权只用于读取微信/QQ 通知正文，不会上传。",
+                "通知使用权只读取微信/QQ 通知正文，不会上传。",
                 style = MaterialTheme.typography.labelSmall,
                 textAlign = TextAlign.Center,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-                modifier = Modifier.padding(top = 10.dp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                modifier = Modifier.padding(top = 16.dp),
             )
         }
     }
@@ -604,8 +585,9 @@ private fun FilterEmpty(label: String, onReset: () -> Unit) {
 }
 internal fun avatarColor(name: String): Color {
     val palette = listOf(
-        Color(0xFF4C5BFF), Color(0xFF7C6DFF), Color(0xFF07C160),
-        Color(0xFFF5A623), Color(0xFFE5484D), Color(0xFF2FBE6B),
+        // 低饱和头像色：石墨底上唯一的彩色，太艳就会把玻璃压成背景
+        Color(0xFF7E8CA8), Color(0xFF6E8F8A), Color(0xFF8F8570),
+        Color(0xFF9A7E86), Color(0xFF7C86A8), Color(0xFF6F8FA6),
     )
     val idx = (name.fold(0) { acc, c -> acc * 31 + c.code } and Int.MAX_VALUE) % palette.size
     return palette[idx]
