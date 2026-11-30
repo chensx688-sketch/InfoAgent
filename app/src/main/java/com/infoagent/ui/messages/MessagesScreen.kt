@@ -40,6 +40,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.IconButton
@@ -223,6 +224,19 @@ fun MessagesScreen(vm: MessagesViewModel = viewModel()) {
                         selected = current == item,
                         onClick = { filter = item.name },
                         shape = RoundedCornerShape(10.dp),
+                        // 1.77 是纯黑/白 + 磨砂风格：chip 不描边，用主题色垫底区分选中
+                        colors = FilterChipDefaults.filterChipColors(
+                            containerColor = Color.Transparent,
+                            labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                            selectedLabelColor = MaterialTheme.colorScheme.primary,
+                        ),
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = current == item,
+                            borderColor = MaterialTheme.colorScheme.outline,
+                            selectedBorderColor = Color.Transparent,
+                        ),
                         label = {
                             Text(
                                 "${item.label} $n",
