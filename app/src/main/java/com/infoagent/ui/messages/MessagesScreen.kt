@@ -29,6 +29,7 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.foundation.layout.PaddingValues
@@ -126,7 +127,7 @@ fun MessagesScreen(vm: MessagesViewModel = viewModel()) {
     // 切 Tab 再回来要保住搜索态（配合 MainActivity 的 SaveableStateHolder）
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
-    var searchResults by remember { mutableStateOf<List<WechatMessageEntity>>(emptyList()) }
+    var searchResults by remember { mutableStateOf<List<SearchHit>>(emptyList()) }
     // 会话列表的快速筛选：关注 / 群聊 就是简报里最常翻的两类，省得在百来个会话里找
     var filter by rememberSaveable { mutableStateOf(ConvFilter.All.name) }
     var importOpen by remember { mutableStateOf(false) }
@@ -253,7 +254,7 @@ fun MessagesScreen(vm: MessagesViewModel = viewModel()) {
                 value = query,
                 onValueChange = { q ->
                     query = q
-                    scope.launch { searchResults = vm.search(q) }
+                    scope.launch { searchResults = vm.searchWithContext(q) }
                 },
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
                 singleLine = true,
@@ -302,6 +303,8 @@ fun MessagesScreen(vm: MessagesViewModel = viewModel()) {
                 onBack = { selectedPeer = null },
                 onToast = { toast = it },
                 onCopy = { clipboard.setText(AnnotatedString(it)) },
+                onFlag = { m, flag -> vm.setFlag(m, flag) },
+                onTodo = { m -> vm.turnIntoTodo(m) },
             )
             conversations.isEmpty() -> EmptyConversations(
                 onEnableCapture = { com.infoagent.capture.NotificationAccess.openSettings(context) },
@@ -321,9 +324,26 @@ fun MessagesScreen(vm: MessagesViewModel = viewModel()) {
                         onReset = { filter = ConvFilter.All.name },
                     )
                 } else {
-                    // 今天 / 昨天 / 更早：粘性分组标题，长列表里滚起来也不会"失去时间感"
-                    val grouped = remember(visible) { ConversationGrouping.group(visible) }
+                    // 置顶的会话固定在最上面（不参与「今天/昨天/更早」分组），其余照旧按天分组
+                    val (pinnedRows, restRows) = remember(visible) { ConversationGrouping.splitPinned(visible) }
+                    val grouped = remember(restRows) { ConversationGrouping.group(restRows) }
                     LazyColumn(Modifier.fillMaxSize()) {
+                        if (pinnedRows.isNotEmpty()) {
+                            stickyHeader(key = "header-pinned") {
+                                DayGroupHeader(label = "置顶", count = pinnedRows.size)
+                            }
+                            items(pinnedRows, key = { it.peerId }) { conv ->
+                                ConversationRow(
+                                    conv = conv,
+                                    point = convPoints[conv.peerId],
+                                    focused = conv.peerId in focusPeers,
+                                    modifier = Modifier.animateItem(),
+                                    onToggleFocus = { vm.toggleFocus(conv.peerId) },
+                                    onToggleGroup = { vm.setGroup(conv.peerId, !conv.isGroup) },
+                                    onTogglePin = { vm.togglePin(conv.peerId, !conv.pinned) },
+                                ) { selectedPeer = conv.peerId }
+                            }
+                        }
                         grouped.forEach { (day, items) ->
                             stickyHeader(key = "header-${day.name}") {
                                 DayGroupHeader(label = day.label, count = items.size)
@@ -336,6 +356,7 @@ fun MessagesScreen(vm: MessagesViewModel = viewModel()) {
                                     modifier = Modifier.animateItem(),
                                     onToggleFocus = { vm.toggleFocus(conv.peerId) },
                                     onToggleGroup = { vm.setGroup(conv.peerId, !conv.isGroup) },
+                                    onTogglePin = { vm.togglePin(conv.peerId, !conv.pinned) },
                                 ) { selectedPeer = conv.peerId }
                             }
                         }
@@ -625,6 +646,7 @@ private fun ConversationRow(
     modifier: Modifier = Modifier,
     onToggleFocus: () -> Unit,
     onToggleGroup: () -> Unit,
+    onTogglePin: () -> Unit,
     onClick: () -> Unit,
 ) {
     var menu by remember { mutableStateOf(false) }
@@ -648,6 +670,15 @@ private fun ConversationRow(
             Column(Modifier.weight(1f)) {
                 // 第一段：名字 + 群标 + 时间（时间靠右，扫视时不用来回跳）
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (conv.pinned) {
+                        Icon(
+                            Icons.Outlined.PushPin,
+                            contentDescription = "已置顶",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                    }
                     Text(
                         conv.name,
                         fontWeight = FontWeight.SemiBold,
@@ -707,6 +738,10 @@ private fun ConversationRow(
             }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 DropdownMenuItem(
+                    text = { Text(if (conv.pinned) "取消置顶" else "置顶会话") },
+                    onClick = { menu = false; onTogglePin() },
+                )
+                DropdownMenuItem(
                     text = { Text(if (focused) "取消关注" else "关注此会话（简报优先）") },
                     onClick = { menu = false; onToggleFocus() },
                 )
@@ -722,7 +757,7 @@ private fun ConversationRow(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun SearchResults(results: List<WechatMessageEntity>, query: String, onOpen: (WechatMessageEntity) -> Unit) {
+private fun SearchResults(results: List<SearchHit>, query: String, onOpen: (WechatMessageEntity) -> Unit) {
     if (results.isEmpty()) {
         Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -744,7 +779,8 @@ private fun SearchResults(results: List<WechatMessageEntity>, query: String, onO
         return
     }
     LazyColumn(Modifier.fillMaxSize()) {
-        items(results, key = { it.id }) { m ->
+        items(results, key = { it.hit.id }) { row ->
+            val m = row.hit
             com.infoagent.ui.design.AppCard(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -759,16 +795,39 @@ private fun SearchResults(results: List<WechatMessageEntity>, query: String, onO
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    // 上一句：暗一档、一行、不给背景色，只当"这是在哪聊的"参考
+                    ContextLine(row.before)
                     Text(
                         highlightMatch(m.content, query),
                         maxLines = 3,
                         overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.bodyMedium,
                     )
+                    ContextLine(row.after)
                 }
             }
         }
     }
+}
+
+/** 命中点的上一句 / 下一句：看不出来龙去脉时，这一行就是答案 */
+@Composable
+private fun ContextLine(m: WechatMessageEntity?) {
+    if (m == null) return
+    val who = when {
+        m.direction == "OUT" -> "我"
+        m.sender.isNotBlank() -> m.sender
+        else -> m.peerName
+    }
+    Text(
+        "$who：${ChatRows.typeLabel(m.msgType)?.let { "[$it] " }.orEmpty()}${
+            m.content.replace(Regex("\\s+"), " ").trim().ifEmpty { "…" }
+        }",
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
 }
 /** 命中词高亮：搜索页只给卡片不给位置，等于让用户自己再找一遍 */
 @Composable

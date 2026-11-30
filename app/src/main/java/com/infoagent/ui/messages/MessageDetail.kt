@@ -71,6 +71,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.infoagent.data.db.WechatMessageEntity
 import com.infoagent.ui.theme.WeChatGreen
+import com.infoagent.data.util.DayBoundary
 import com.infoagent.ui.util.TimeFormat
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -100,6 +101,8 @@ internal fun MessageDetail(
     onBack: () -> Unit,
     onToast: (String) -> Unit,
     onCopy: (String) -> Unit,
+    onFlag: (WechatMessageEntity, Long) -> Unit = { _, _ -> },
+    onTodo: (WechatMessageEntity) -> Unit = {},
 ) {
     val messages by remember(peerId) { vm.messages(peerId) }.collectAsState(initial = emptyList())
     val color = avatarColor(peerName)
@@ -298,7 +301,26 @@ internal fun MessageDetail(
             LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), reverseLayout = true) {
                 itemsIndexed(rows, key = { index, _ -> "row$index" }) { _, row ->
                     when (row) {
-                        is ChatRow.Separator -> TimeSeparator(row)
+                        is ChatRow.Separator -> TimeSeparator(row) {
+                            // 复制这一天的整段对话：粘到别处最长用的就是「那天的原话」
+                            val day = row.day ?: DayBoundary.dayOf(System.currentTimeMillis())
+                            val dayKey = if (row.day == "今天") {
+                                DayBoundary.today()
+                            } else if (row.day == "昨天") {
+                                DayBoundary.shift(DayBoundary.today(), -1)
+                            } else {
+                                // 分隔行只带「MM-dd」，复制时按当前可见消息里匹配那天
+                                displayMessages.lastOrNull { TimeFormat.dayLabel(it.ts) == row.day }
+                                    ?.let { DayBoundary.dayOf(it.ts) } ?: day
+                            }
+                            val text = vm.copyDayText(displayMessages, dayKey, peerName)
+                            if (text.isBlank()) {
+                                onToast("这一天没有可复制的消息")
+                            } else {
+                                onCopy(text)
+                                onToast("已复制 ${dayKey} 的对话")
+                            }
+                        }
                         is ChatRow.Msg -> MessageBubble(
                             message = row.message,
                             pos = row.pos,
@@ -311,6 +333,17 @@ internal fun MessageDetail(
                             },
                             onCopy = { onCopy(row.message.content); onToast("已复制") },
                             onDelete = { vm.deleteMessage(row.message.id); onToast("已删除（回收站可恢复）") },
+                            onFlag = { m, flag ->
+                                onFlag(m, flag)
+                                onToast(
+                                    if (m.flagged == flag) "已取消标记"
+                                    else if (flag == 1L) "已标为重要 ⭐" else "已加进稍后看 📌",
+                                )
+                            },
+                            onTodo = { m ->
+                                onTodo(m)
+                                onToast("已转为待办（备忘 · 临时）")
+                            },
                         )
                     }
                 }
@@ -352,12 +385,27 @@ internal fun MessageDetail(
 
 /** 时间分隔：只留一行小字，没有胶囊底色，重量要明显轻于气泡 */
 @Composable
-private fun TimeSeparator(row: ChatRow.Separator) {
-    Box(Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 4.dp), contentAlignment = Alignment.Center) {
+private fun TimeSeparator(row: ChatRow.Separator, onCopyDay: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(top = 16.dp, bottom = 4.dp)
+            .clickable(onClick = onCopyDay),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Text(
             listOfNotNull(row.day, row.time).joinToString(" "),
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+        )
+        // 点一下就把这天整段复制走（看不见的入口等于没有）
+        Spacer(Modifier.width(6.dp))
+        Icon(
+            Icons.Outlined.ContentCopy,
+            contentDescription = "复制这天的对话",
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+            modifier = Modifier.size(11.dp),
         )
     }
 }
@@ -383,6 +431,8 @@ private fun MessageBubble(
     onMemo: () -> Unit,
     onCopy: () -> Unit,
     onDelete: () -> Unit,
+    onFlag: (WechatMessageEntity, Long) -> Unit = { _, _ -> },
+    onTodo: (WechatMessageEntity) -> Unit = {},
 ) {
     // 撤回：整条换成一行动作说明，不留读不清的空泡
     if (message.recalled == 1L) {
@@ -459,6 +509,15 @@ private fun MessageBubble(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
+                        // 标过的消息在气泡角上留个记号，回头扫一眼就知道哪句是重要的
+                        if (message.flagged != 0L) {
+                            Text(
+                                if (message.flagged == 1L) "⭐ 重要" else "📌 稍后看",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+                                modifier = Modifier.padding(top = 2.dp),
+                            )
+                        }
                     }
                 }
                 if (menu) {
@@ -483,6 +542,24 @@ private fun MessageBubble(
                             )
                         }
                         Column(Modifier.padding(top = 8.dp, bottom = 24.dp)) {
+                            // 快捷反应排：长按一句话最常见的三个念头，一步到位（不用先想「用哪个功能」）
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                ReactionPill("⭐ 重要", active = message.flagged == 1L) {
+                                    menu = false
+                                    onFlag(message, 1L)
+                                }
+                                ReactionPill("✅ 待办", active = false) {
+                                    menu = false
+                                    onTodo(message)
+                                }
+                                ReactionPill("📌 稍后看", active = message.flagged == 2L) {
+                                    menu = false
+                                    onFlag(message, 2L)
+                                }
+                            }
                             SheetAction("转为备忘", Icons.AutoMirrored.Outlined.List) {
                                 menu = false
                                 onMemo()
@@ -519,6 +596,23 @@ private fun highlighted(content: String, query: String): androidx.compose.ui.tex
             withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(content.substring(i, i + q.length)) }
             start = i + q.length
         }
+    }
+}
+
+/** 快捷反应药丸：选中态用主题色垫底，一眼看出「这句已经标过了」 */
+@Composable
+private fun ReactionPill(label: String, active: Boolean, onClick: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.primary.copy(alpha = if (active) 0.20f else 0.07f),
+        modifier = Modifier.clickable(onClick = onClick),
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelMedium,
+            color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+        )
     }
 }
 

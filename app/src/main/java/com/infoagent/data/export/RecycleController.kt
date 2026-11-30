@@ -93,8 +93,11 @@ class RecycleController(private val db: InfoAgentDatabase) {
             "wechat_message" -> restoreMessage()
             "conversation" -> {
                 sqldb.execSQL(
-                    "INSERT OR REPLACE INTO conversation(peer_id,name,is_group,last_ts,priority,muted) VALUES(?,?,?,?,?,?)",
-                    arrayOf(row.optString("peer_id"), row.optString("name"), row.optLong("is_group"), row.optLong("last_ts"), row.optLong("priority"), row.optLong("muted")),
+                    "INSERT OR REPLACE INTO conversation(peer_id,name,is_group,last_ts,priority,muted,pinned) VALUES(?,?,?,?,?,?,?)",
+                    arrayOf(
+                        row.optString("peer_id"), row.optString("name"), row.optLong("is_group"), row.optLong("last_ts"),
+                        row.optLong("priority"), row.optLong("muted"), row.optLong("pinned"),
+                    ),
                 )
                 true
             }

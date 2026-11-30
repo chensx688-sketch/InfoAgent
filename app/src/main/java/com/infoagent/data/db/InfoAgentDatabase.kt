@@ -371,6 +371,13 @@ abstract class InfoAgentDatabase : RoomDatabase() {
             }
         }
 
+        /** v12→v13：会话置顶（长按菜单「置顶」，列表顶部单独一段） */
+        val MIGRATION_12_13 = object : androidx.room.migration.Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE conversation ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         /** 统一入口：任何 builder 都必须挂 FTS 建表 Callback（P0-1） */
         fun build(context: Context, name: String): InfoAgentDatabase =
             Room.databaseBuilder(
@@ -378,7 +385,11 @@ abstract class InfoAgentDatabase : RoomDatabase() {
                 InfoAgentDatabase::class.java,
                 name,
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12)
+                .addMigrations(
+                    MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6,
+                    MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11,
+                    MIGRATION_11_12, MIGRATION_12_13,
+                )
                 .addCallback(Callback)
                 .build()
 

@@ -97,6 +97,8 @@ class MigrationChainTest {
                 assertTrue("v$version 迁移后 brief_slice 缺 covered_max_id", "covered_max_id" in columns("brief_slice"))
                 // v12 的关键列：👍/👎 挂到具体片段，缺了反馈就永远错位
                 assertTrue("v$version 迁移后 brief_feedback 缺 slice_id", "slice_id" in columns("brief_feedback"))
+                // v13 的关键列：置顶写在会话表上；缺了这列，「置顶」点了不报错但也不会生效
+                assertTrue("v$version 迁移后 conversation 缺 pinned", "pinned" in columns("conversation"))
             } finally {
                 opened.close()
                 file.delete()

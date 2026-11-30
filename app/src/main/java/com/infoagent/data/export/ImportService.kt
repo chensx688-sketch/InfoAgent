@@ -55,9 +55,13 @@ class ImportService(private val db: InfoAgentDatabase) {
             )
         }
         rows("conversation").forEach { r ->
+            // pinned 用 optLong 兜底：老备份里没有这一列，导入后当「未置顶」处理
             sqldb.execSQL(
-                "INSERT OR REPLACE INTO conversation(peer_id,name,is_group,last_ts,priority,muted) VALUES(?,?,?,?,?,?)",
-                arrayOf(r.optString("peer_id"), r.optString("name"), r.optLong("is_group"), r.optLong("last_ts"), r.optLong("priority"), r.optLong("muted")),
+                "INSERT OR REPLACE INTO conversation(peer_id,name,is_group,last_ts,priority,muted,pinned) VALUES(?,?,?,?,?,?,?)",
+                arrayOf(
+                    r.optString("peer_id"), r.optString("name"), r.optLong("is_group"), r.optLong("last_ts"),
+                    r.optLong("priority"), r.optLong("muted"), r.optLong("pinned"),
+                ),
             )
         }
         // v3：时间轴片段（按 id 覆盖）

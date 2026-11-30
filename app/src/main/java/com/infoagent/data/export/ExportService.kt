@@ -22,7 +22,7 @@ class ExportService(private val db: InfoAgentDatabase) {
         /** 导出表 → 列清单（白名单，防新列遗漏） */
         val TABLES: Map<String, List<String>> = mapOf(
             "wechat_message" to listOf("id", "peer_id", "peer_name", "sender", "direction", "msg_type", "content", "ts", "first_ts", "last_ts", "source", "app_source", "dedup_key", "recalled", "archived", "flagged"),
-            "conversation" to listOf("peer_id", "name", "is_group", "last_ts", "priority", "muted"),
+            "conversation" to listOf("peer_id", "name", "is_group", "last_ts", "priority", "muted", "pinned"),
             "watch_rule" to listOf("id", "rule_type", "value", "action", "created_at"),
             "attach_item" to listOf("id", "msg_id", "type", "content", "ts"),
             "memo_item" to listOf("id", "kind", "text", "sort_order", "done", "cycle_date", "assigned_time", "origin", "source_app", "source_conv", "source_msg_id", "repeat_rule_id", "calendar_event_id", "created_at", "updated_at"),

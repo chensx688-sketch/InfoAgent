@@ -44,6 +44,10 @@ data class ConversationEntity(
     @ColumnInfo(name = "last_ts") val lastTs: Long? = null,
     @ColumnInfo(name = "priority") val priority: Long = 0, // watch_rule 缓存列（D50）
     @ColumnInfo(name = "muted") val muted: Long = 0,
+    /** 置顶：固定在列表最上方、不参与「今天/昨天/更早」分组；与「关注」是两件事。
+     *  defaultValue 必须写：导入/回收站是**裸 SQL** 插入会话行（不带这列），
+     *  只能在建表语句里给默认值，否则新装用户导入备份直接 NOT NULL 约束失败。 */
+    @ColumnInfo(name = "pinned", defaultValue = "0") val pinned: Long = 0,
 )
 
 @Entity(tableName = "watch_rule")

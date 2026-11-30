@@ -27,6 +27,19 @@ data class ConversationUi(
     val count: Int = 0,
     /** 最后一条消息的预览（会话列表第二行） */
     val preview: String = "",
+    /** 置顶：列表最上方单独一段，不参与「今天/昨天/更早」分组 */
+    val pinned: Boolean = false,
+)
+
+/**
+ * 一条搜索命中 + 前后各一条上下文。
+ *
+ * 只显示命中那一句时，根本判断不出「当时在聊什么」——这三行才够看懂。
+ */
+data class SearchHit(
+    val hit: WechatMessageEntity,
+    val before: WechatMessageEntity? = null,
+    val after: WechatMessageEntity? = null,
 )
 
 data class CaptureUiState(
@@ -171,6 +184,7 @@ class MessagesViewModel(app: Application) : AndroidViewModel(app) {
                     content = last?.content,
                     isGroup = it.isGroup == 1L,
                 ),
+                pinned = it.pinned == 1L,
             )
         }
     }
@@ -241,6 +255,69 @@ class MessagesViewModel(app: Application) : AndroidViewModel(app) {
 
     suspend fun search(query: String): List<WechatMessageEntity> =
         if (query.isBlank()) emptyList() else repo.search(query.trim(), 100)
+
+    /**
+     * 带上下文的搜索：每条命中补上前后各一条。
+     *
+     * 不做成一条 SQL 里 join 邻居（SQLite 窗口函数的写法在这里收益不大），
+     * 100 条上限 × 2 次索引查询（`peer_id, ts` 有索引）足够快。
+     */
+    suspend fun searchWithContext(query: String): List<SearchHit> {
+        val hits = search(query)
+        if (hits.isEmpty()) return emptyList()
+        return hits.map { hit ->
+            SearchHit(
+                hit = hit,
+                before = runCatching { db.messageDao().messageBefore(hit.peerId, hit.ts, hit.id) }.getOrNull(),
+                after = runCatching { db.messageDao().messageAfter(hit.peerId, hit.ts, hit.id) }.getOrNull(),
+            )
+        }
+    }
+
+    /** 置顶 / 取消置顶（与「关注」互不影响：关注决定简报优先级，置顶决定列表位置） */
+    fun togglePin(peerId: String, pinned: Boolean) = viewModelScope.launch {
+        runCatching { db.messageDao().setConversationPinned(peerId, if (pinned) 0L else 1L) }
+    }
+
+    /**
+     * 复制某一天的全部对话为纯文本（粘贴到别处用）。
+     *
+     * 直接从已经加载到界面的消息里取，不再查库：屏幕上看到的就是复制出来的，
+     * 不会出现「分段加载只复制了 300 条」这种不一致。
+     */
+    fun copyDayText(
+        messages: List<WechatMessageEntity>,
+        day: String,
+        peerName: String,
+    ): String = MessageTranscript.dayText(messages, day, peerName)
+
+    /** 快捷反应：⭐重要 / 📌稍后看（flagged = 1/2），再点一次取消 */
+    fun setFlag(message: WechatMessageEntity, flag: Long) = viewModelScope.launch {
+        val next = if (message.flagged == flag) 0L else flag
+        db.messageDao().updateFlagged(message.id, next)
+    }
+
+    /** 快捷反应：✅待办 —— 直接落成一条临时备忘（带来源，可从备忘跳回这句） */
+    fun turnIntoTodo(message: WechatMessageEntity, prefix: String = "") = viewModelScope.launch {
+        val now = System.currentTimeMillis()
+        val today = DayBoundary.today()
+        val order = (db.memoDao().list(today, "TEMP").maxOfOrNull { it.sortOrder } ?: 0L) + 1L
+        val memoId = db.memoDao().insert(
+            MemoItemEntity(
+                kind = "TEMP",
+                text = (prefix + message.content).take(200),
+                sortOrder = order,
+                cycleDate = today,
+                origin = "MANUAL",
+                sourceApp = message.appSource,
+                sourceConv = message.peerName,
+                sourceMsgId = message.id,
+                createdAt = now,
+                updatedAt = now,
+            ),
+        )
+        db.memoDao().insertSource(MemoSourceEntity(memoId, message.id))
+    }
 
     fun deleteMessage(id: Long) = viewModelScope.launch { repo.deleteMessage(id) }
 

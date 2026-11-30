@@ -9,5 +9,5 @@ package com.infoagent.data.db
  * `MigrationChainTest` 会自动遍历 1..VERSION 的每一档，缺快照直接失败。
  */
 object DbSchema {
-    const val VERSION = 12
+    const val VERSION = 13
 }

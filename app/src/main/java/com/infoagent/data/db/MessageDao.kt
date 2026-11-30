@@ -189,7 +189,8 @@ interface MessageDao {
     @Query("UPDATE conversation SET priority = :priority WHERE peer_id = :peerId")
     suspend fun setConversationPriority(peerId: String, priority: Long)
 
-    @Query("SELECT * FROM conversation ORDER BY COALESCE(last_ts,0) DESC")
+    /** 置顶优先，其次按最后时间倒序（会话列表与「置顶」分组都按这个顺序） */
+    @Query("SELECT * FROM conversation ORDER BY pinned DESC, COALESCE(last_ts,0) DESC")
     fun observeConversations(): Flow<List<ConversationEntity>>
 
     /** 采集范围开关：muted=1 表示这个会话不收（NotificationListenerService 直接丢） */
@@ -218,4 +219,25 @@ interface MessageDao {
 
     @Query("SELECT * FROM attach_item WHERE msg_id = :msgId")
     suspend fun attachesOf(msgId: Long): List<AttachItemEntity>
+
+    /** 置顶：列表顶部单独一段，排序时优先（见 [observeConversations]） */
+    @Query("UPDATE conversation SET pinned = :pinned WHERE peer_id = :peerId")
+    suspend fun setConversationPinned(peerId: String, pinned: Long)
+
+    /** 置顶会话（v13） */
+    @Query("SELECT peer_id FROM conversation WHERE pinned = 1")
+    suspend fun pinnedPeers(): List<String>
+
+    // 搜索命中点的前后各一条：只显示命中那一句看不出「当时在聊什么」
+    @Query(
+        "SELECT * FROM wechat_message WHERE peer_id = :peerId " +
+            "AND (ts < :ts OR (ts = :ts AND id < :id)) ORDER BY ts DESC, id DESC LIMIT 1",
+    )
+    suspend fun messageBefore(peerId: String, ts: Long, id: Long): WechatMessageEntity?
+
+    @Query(
+        "SELECT * FROM wechat_message WHERE peer_id = :peerId " +
+            "AND (ts > :ts OR (ts = :ts AND id > :id)) ORDER BY ts ASC, id ASC LIMIT 1",
+    )
+    suspend fun messageAfter(peerId: String, ts: Long, id: Long): WechatMessageEntity?
 }

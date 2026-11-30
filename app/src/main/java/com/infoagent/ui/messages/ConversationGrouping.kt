@@ -16,7 +16,16 @@ enum class ConvDay(val label: String) {
 
 object ConversationGrouping {
 
-    /** 这条会话最后一条消息属于哪一天 */
+    /**
+ * 置顶优先：置顶的会话固定在列表最上面，**不参与**「今天/昨天/更早」分组。
+ *
+ * 为什么单独拆出来：置顶如果还留在「更早」那一组里，就会排到整个列表最底下，
+ * 用户点了「置顶」反倒觉得消息消失了。规则写成纯函数才能用测试钉住。
+ */
+fun splitPinned(conversations: List<ConversationUi>): Pair<List<ConversationUi>, List<ConversationUi>> =
+    conversations.filter { it.pinned } to conversations.filterNot { it.pinned }
+
+/** 这条会话最后一条消息属于哪一天 */
     fun dayOf(
         lastTs: Long,
         today: String = DayBoundary.today(),

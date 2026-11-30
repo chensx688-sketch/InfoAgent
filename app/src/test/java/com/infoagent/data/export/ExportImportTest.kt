@@ -37,6 +37,28 @@ class ExportImportTest {
     private fun db(name: String): InfoAgentDatabase = InfoAgentDatabase.build(context, name).also { dbs.add(it) }
 
     @Test
+    fun `置顶标记随备份一起搬家（v13）`() = runBlocking {
+        val src = db("pin-src.db")
+        val repo = MessageRepository(src)
+        repo.ingest(
+            IncomingMessage("wechat", "p1", "王总", "王总", "IN", "text", "明天下午三点开会", 100L),
+        )
+        repo.ingest(
+            IncomingMessage("wechat", "p2", "家人群", "妈妈", "IN", "text", "周末回家吃饭", 200L, isGroup = true),
+        )
+        src.messageDao().setConversationPinned("p1", 1L)
+
+        val backup = ExportService(src).export()
+        assertTrue("置顶列要进备份", backup.contains("pinned"))
+
+        val dst = db("pin-dst.db")
+        ImportService(dst).restore(backup)
+        assertEquals("p1 应仍是置顶", 1L, dst.messageDao().conversation("p1")?.pinned)
+        assertEquals("p2 不应被置顶", 0L, dst.messageDao().conversation("p2")?.pinned)
+        assertEquals("置顶查询要能查到", listOf("p1"), dst.messageDao().pinnedPeers())
+    }
+
+    @Test
     fun `导出后导入新库 数据与中文检索一致（A04）`() = runBlocking {
         val src = db("exp-src.db")
         val repo = MessageRepository(src)
