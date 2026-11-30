@@ -30,16 +30,18 @@ import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Star
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
-import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -124,6 +126,8 @@ fun MessagesScreen(vm: MessagesViewModel = viewModel()) {
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     var searchResults by remember { mutableStateOf<List<WechatMessageEntity>>(emptyList()) }
+    // 会话列表的快速筛选：关注 / 群聊 就是简报里最常翻的两类，省得在百来个会话里找
+    var filter by rememberSaveable { mutableStateOf(ConvFilter.All.name) }
     var importOpen by remember { mutableStateOf(false) }
     var toast by remember { mutableStateOf<String?>(null) }
 
@@ -197,6 +201,39 @@ fun MessagesScreen(vm: MessagesViewModel = viewModel()) {
             }
         }
 
+        AnimatedVisibility(
+            // 搜索框开着时先让搜索占用视线，筛选条等关掉再出来
+            visible = searchOpen.not() && conversations.isNotEmpty() && selectedPeer == null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+        ) {
+            val current = ConvFilter.valueOf(filter)
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ConvFilter.entries.forEach { item ->
+                    val n = when (item) {
+                        ConvFilter.All -> conversations.size
+                        ConvFilter.Focus -> conversations.count { it.peerId in focusPeers }
+                        ConvFilter.Group -> conversations.count { it.isGroup }
+                    }
+                    FilterChip(
+                        selected = current == item,
+                        onClick = { filter = item.name },
+                        shape = RoundedCornerShape(10.dp),
+                        label = {
+                            Text(
+                                "${item.label} $n",
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        },
+                    )
+                }
+            }
+        }
+
         AnimatedVisibility(visible = searchOpen, enter = fadeIn() + slideInVertically { -it / 3 }) {
             OutlinedTextField(
                 value = query,
@@ -252,27 +289,44 @@ fun MessagesScreen(vm: MessagesViewModel = viewModel()) {
                 onToast = { toast = it },
                 onCopy = { clipboard.setText(AnnotatedString(it)) },
             )
-            conversations.isEmpty() -> EmptyConversations()
+            conversations.isEmpty() -> EmptyConversations(
+                onEnableCapture = { com.infoagent.capture.NotificationAccess.openSettings(context) },
+                onImport = { importOpen = true },
+            )
             else -> {
-                // 今天 / 昨天 / 更早：粘性分组标题，长列表里滚起来也不会"失去时间感"
-                val grouped = remember(conversations) { ConversationGrouping.group(conversations) }
-                LazyColumn(Modifier.fillMaxSize()) {
-                    grouped.forEach { (day, items) ->
-                        stickyHeader(key = "header-${day.name}") {
-                            DayGroupHeader(label = day.label, count = items.size)
-                        }
-                        items(items, key = { it.peerId }) { conv ->
-                            ConversationRow(
-                                conv = conv,
-                                point = convPoints[conv.peerId],
-                                focused = conv.peerId in focusPeers,
-                                modifier = Modifier.animateItem(),
-                                onToggleFocus = { vm.toggleFocus(conv.peerId) },
-                                onToggleGroup = { vm.setGroup(conv.peerId, !conv.isGroup) },
-                            ) { selectedPeer = conv.peerId }
-                        }
+                val visible = remember(conversations, focusPeers, filter) {
+                    when (ConvFilter.valueOf(filter)) {
+                        ConvFilter.Focus -> conversations.filter { it.peerId in focusPeers }
+                        ConvFilter.Group -> conversations.filter { it.isGroup }
+                        ConvFilter.All -> conversations
                     }
-                    item { Spacer(Modifier.height(16.dp)) }
+                }
+                if (visible.isEmpty()) {
+                    FilterEmpty(
+                        label = ConvFilter.valueOf(filter).label,
+                        onReset = { filter = ConvFilter.All.name },
+                    )
+                } else {
+                    // 今天 / 昨天 / 更早：粘性分组标题，长列表里滚起来也不会"失去时间感"
+                    val grouped = remember(visible) { ConversationGrouping.group(visible) }
+                    LazyColumn(Modifier.fillMaxSize()) {
+                        grouped.forEach { (day, items) ->
+                            stickyHeader(key = "header-${day.name}") {
+                                DayGroupHeader(label = day.label, count = items.size)
+                            }
+                            items(items, key = { it.peerId }) { conv ->
+                                ConversationRow(
+                                    conv = conv,
+                                    point = convPoints[conv.peerId],
+                                    focused = conv.peerId in focusPeers,
+                                    modifier = Modifier.animateItem(),
+                                    onToggleFocus = { vm.toggleFocus(conv.peerId) },
+                                    onToggleGroup = { vm.setGroup(conv.peerId, !conv.isGroup) },
+                                ) { selectedPeer = conv.peerId }
+                            }
+                        }
+                        item { Spacer(Modifier.height(16.dp)) }
+                    }
                 }
             }
         }
@@ -440,7 +494,10 @@ private fun CaptureStatusCard(
 }
 
 @Composable
-private fun EmptyConversations() {
+private fun EmptyConversations(
+    onEnableCapture: () -> Unit,
+    onImport: () -> Unit,
+) {
     Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Box(
@@ -460,16 +517,56 @@ private fun EmptyConversations() {
             Text("还没有消息", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(4.dp))
             Text(
-                "开启通知使用权后，微信/QQ 新消息会自动静默进来；\n也可以点右上角「导入」粘贴一段聊天记录。",
+                "消息只留在本机。两种进来方式，任选一种即可开始。",
                 style = MaterialTheme.typography.bodySmall,
                 textAlign = TextAlign.Center,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            // 空态直接给出口，不用再让用户去右上角找按钮
+            Row(
+                Modifier.padding(top = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                androidx.compose.material3.FilledTonalButton(onClick = onEnableCapture) { Text("开启通知权限") }
+                OutlinedButton(onClick = onImport) { Text("粘贴导入") }
+            }
+            Text(
+                "通知使用权只用于读取微信/QQ 通知正文，不会上传。",
+                style = MaterialTheme.typography.labelSmall,
+                textAlign = TextAlign.Center,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                modifier = Modifier.padding(top = 10.dp),
             )
         }
     }
 }
 
-/** 头像色块：按名字哈希取稳定的六个色之一 */
+/** 会话列表的三种视角：全部 / 关注（简报优先）/ 群聊 */
+internal enum class ConvFilter(val label: String) {
+    All("全部"),
+    Focus("关注"),
+    Group("群聊"),
+}
+
+/** 筛选后为空时给一句人话 + 一键回到全部，而不是留一片空白 */
+@Composable
+private fun FilterEmpty(label: String, onReset: () -> Unit) {
+    Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                "还没有「$label」的会话",
+                style = MaterialTheme.typography.titleSmall,
+            )
+            Text(
+                "关注会话后，它们会排进简报优先队列",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 6.dp),
+            )
+            TextButton(onClick = onReset, modifier = Modifier.padding(top = 4.dp)) { Text("查看全部") }
+        }
+    }
+}
 internal fun avatarColor(name: String): Color {
     val palette = listOf(
         Color(0xFF4C5BFF), Color(0xFF7C6DFF), Color(0xFF07C160),
@@ -544,6 +641,15 @@ private fun ConversationRow(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
+                    if (focused) {
+                        Spacer(Modifier.width(4.dp))
+                        Icon(
+                            Icons.Outlined.Star,
+                            contentDescription = "已关注",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(13.dp),
+                        )
+                    }
                     if (conv.isGroup) {
                         Spacer(Modifier.width(6.dp))
                         Surface(shape = RoundedCornerShape(8.dp), color = color.copy(alpha = 0.14f)) {

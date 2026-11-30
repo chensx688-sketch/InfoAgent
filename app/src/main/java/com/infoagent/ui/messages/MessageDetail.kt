@@ -26,7 +26,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.List
 import androidx.compose.material.icons.outlined.ContentPaste
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material3.AlertDialog
@@ -40,6 +42,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -47,6 +50,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -56,7 +60,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -102,6 +108,12 @@ internal fun MessageDetail(
     val showJumpToLatest by remember { derivedStateOf { listState.firstVisibleItemIndex > 2 } }
     val scope = rememberCoroutineScope()
 
+    // 会话内搜索：命中高亮 + 命中计数 + 上/下跳（档案型应用的刚需，比翻聊天记录快得多）
+    var searchOpen by rememberSaveable(peerId) { mutableStateOf(false) }
+    var localQuery by rememberSaveable(peerId) { mutableStateOf("") }
+    var cursor by remember(peerId) { mutableIntStateOf(0) }
+    val haptic = LocalHapticFeedback.current
+
     // 会话被误标成单聊时：不同发送者、或正文里 ≥2 个人名前缀，就按群聊渲染
     val effectiveGroup = remember(messages, isGroup, peerName) {
         isGroup || com.infoagent.data.util.MessageSanitizer.looksLikeGroup(
@@ -125,6 +137,21 @@ internal fun MessageDetail(
 
     // 分组规则在 ChatRows 里（有测试）；这里只负责把「时间升序的行」反过来喂给 reverseLayout
     val rows = remember(displayMessages, effectiveGroup) { ChatRows.build(displayMessages, effectiveGroup).asReversed() }
+    // 消息 id → 行下标（用于把命中项滚到眼前；reverseLayout 下下标是反的，直接用这份映射）
+    val rowIndexOf = remember(rows) {
+        rows.mapIndexedNotNull { index, row -> (row as? ChatRow.Msg)?.let { it.message.id to index } }.toMap()
+    }
+    // 命中：按时间升序排，跳转时「下一条」符合直觉
+    val hits = remember(displayMessages, localQuery) {
+        val q = localQuery.trim()
+        if (q.isEmpty()) emptyList()
+        else displayMessages.filter { it.content.contains(q, ignoreCase = true) }.map { it.id }
+    }
+    // 搜索打开时把当前命中滚到眼前
+    androidx.compose.runtime.LaunchedEffect(hits, cursor) {
+        val id = hits.getOrNull(cursor) ?: return@LaunchedEffect
+        rowIndexOf[id]?.let { listState.animateScrollToItem(it) }
+    }
     val summary = remember(displayMessages) {
         val last = displayMessages.maxByOrNull { it.ts }
         if (last == null) "还没有消息" else "已加载 ${displayMessages.size} 条 · 最近 ${TimeFormat.clock(last.ts)}"
@@ -158,6 +185,65 @@ internal fun MessageDetail(
                     maxLines = 1,
                 )
             }
+            IconButton(onClick = {
+                searchOpen = !searchOpen
+                if (!searchOpen) {
+                    localQuery = ""
+                    cursor = 0
+                }
+            }) {
+                Icon(
+                    Icons.Outlined.Search,
+                    contentDescription = if (searchOpen) "关闭搜索" else "在会话内搜索",
+                    tint = if (searchOpen) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+        AnimatedVisibility(visible = searchOpen, enter = fadeIn() + slideInVertically { -it / 3 }, exit = fadeOut()) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedTextField(
+                    value = localQuery,
+                    onValueChange = {
+                        localQuery = it
+                        cursor = 0
+                    },
+                    modifier = Modifier.weight(1f),
+                    singleLine = true,
+                    placeholder = { Text("在本会话里搜…", style = MaterialTheme.typography.bodySmall) },
+                    shape = RoundedCornerShape(12.dp),
+                    textStyle = MaterialTheme.typography.bodySmall,
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    when {
+                        localQuery.isBlank() -> ""
+                        hits.isEmpty() -> "无命中"
+                        else -> "${cursor.coerceIn(0, hits.lastIndex) + 1}/${hits.size}"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (hits.isEmpty() && localQuery.isNotBlank()) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+                // 命中之间来回跳：向上 = 更早
+                IconButton(enabled = hits.isNotEmpty(), onClick = {
+                    cursor = if (hits.isEmpty()) 0 else (cursor - 1 + hits.size) % hits.size
+                }) {
+                    Icon(Icons.Outlined.KeyboardArrowUp, contentDescription = "上一条命中", modifier = Modifier.size(20.dp))
+                }
+                IconButton(enabled = hits.isNotEmpty(), onClick = {
+                    cursor = if (hits.isEmpty()) 0 else (cursor + 1) % hits.size
+                }) {
+                    Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = "下一条命中", modifier = Modifier.size(20.dp))
+                }
+            }
         }
         // 今日要点：一行灰底小字，点一下展开——不再用主色块跟气泡抢视线
         if (!point.isNullOrBlank()) {
@@ -188,6 +274,27 @@ internal fun MessageDetail(
             }
         }
         Box(Modifier.fillMaxSize()) {
+            // 滚动时顶部浮一个日期胶囊：长会话里判断"这是哪天"不用再往上翻分隔线
+            val floatingDay by remember {
+                derivedStateOf {
+                    val row = rows.getOrNull(listState.firstVisibleItemIndex)
+                    (row as? ChatRow.Msg)?.let { TimeFormat.dayLabel(it.message.ts) }.orEmpty()
+                }
+            }
+            if (floatingDay.isNotBlank() && listState.firstVisibleItemIndex > 0) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
+                    modifier = Modifier.align(Alignment.TopCenter).padding(top = 6.dp),
+                ) {
+                    Text(
+                        floatingDay,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                    )
+                }
+            }
             LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), reverseLayout = true) {
                 itemsIndexed(rows, key = { index, _ -> "row$index" }) { _, row ->
                     when (row) {
@@ -196,6 +303,8 @@ internal fun MessageDetail(
                             message = row.message,
                             pos = row.pos,
                             showSender = row.showSender,
+                            highlight = localQuery.trim(),
+                            onLongPress = { haptic.performHapticFeedback(HapticFeedbackType.LongPress) },
                             onMemo = {
                                 vm.turnIntoMemo(row.message)
                                 onToast("已转为临时事件备忘")
@@ -214,15 +323,18 @@ internal fun MessageDetail(
                     }
                 }
             }
-            // 翻到上面去了才浮出「回到最新」，平时不占地方
-            if (showJumpToLatest) {
+            // 翻到上面去了才浮出「回到最新」，平时不占地方；进出带一点缩放，才不像凭空冒出来
+            androidx.compose.animation.AnimatedVisibility(
+                visible = showJumpToLatest,
+                enter = fadeIn() + androidx.compose.animation.scaleIn(initialScale = 0.7f),
+                exit = fadeOut() + androidx.compose.animation.scaleOut(targetScale = 0.7f),
+                modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
+            ) {
                 Box(
                     Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(16.dp)
                         .size(40.dp)
                         .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                         .clickable { scope.launch { listState.animateScrollToItem(0) } },
                     contentAlignment = Alignment.Center,
                 ) {
@@ -260,12 +372,14 @@ private fun bubbleShape(isOut: Boolean, pos: ChatRow.Pos): RoundedCornerShape {
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun MessageBubble(
     message: WechatMessageEntity,
     pos: ChatRow.Pos,
     showSender: Boolean,
+    highlight: String = "",
+    onLongPress: () -> Unit = {},
     onMemo: () -> Unit,
     onCopy: () -> Unit,
     onDelete: () -> Unit,
@@ -316,7 +430,13 @@ private fun MessageBubble(
                     color = bubbleColor,
                     modifier = Modifier
                         .widthIn(max = maxBubble)
-                        .combinedClickable(onClick = {}, onLongClick = { menu = true }),
+                        .combinedClickable(
+                            onClick = {},
+                            onLongClick = {
+                                onLongPress()
+                                menu = true
+                            },
+                        ),
                 ) {
                     Column(Modifier.padding(horizontal = 13.dp, vertical = 9.dp)) {
                         if (typeLabel != null) {
@@ -329,7 +449,7 @@ private fun MessageBubble(
                         }
                         when {
                             message.content.isNotBlank() -> Text(
-                                text = message.content,
+                                text = highlighted(message.content, highlight),
                                 style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp, lineHeight = 21.sp),
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
@@ -341,25 +461,85 @@ private fun MessageBubble(
                         }
                     }
                 }
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Outlined.List, null, Modifier.size(18.dp)) },
-                        text = { Text("转备忘录") },
-                        onClick = { menu = false; onMemo() },
-                    )
-                    DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Outlined.ContentCopy, null, Modifier.size(18.dp)) },
-                        text = { Text("复制") },
-                        onClick = { menu = false; onCopy() },
-                    )
-                    HorizontalDivider()
-                    DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Outlined.Delete, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error) },
-                        text = { Text("删除", color = MaterialTheme.colorScheme.error) },
-                        onClick = { menu = false; onDelete() },
-                    )
+                if (menu) {
+                    ModalBottomSheet(onDismissRequest = { menu = false }) {
+                        // 先给上下文（谁·什么时候），再给动作：长按是为了「对这句话做点什么」，不是改设置
+                        Column(Modifier.padding(horizontal = 20.dp)) {
+                            Text(
+                                listOfNotNull(
+                                    message.sender.takeIf { it.isNotBlank() },
+                                    TimeFormat.clock(message.ts),
+                                ).joinToString(" · "),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                message.content.ifBlank { "（空消息）" },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = 4.dp),
+                            )
+                        }
+                        Column(Modifier.padding(top = 8.dp, bottom = 24.dp)) {
+                            SheetAction("转为备忘", Icons.AutoMirrored.Outlined.List) {
+                                menu = false
+                                onMemo()
+                            }
+                            SheetAction("复制这条", Icons.Outlined.ContentCopy) {
+                                menu = false
+                                onCopy()
+                            }
+                            SheetAction("删除", Icons.Outlined.Delete, danger = true) {
+                                menu = false
+                                onDelete()
+                            }
+                        }
+                    }
                 }
             }
         }
+    }
+}
+
+/** 命中的词用主题色垫底 + 加粗：不引入新颜色，深色浅色都稳 */
+private fun highlighted(content: String, query: String): androidx.compose.ui.text.AnnotatedString {
+    val q = query.trim()
+    if (q.isEmpty()) return androidx.compose.ui.text.AnnotatedString(content)
+    return buildAnnotatedString {
+        var start = 0
+        while (true) {
+            val i = content.indexOf(q, start, ignoreCase = true)
+            if (i < 0) {
+                append(content.substring(start))
+                break
+            }
+            append(content.substring(start, i))
+            withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(content.substring(i, i + q.length)) }
+            start = i + q.length
+        }
+    }
+}
+
+/** 底部动作面板的一行：图标 + 文案 + 整行可点 */
+@Composable
+private fun SheetAction(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    danger: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val tint = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 20.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(14.dp))
+        Text(label, color = tint, style = MaterialTheme.typography.bodyMedium)
     }
 }
