@@ -1,15 +1,15 @@
 {
-  "versionCode": 45,
-  "versionName": "1.77",
-  "apkUrl": "https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.77/app-release.apk",
+  "versionCode": 49,
+  "versionName": "1.81",
+  "apkUrl": "https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.81/app-release.apk",
   "apkUrls": [
-    "https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.77/app-release.apk",
-    "https://ghfast.top/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.77/app-release.apk",
-    "https://gh-proxy.com/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.77/app-release.apk",
-    "https://ghproxy.net/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.77/app-release.apk"
+    "https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.81/app-release.apk",
+    "https://ghfast.top/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.81/app-release.apk",
+    "https://gh-proxy.com/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.81/app-release.apk",
+    "https://ghproxy.net/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.81/app-release.apk"
   ],
-  "sha256": "4a7dde72f3dcf3f73e208cb2914dbc1b968ff3ea075651eb5eb76985f135d068",
-  "notes": "1.77：设置分区不再串页、共享 SettingsViewModel、授权返回刷新、Key 保存后清空、磨砂背景/卡片、主题三档选择、深链返回一次回一级。",
+  "sha256": "f3be238e0d9fa6f5c455bda08b31d4a91757d5a539e9991531b7f4d0ceafa9b3",
+  "notes": "1.81：修消息页后台轮询、Android 13+ 更新通知发不出、API 26/27 通知发送者取值、时间轴展开态刷新；新增 19 条 UI 测试；CI lint 转真门禁。",
   "minSdk": 26,
   "keyChange": false
 }
