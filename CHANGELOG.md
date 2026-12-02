@@ -1,3 +1,15 @@
+## 1.81 (2026-12-02) — 前端工程加固：后台轮询 / 首个 UI 测试 / Windows 测试修复（未发布）
+
+- **修复：消息页退到后台仍在每 5 秒查库**。原来是 `LaunchedEffect(Unit) { while (true) { delay(5_000); refreshCaptureState() } }`——`LaunchedEffect` 跟 composition 同生命周期，App 进后台、锁屏时 composition 不销毁，协程就一直跑；而采集状态靠系统回调更新，后台根本拿不到新值，纯耗电。改为 `PollWhileResumed`（`repeatOnLifecycle(RESUMED)`）：切走即取消，回前台立刻补一次。进页面的一次性动作（`ensureCaptureBound`、`refreshBriefPoints`）单独拆出，不再跟着轮询重复执行。
+- **新增：UI 测试基线（此前为 0）**。`DesignSystemUiTest` 用 Robolectric + Compose 测试规则跑在 JVM 内，不需要真机：覆盖 `AppCard`（有/无 onClick）、`PrimaryPill` / `GhostPill` / `TintedPill` / `GlowActionPill`、`FloatingGlassDock` 三档切换、`GlowOrb` 空态、`AlertGlassCard` 标题/副标题/操作。把这几个件的「点了有没有回调、文字在不在」钉死——所有页面都建在它们上面，Modifier 顺序一旦被改坏（可点区域被 content 盖住）会先红在这里。
+- **新增：`TimelineSummaryTest`**。时间轴折叠行「一句话」的取值优先级（建议 → 事项 → 会话要点 → 推荐 → 时间线 → 明天）、单行压平与 46 字截断、无内容时按状态给话（失败/跳过/生成中/新增 N 条）。这段逻辑决定用户第一眼看到什么，改错了页面不报错、只是每天都变废话。
+- **修复：Windows 上 `./gradlew testDebugUnitTest` 直接崩测试 JVM**。Robolectric 的 native SQLite 在 `SQLiteConnection.finalize()` 里对已释放连接再 `nativeClose`，触发 `EXCEPTION_ACCESS_VIOLATION`（崩在 Finalizer 线程，Java 侧 catch 不到）；单跑几个类没事，跑满全量必然 GC 到它。Windows 下改为按测试类 fork JVM 隔离（`forkEvery = 1`，堆 2g），Linux/CI 行为不变。
+- **清理**：`MainActivity` 移除 1.6 时代抽屉导航残留的 20 余个未使用 import（实际渲染早已走 `AppNavHost`）。
+- **修复：Android 13+ 关掉通知权限后，云端更新提示永远发不出来**。`CloudWorker` 直接 `notify()`，被系统拒绝后异常又被 `runCatching` 吞掉，表现是「每天在检查，但从不提示有新版本」。改为先查 `POST_NOTIFICATIONS` 与 `areNotificationsEnabled()`。
+- **修复：API 26/27 上读通知发送者有崩溃风险**。`Person#getName` 是 API 28 才有的；原实现靠一个运行时 `if` 兜住，但 lint 无法确认调用点安全。抽出 `@RequiresApi(28)` 的 `personName()`，版本判断留在调用处。
+- **修复：时间轴展开态可能不刷新**。`produceState` 在「折叠置空、展开再解析」的写法上被 lint 判为 `ProduceStateDoesNotAssignValue`，展开瞬间存在拿到空值的风险；改成 `remember + LaunchedEffect`，语义一致且不踩这个坑。
+- **lint 转正**：以上 3 个 error 清零后，CI 的 `lintDebug` 去掉 `continue-on-error`——从「跑一下看看」变成真门禁。
+- 测试：291 项全绿（含新增 19 项）；`lintDebug` 0 error。
 ## 1.80 (2026-11-30) — 明显度修复：告警能看见、按钮像能点、玻璃透得出光（仅前端）
 
 - **顶部告警重做**：废弃暗红底横幅（深色底上的暗红只比背景亮几级，读出来是装饰）。改为深玻璃底板 `#0C1219 @62%` + **左侧 3dp 发光竖条**（实色渐变 + 16dp 同色外发光），标题纯白 SemiBold、副标题 slate-300；操作只剩一个实心高亮「去开启」（橙红 `#FF5A47` + 16dp 光晕），删掉多余的「已开启，刷新」（状态每 5 秒自动刷新，不需要手点）。

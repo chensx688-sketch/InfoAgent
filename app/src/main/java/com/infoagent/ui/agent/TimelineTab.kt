@@ -207,17 +207,21 @@ fun TimelineTab(
                     }
                     itemsIndexed(slices, key = { _, slice -> slice.id }) { index, slice ->
                         val expanded = expandedId == slice.id
-                        // P1-3：JSON 解析放到 Default 线程并按内容缓存，重组/滚动不再重复解析
-                        val brief by produceState<Brief?>(
-                            initialValue = null,
-                            slice.id, slice.payloadJson, expanded,
-                        ) {
-                            value = if (expanded) {
+                        // P1-3：JSON 解析放到 Default 线程并按内容缓存，重组/滚动不再重复解析。
+                        // 这里用 remember + LaunchedEffect 而不是 produceState：后者在「折叠置空、
+                        // 展开再解析」的写法上会被 lint 判为 ProduceStateDoesNotAssignValue（误报），
+                        // 两者语义一致，选不会被误判的那个。
+                        val briefState = remember(slice.id, slice.payloadJson, expanded) {
+                            mutableStateOf<Brief?>(null)
+                        }
+                        LaunchedEffect(slice.id, slice.payloadJson, expanded) {
+                            briefState.value = if (expanded) {
                                 withContext(Dispatchers.Default) { vm.briefOf(slice) }
                             } else {
                                 null
                             }
                         }
+                        val brief = briefState.value
                         // 折叠行的一句话：同样在后台算，首帧先显示状态兜底文案
                         val summary by produceState(
                             initialValue = TimelineSummary.fallback(slice),

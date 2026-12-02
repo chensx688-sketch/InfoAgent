@@ -156,18 +156,21 @@ class NotifyCaptureService : NotificationListenerService() {
             val b = item as? Bundle ?: return@mapNotNull null
             val text = b.getCharSequence("text")?.toString()?.takeIf { it.isNotBlank() }
                 ?: return@mapNotNull null
-            val sender = run {
-                val person = if (Build.VERSION.SDK_INT >= 28) {
-                    b.getParcelable("sender_person") as? Person
-                } else {
-                    null
-                }
-                person?.name?.toString() ?: b.getCharSequence("sender")?.toString()
-            }?.toString()?.takeIf { it.isNotBlank() }
+            // sender_person（Person）是 API 28 才有的；老系统只有 sender 字符串。
+            // 单独抽成带 @RequiresApi 的函数，lint 才能确认调用点确实做了版本判断。
+            val sender = (if (Build.VERSION.SDK_INT >= 28) personName(b) else null)
+                ?.toString()?.takeIf { it.isNotBlank() }
+                ?: b.getCharSequence("sender")?.toString()?.takeIf { it.isNotBlank() }
             val time = b.getLong("time", 0L).takeIf { it > 0L } ?: fallbackTs
             RawMessage(sender = sender, text = text, time = time)
         }.sortedBy { it.time }
     }
+
+    /** 只在 API 28+ 调用（调用点已判版本）；Person#getName 本身也是 28 才有的 */
+    @androidx.annotation.RequiresApi(28)
+    @Suppress("DEPRECATION")
+    private fun personName(b: Bundle): CharSequence? =
+        (b.getParcelable("sender_person") as? Person)?.name
 
     private fun writeOutcome(outcome: String) {
         state(this).edit().putString(KEY_LAST_OUTCOME, outcome).apply()

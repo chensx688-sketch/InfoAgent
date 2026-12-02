@@ -72,6 +72,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.infoagent.data.db.WechatMessageEntity
 import com.infoagent.ui.theme.WeChatGreen
 import com.infoagent.ui.util.TimeFormat
+import com.infoagent.ui.util.PollWhileResumed
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -111,16 +112,13 @@ fun MessagesScreen(vm: MessagesViewModel = viewModel()) {
     val convPoints by vm.convPoints.collectAsState()
     val focusPeers by vm.focusPeers.collectAsState()
 
+    // 一次性动作：只在进页面时做，别跟着轮询反复跑
     androidx.compose.runtime.LaunchedEffect(Unit) {
-        vm.refreshCaptureState()
         vm.refreshBriefPoints()
         vm.ensureCaptureBound()
-        // 页面可见时每 5 秒刷新一次真实绑定状态与今日入库数
-        while (true) {
-            kotlinx.coroutines.delay(5_000)
-            vm.refreshCaptureState()
-        }
     }
+    // 采集状态每 5 秒对齐一次；只在 RESUMED 时轮询，退到后台就停（原来会一直在后台查库）
+    PollWhileResumed(intervalMs = 5_000L) { vm.refreshCaptureState() }
 
     var selectedPeer by rememberSaveable { mutableStateOf<String?>(null) }
     // 切 Tab 再回来要保住搜索态（配合 MainActivity 的 SaveableStateHolder）

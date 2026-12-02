@@ -38,8 +38,9 @@ jobs:
         if: steps.unit.outcome == 'failure'
         run: ./gradlew testDebugUnitTest --no-daemon
 
-      - name: Lint (non-blocking)
-        continue-on-error: true
+      # 1.81 起 lint 的 3 个 error 清零（CloudWorker 通知权限 / Person API 28 / produceState），
+      # 所以从「跑一下看看」改成门禁：再出现 error 说明真的引入了新问题。
+      - name: Lint
         run: ./gradlew lintDebug --no-daemon
 
       - name: Assemble debug
