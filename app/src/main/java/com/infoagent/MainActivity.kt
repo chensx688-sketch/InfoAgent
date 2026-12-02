@@ -65,8 +65,29 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
         com.infoagent.ui.theme.ThemeMode.init(this)
+        val initialDark = when (com.infoagent.ui.theme.ThemeMode.mode.value) {
+            com.infoagent.ui.theme.ThemeMode.LIGHT -> false
+            com.infoagent.ui.theme.ThemeMode.DARK -> true
+            else -> (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+                android.content.res.Configuration.UI_MODE_NIGHT_YES
+        }
+        // 冷启动窗口背景跟随应用主题，避免深色模式先闪一帧白屏
+        window.setBackgroundDrawable(
+            android.graphics.drawable.ColorDrawable(if (initialDark) 0xFF05070B.toInt() else 0xFFF7F8FB.toInt()),
+        )
+        enableEdgeToEdge(
+            statusBarStyle = if (initialDark) {
+                androidx.activity.SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+            } else {
+                androidx.activity.SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
+            },
+            navigationBarStyle = if (initialDark) {
+                androidx.activity.SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+            } else {
+                androidx.activity.SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
+            },
+        )
         startRouteState.value = routeOf(intent)
         deepLinkState.value = deepLinkOf(intent)
         // 联调入口（仅 DEBUG）：发一条带岛装饰的通知，验证不会出现第二条
@@ -95,6 +116,22 @@ class MainActivity : ComponentActivity() {
                 1 -> false
                 2 -> true
                 else -> androidx.compose.foundation.isSystemInDarkTheme()
+            }
+            androidx.compose.runtime.LaunchedEffect(dark) {
+                val controller = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
+                controller.isAppearanceLightStatusBars = !dark
+                controller.isAppearanceLightNavigationBars = !dark
+                window.setBackgroundDrawable(
+                    android.graphics.drawable.ColorDrawable(if (dark) 0xFF05070B.toInt() else 0xFFF7F8FB.toInt()),
+                )
+            }
+            androidx.compose.runtime.LaunchedEffect(dark) {
+                val controller = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
+                controller.isAppearanceLightStatusBars = !dark
+                controller.isAppearanceLightNavigationBars = !dark
+                window.setBackgroundDrawable(
+                    android.graphics.drawable.ColorDrawable(if (dark) 0xFF05070B.toInt() else 0xFFF7F8FB.toInt()),
+                )
             }
             InfoAgentTheme(darkTheme = dark) {
                 val context = LocalContext.current
@@ -141,6 +178,8 @@ fun InfoAgentAppUi(
 ) {
     com.infoagent.ui.nav.AppNavHost(startRoute = initialRoute, deepLink = deepLink)
 }
+
+
 
 
 

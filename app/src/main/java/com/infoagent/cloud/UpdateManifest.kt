@@ -92,18 +92,17 @@ object ManifestSources {
     const val REPO = "chensx688-sketch/InfoAgent"
     const val PATH = "cloud/update.json"
 
-    // 顺序=实际可用性优先：raw 在多数桌面网络可达，jsDelivr 移动网/国内更好，
-    // 最后兜底走加速前缀（实测可用）。任一个通就停止，所以顺序直接影响等待时间。
+    // 顺序=实际可用性优先：raw 直连最可信，其次加速前缀。
+    // 不放 jsDelivr：它有最长 12 小时缓存，会读到旧清单导致“永远已是最新”。
     val defaults: List<String> = listOf(
         "https://raw.githubusercontent.com/$REPO/main/$PATH",
-        "https://cdn.jsdelivr.net/gh/$REPO@main/$PATH",
         "https://ghfast.top/https://raw.githubusercontent.com/$REPO/main/$PATH",
     )
 
     val default: String get() = defaults.first()
 
     /**
-     * 仓库转私有后：jsDelivr / 加速前缀都读不到私有内容，只能直连 raw，
+     * 仓库转私有后：加速前缀读不到私有内容，只能直连 raw，
      * 且必须带 `Authorization`（只读令牌）。
      */
     fun forPrivateRepo(): List<String> = listOf(defaults.first())

@@ -52,7 +52,7 @@ object ChatRows {
                 prev.direction == m.direction &&
                 (!isGroup || prev.sender == m.sender) &&
                 m.ts - prev.ts <= CLUSTER_GAP_MS
-            if (sameCluster) current!!.add(m) else clusters.add(mutableListOf(m))
+            if (sameCluster && current != null) current.add(m) else clusters.add(mutableListOf(m))
         }
 
         val rows = mutableListOf<ChatRow>()

@@ -88,8 +88,8 @@ private fun DockTab(item: DockItem, selected: Boolean, onClick: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     val accent = MaterialTheme.colorScheme.primary
     // 未选中必须是 slate-400 级(#9CA9BD)：再暗就"看不清"，等于告诉用户这个 Tab 不可用
-    val idle = com.infoagent.ui.theme.TextMuted
-    val active = com.infoagent.ui.theme.TextSecondary
+    val idle = MaterialTheme.colorScheme.onSurfaceVariant
+    val active = MaterialTheme.colorScheme.onSurface
     val tint by animateColorAsState(
         targetValue = if (selected) active else idle,
         animationSpec = Motion.color,

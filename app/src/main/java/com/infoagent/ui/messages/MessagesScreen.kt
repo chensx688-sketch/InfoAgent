@@ -409,18 +409,18 @@ private fun CaptureStatusCard(
                     Text(
                         "采集正常",
                         style = MaterialTheme.typography.labelLarge,
-                        color = com.infoagent.ui.theme.TextMuted,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(Modifier.weight(1f))
                     Text(
                         "今日 $todayCount",
                         style = MaterialTheme.typography.labelSmall,
-                        color = com.infoagent.ui.theme.TextMuted,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Icon(
                         Icons.Outlined.ExpandMore,
                         contentDescription = "展开采集详情",
-                        tint = com.infoagent.ui.theme.TextMuted,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(16.dp),
                     )
                 }
@@ -440,15 +440,15 @@ private fun CaptureStatusCard(
                 Text(
                     "最近入库 " + (if (lastIngestAt > 0L) TimeFormat.listTime(lastIngestAt) else "—"),
                     style = MaterialTheme.typography.labelSmall,
-                    color = com.infoagent.ui.theme.TextMuted,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.width(10.dp))
-                Text("·", style = MaterialTheme.typography.labelSmall, color = com.infoagent.ui.theme.TextMuted)
+                Text("·", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.width(10.dp))
                 Text(
                     "今日 $todayCount 条",
                     style = MaterialTheme.typography.labelSmall,
-                    color = com.infoagent.ui.theme.TextMuted,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.weight(1f))
                 if (normal) {
@@ -456,7 +456,7 @@ private fun CaptureStatusCard(
                         Icon(
                             Icons.Outlined.ExpandLess,
                             contentDescription = "收起",
-                            tint = com.infoagent.ui.theme.TextMuted,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(16.dp),
                         )
                     }
@@ -839,6 +839,7 @@ private fun ImportDialog(onDismiss: () -> Unit, onImport: (String) -> Unit) {
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )
 }
+
 
 
 

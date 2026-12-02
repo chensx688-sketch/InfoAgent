@@ -25,7 +25,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.infoagent.ui.theme.TextSecondary
 
 /**
  * 告警玻璃卡：**左侧一条发光的竖条 + 高对比文字**。
@@ -88,7 +87,7 @@ fun AlertGlassCard(
                     Text(
                         it,
                         style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 Spacer(Modifier.height(10.dp))
@@ -97,3 +96,4 @@ fun AlertGlassCard(
         }
     }
 }
+
