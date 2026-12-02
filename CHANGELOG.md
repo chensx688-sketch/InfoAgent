@@ -1,4 +1,4 @@
-## 1.81 (2026-12-02) — 前端工程加固：后台轮询 / 首个 UI 测试 / Windows 测试修复（未发布）
+## 1.81 (2026-12-02) — 前端工程加固：后台轮询 / 首个 UI 测试 / Windows 测试修复（已发布）
 
 - **修复：消息页退到后台仍在每 5 秒查库**。原来是 `LaunchedEffect(Unit) { while (true) { delay(5_000); refreshCaptureState() } }`——`LaunchedEffect` 跟 composition 同生命周期，App 进后台、锁屏时 composition 不销毁，协程就一直跑；而采集状态靠系统回调更新，后台根本拿不到新值，纯耗电。改为 `PollWhileResumed`（`repeatOnLifecycle(RESUMED)`）：切走即取消，回前台立刻补一次。进页面的一次性动作（`ensureCaptureBound`、`refreshBriefPoints`）单独拆出，不再跟着轮询重复执行。
 - **新增：UI 测试基线（此前为 0）**。`DesignSystemUiTest` 用 Robolectric + Compose 测试规则跑在 JVM 内，不需要真机：覆盖 `AppCard`（有/无 onClick）、`PrimaryPill` / `GhostPill` / `TintedPill` / `GlowActionPill`、`FloatingGlassDock` 三档切换、`GlowOrb` 空态、`AlertGlassCard` 标题/副标题/操作。把这几个件的「点了有没有回调、文字在不在」钉死——所有页面都建在它们上面，Modifier 顺序一旦被改坏（可点区域被 content 盖住）会先红在这里。
@@ -28,7 +28,7 @@
 - **空状态**：去掉扁平剪贴板图标，换成发光玻璃球；主操作用近白实心药丸（深色底上最高对比不是蓝色），次操作用玻璃描边。
 - **其他对齐**：顶部栏改小字号 Medium + 收紧字距、透明容器；Tab 行/Memory 卡/Onboarding 卡容器改透明（不透明底会把磨砂背景切成两段）；会话气泡改玻璃（收到白 6% / 发出强调色 16%）；头像色板换成低饱和灰蓝/青/沙/玫瑰，避免彩色压过玻璃；列表置顶段与图钉沿用 1.78 逻辑。
 - 测试：272 项全绿。设计走查用离线渲染脚本（Robolectric `decorView.draw`）出过一张版面图，因 NATIVE 图形在全量套件下会崩 JVM，未随仓库提交，产物见 `E:\1129pro\InfoAgent-1.79-design-board.png`。
-## 1.78 (2026-11-30) — 会话置顶 / 搜索上下文 / 复制整天 / 快捷反应（未发布）
+## 1.78 (2026-11-30) — 会话置顶 / 搜索上下文 / 复制整天 / 快捷反应（已发布）
 
 - **会话置顶（DB v13）**：`conversation` 加 `pinned` 列 + `MIGRATION_12_13`（`NOT NULL DEFAULT 0`，导入/回收站是裸 SQL 插入，必须在建表语句里给默认值）；长按会话 →「置顶会话」；置顶的会话固定在最上方一段，**不参与「今天/昨天/更早」分组**（否则点在「更早」组里的会话会沉到列表最底）；名字前显示图钉。导出/导入/回收站都带上 `pinned`，老备份缺列按未置顶处理。
 - **搜索结果带上下文**：每条命中显示**上一句 + 命中句 + 下一句**（上下文压暗一行），判断「当时在聊什么」不用再点进去。新增 `MessageDao.messageBefore/messageAfter`（按 `peer_id,ts,id` 定位）。
