@@ -14,6 +14,9 @@ interface MemoNotifier {
 
     /** 整理出新备忘后，由外层决定是否/如何展示 */
     suspend fun onMemoCreated(memoId: Long, count: Int, conversation: String)
+
+    /** 带明确时间的新备忘，由外层调度闹钟提醒 */
+    suspend fun scheduleReminder(memoId: Long, title: String, fireAt: Long) {}
 }
 
 /** 进程内注入点：只在 Application 初始化一次，避免领域层持有 Context/实现类 */

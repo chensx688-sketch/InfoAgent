@@ -156,8 +156,12 @@ class AutoMemoPipeline(
                 }
             }
             .maxOrNull() ?: 0L
+        val muted = runCatching { db.messageDao().mutedPeers().toSet() }.getOrElse { emptySet() }
         return db.messageDao().messagesAfterId(lastMax, limit).filter {
-            it.msgType !in setOf("folded", "system") && it.recalled != 1L
+            it.msgType !in setOf("folded", "system") &&
+                it.recalled != 1L &&
+                it.peerId !in muted &&
+                !com.infoagent.capture.NoiseFilter.isNoise(it.peerName, it.content)
         }
     }
 

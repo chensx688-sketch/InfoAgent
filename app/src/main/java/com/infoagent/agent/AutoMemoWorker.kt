@@ -28,10 +28,19 @@ class AutoMemoWorker(context: Context, params: WorkerParameters) : CoroutineWork
         return when (outcome) {
             is AutoMemoPipeline.Outcome.Created -> {
                 runCatching {
-                    val memo = db.memoDao().list(
+                    val tempMemos = db.memoDao().list(
                         com.infoagent.data.util.DayBoundary.today(),
                         "TEMP",
-                    ).lastOrNull { it.id == outcome.memoIds.first() }
+                    )
+                    val createdIds = outcome.memoIds.toSet()
+                    tempMemos.filter { it.id in createdIds && it.assignedTime != null }.forEach { m ->
+                        MemoNotifierHolder.current?.scheduleReminder(
+                            m.id,
+                            m.text,
+                            m.assignedTime!!,
+                        )
+                    }
+                    val memo = tempMemos.lastOrNull { it.id == outcome.memoIds.first() }
                     val conv = memo?.sourceConv ?: "微信"
                     // 展示细节（渠道/通知/岛）交给外层实现，agent 不再依赖 island/remind
                     MemoNotifierHolder.current?.onMemoCreated(

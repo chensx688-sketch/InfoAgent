@@ -5,7 +5,10 @@
 - **版本号**：改为语义化 **1.9.0 / code 50**，避免 1.81→1.90 的字符串比较歧义。
 - **OTA**：清单源移除 jsDelivr（最长 12 小时缓存会读到旧清单），保留 raw + ghfast。
 - **健壮性**：`ChatRows` 的 `current!!` 改为安全调用。
-- 本版未打包发 Release。
+- **自动整理**：跳过被静音会话与 `NoiseFilter` 噪声；整理出的带时间备忘自动排到点提醒；自动整理移入 agent_lock，与简报串行。
+- **引导页**：改为 4 步玻璃卡（欢迎 / 权限 / API / 就绪），API 高级项折叠、可跳过，权限返回自动刷新。
+- **浅色玻璃**：告警卡、骨架屏、备忘进度卡、消息气泡补齐浅色模式。
+- **文案**：采集异常提示统一为「信息小agent」。
 ## 1.81 (2026-12-02) — 前端工程加固：后台轮询 / 首个 UI 测试 / Windows 测试修复（已发布）
 
 - **修复：消息页退到后台仍在每 5 秒查库**。原来是 `LaunchedEffect(Unit) { while (true) { delay(5_000); refreshCaptureState() } }`——`LaunchedEffect` 跟 composition 同生命周期，App 进后台、锁屏时 composition 不销毁，协程就一直跑；而采集状态靠系统回调更新，后台根本拿不到新值，纯耗电。改为 `PollWhileResumed`（`repeatOnLifecycle(RESUMED)`）：切走即取消，回前台立刻补一次。进页面的一次性动作（`ensureCaptureBound`、`refreshBriefPoints`）单独拆出，不再跟着轮询重复执行。
@@ -528,6 +531,7 @@
 - 阶段 2 进行中：24 表 Room 实体（@ColumnInfo 蛇形列名=§7 DDL）、五大 DAO、MessageFtsStore（应用层 bigram 写入，P0-1）、DedupKeys/DayBoundary、P2-19 资产（time_patterns/memory_synonyms/qq_parse_cases）、JVM+Robolectric 单测基建。
 - 有意延迟（随对应阶段随类声明，避免空类占位）：NotificationListener / Worker / 前台服务等组件声明。
 - 图标暂用 vector drawable（阶段 9 更换正式图标）。
+
 
 
 

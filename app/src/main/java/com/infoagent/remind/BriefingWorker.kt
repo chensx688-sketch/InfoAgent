@@ -31,13 +31,6 @@ class BriefingWorker(context: Context, params: WorkerParameters) : CoroutineWork
         val settings = SettingsRepository(applicationContext)
         val client = OpenAiCompatibleClient()
 
-        // 简报前先跑一次自动整理（失败不阻塞简报；补跑时跳过）
-        if (!catchUp) {
-            runCatching {
-                AutoMemoPipeline(db, client, { settings.config() }).run()
-            }
-        }
-
         val scheduled = db.scheduleDao().latestUnfired("BRIEF_$window")
         // A8：expectedAt 取「该窗口的计划时点」，而不是 now —— 否则补发标记永远不会出现
         val slot = BriefingPrefs.slots(applicationContext).firstOrNull { it.window == window }
@@ -63,9 +56,22 @@ class BriefingWorker(context: Context, params: WorkerParameters) : CoroutineWork
                 )
             },
         ).withEnricher(com.infoagent.enrich.ContextEnricher.forApp(db, applicationContext))
-        // B2：与自动整理共用 agent_lock；拿不到锁则等下一轮（避免并发调用抢配额）
+        // B2：与自动整理共用 agent_lock；把自动整理也收进同一把锁内，避免并发竞争 API 与消息批次
         val owner = "brief-" + java.util.UUID.randomUUID()
         val run = com.infoagent.data.util.AgentLockGuard.withLock(db, owner, com.infoagent.data.util.AgentLockGuard.BRIEF) {
+            if (!catchUp) {
+                runCatching {
+                    val autoOutcome = AutoMemoPipeline(db, client, { settings.config() }).run()
+                    if (autoOutcome is AutoMemoPipeline.Outcome.Created) {
+                        val createdIds = autoOutcome.memoIds.toSet()
+                        db.memoDao().list(com.infoagent.data.util.DayBoundary.today(), "TEMP")
+                            .filter { it.id in createdIds && it.assignedTime != null }
+                            .forEach { m ->
+                                ReminderScheduler.schedule(applicationContext, m.id, m.text, m.assignedTime!!)
+                            }
+                    }
+                }
+            }
             pipeline.generateSlice(window)
         } ?: return Result.retry()
         val now = System.currentTimeMillis()

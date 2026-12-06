@@ -68,6 +68,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.infoagent.data.db.MemoItemEntity
+import com.infoagent.ui.design.GlassPill
+import com.infoagent.ui.design.GlassSurface
+import com.infoagent.ui.design.Radius
 import com.infoagent.ui.util.TimeFormat
 import com.infoagent.ui.theme.AiGradientEnd
 import com.infoagent.ui.theme.AiGradientStart
@@ -238,7 +241,8 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
                         onDelete = { vm.delete(item.id) },
                         onMoveUp = { vm.moveUp(item.id) },
                         onMoveDown = { vm.moveDown(item.id) },
-                        onUpgrade = { vm.promoteToStage(item.id) },
+                        onUpgrade = { vm.upgrade(item.id) },
+                        onPromoteToStage = { vm.promoteToStage(item.id) },
                         timeLabel = vm.timeText(item.assignedTime),
                         onDragStep = { delta ->
                             if (delta < 0 && index > 0) vm.moveUp(item.id)
@@ -344,16 +348,18 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
 private fun TodayProgressCard(done: Int, total: Int, temp: Int) {
     val ratio = if (total == 0) 0f else done.toFloat() / total
     val animatedRatio by animateFloatAsState(ratio, spring(stiffness = 300f), label = "ratio")
-    Card(
+    GlassSurface(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
         shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+        strong = true,
+        shadow = 12.dp,
     ) {
         Column(
             Modifier
                 .background(
-                    Brush.linearGradient(listOf(AiGradientStart, AiGradientEnd)),
-                    RoundedCornerShape(20.dp),
+                    Brush.linearGradient(
+                        listOf(AiGradientStart.copy(alpha = 0.78f), AiGradientEnd.copy(alpha = 0.78f)),
+                    ),
                 )
                 .fillMaxWidth()
                 .padding(18.dp),
@@ -398,7 +404,7 @@ private fun SectionHeader(title: String, subtitle: String, onAdd: () -> Unit) {
             Text(subtitle, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         IconButton(onClick = onAdd) {
-            Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)) {
+            GlassPill(shape = RoundedCornerShape(14.dp), strong = true) {
                 Icon(
                     Icons.Outlined.Add,
                     contentDescription = "添加",

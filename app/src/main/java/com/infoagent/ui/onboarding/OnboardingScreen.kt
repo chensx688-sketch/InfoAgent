@@ -10,23 +10,18 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Shield
-import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -36,15 +31,24 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.infoagent.capture.NotificationAccess
 import com.infoagent.data.settings.SettingsRepository
+import com.infoagent.ui.design.FrostedBackground
+import com.infoagent.ui.design.GhostPill
+import com.infoagent.ui.design.GlassSurface
+import com.infoagent.ui.design.GlowOrb
+import com.infoagent.ui.design.PrimaryPill
+import com.infoagent.ui.design.Space
 import kotlinx.coroutines.launch
 
 /**
- * 首启向导（§5）：欢迎 → 通知使用权 → API 设置 → 完成。
+ * 首启向导（§5）：欢迎 → 通知使用权 → 连接智能大脑 → 就绪。
  * 完成状态记 DataStore，之后不再出现。
  */
 @Composable
@@ -59,111 +63,170 @@ fun OnboardingScreen(onDone: () -> Unit) {
     var apiKey by remember { mutableStateOf("") }
     var saveError by remember { mutableStateOf<String?>(null) }
 
-    Column(
-        Modifier.fillMaxSize().padding(24.dp).verticalScroll(rememberScrollState()),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Spacer(Modifier.height(24.dp))
-        Text("信息小agent", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
-        Text("第 ${step + 1} / 3 步", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.height(20.dp))
-
-        when (step) {
-            0 -> StepWelcome()
-            1 -> StepPermission(granted) { NotificationAccess.openSettings(context) }
-            2 -> StepApi(
-                baseUrl = baseUrl,
-                model = model,
-                apiKey = apiKey,
-                error = saveError,
-                onBaseUrl = { baseUrl = it },
-                onModel = { model = it },
-                onKey = { apiKey = it },
-                onSave = {
-                    scope.launch {
-                        saveError = settings.saveApi(baseUrl, "/chat/completions", model, 0.3, 2048, apiKey)
-                        if (saveError == null) step = 2
-                    }
-                },
-            )
-            else -> StepDone()
-        }
-
-        Spacer(Modifier.height(24.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (step > 0) {
-                OutlinedButton(onClick = { step-- }, modifier = Modifier.weight(1f)) { Text("上一步") }
-            }
-            when (step) {
-                0 -> Button(onClick = {
-                    // 授权与否都能继续：没权限也能手动导入，不能把人堵在这一屏
-                    granted = NotificationAccess.isGranted(context)
-                    step = 1
-                }, modifier = Modifier.weight(1f)) { Text(if (granted) "已开启，下一步" else "下一步") }
-                2 -> Button(onClick = {
-                    scope.launch {
-                        settings.markOnboarded()
-                        onDone()
-                    }
-                }, modifier = Modifier.weight(1f)) { Text("开始使用") }
-                else -> Button(onClick = { step++ }, modifier = Modifier.weight(1f)) { Text("下一步") }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                granted = NotificationAccess.isGranted(context)
             }
         }
-        Spacer(Modifier.height(12.dp))
-        if (step == 0 && !granted) {
-            TextButton(onClick = { granted = NotificationAccess.isGranted(context) }) { Text("我已开启，刷新状态") }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    FrostedBackground {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .padding(horizontal = Space.xl, vertical = Space.xl)
+                .verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Spacer(Modifier.height(Space.lg))
+            Text("信息小agent", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(Space.xs))
             Text(
-                "没有通知使用权也能用：消息页可手动导入聊天记录。",
+                "第 ${step + 1} / 4 步",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(Space.xl))
+
+            when (step) {
+                0 -> StepWelcome()
+                1 -> StepPermission(granted) { NotificationAccess.openSettings(context) }
+                2 -> StepApi(
+                    baseUrl = baseUrl,
+                    model = model,
+                    apiKey = apiKey,
+                    error = saveError,
+                    onBaseUrl = { baseUrl = it },
+                    onModel = { model = it },
+                    onKey = { apiKey = it },
+                    onSave = {
+                        scope.launch {
+                            saveError = settings.saveApi(baseUrl, "/chat/completions", model, 0.3, 2048, apiKey)
+                            if (saveError == null) step = 3
+                        }
+                    },
+                )
+                else -> StepDone()
+            }
+
+            Spacer(Modifier.height(Space.xl))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.md)) {
+                if (step > 0) {
+                    GhostPill(
+                        text = "上一步",
+                        modifier = Modifier.weight(1f),
+                        onClick = { step-- },
+                    )
+                }
+                when (step) {
+                    0 -> PrimaryPill(
+                        text = "开始配置",
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            granted = NotificationAccess.isGranted(context)
+                            step = 1
+                        },
+                    )
+                    2 -> GhostPill(
+                        text = "先跳过，稍后再填",
+                        modifier = Modifier.weight(1f),
+                        onClick = { step = 3 },
+                    )
+                    3 -> PrimaryPill(
+                        text = "开始使用",
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            scope.launch {
+                                settings.markOnboarded()
+                                onDone()
+                            }
+                        },
+                    )
+                    else -> PrimaryPill(
+                        text = if (granted) "已开启，下一步" else "下一步",
+                        modifier = Modifier.weight(1f),
+                        onClick = { step++ },
+                    )
+                }
+            }
+            Spacer(Modifier.height(Space.md))
+            if (step == 1 && !granted) {
+                TextButton(onClick = { granted = NotificationAccess.isGranted(context) }) {
+                    Text("我已开启，刷新状态")
+                }
+                Text(
+                    "暂时不开也能用：进软件后可以在「消息」页手动粘贴导入聊天记录。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.height(Space.md))
+            Text(
+                "所有消息与备忘只存在你的手机本机，不会上传到任何第三方账号。",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        Spacer(Modifier.height(12.dp))
-        Text(
-            "数据只存在本机；调用你配置的 API 时才会发送必要正文。",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
     }
 }
 
 @Composable
 private fun StepWelcome() {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.height(48.dp))
-        Spacer(Modifier.height(12.dp))
-        Text(
-            "把微信里散落的消息、你自己的每日必做与临时事件，\n交给 Agent 整理成早/午/晚三段可执行简报。",
-            style = MaterialTheme.typography.bodyLarge,
-        )
-        Spacer(Modifier.height(12.dp))
-        Text(
-            "· 消息静默入库，不打扰你\n· AI 自动把「有事情」的消息整理成待办\n· 关键时间准点提醒，尽量进系统灵动岛",
-            style = MaterialTheme.typography.bodyMedium,
-        )
+    GlassSurface(modifier = Modifier.fillMaxWidth(), strong = true, shadow = 12.dp) {
+        Column(Modifier.padding(Space.xl), horizontalAlignment = Alignment.CenterHorizontally) {
+            GlowOrb(size = 72.dp, breathe = false)
+            Spacer(Modifier.height(Space.lg))
+            Text(
+                "我是住在你手机里的小助理",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Medium,
+            )
+            Spacer(Modifier.height(Space.sm))
+            Text(
+                "默默帮你收好微信重要消息，定时整理成一份清爽报告，顺手把要办的事放进备忘并到点提醒你。",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(Space.md))
+            Text(
+                "· 微信消息静默整理，不打扰你\n· 每天早 / 午 / 晚准点递上一份简报\n· 聊到要办的事，自动记进备忘并设好提醒",
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
     }
 }
 
 @Composable
 private fun StepPermission(granted: Boolean, onOpen: () -> Unit) {
-    Card(shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.Transparent)) {
-        Column(Modifier.padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(Icons.Outlined.NotificationsActive, contentDescription = null, modifier = Modifier.height(40.dp))
-            Spacer(Modifier.height(10.dp))
-            Text("开启通知使用权", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            Text(
-                "在系统设置里找到「信息小agent」并允许读取通知。\n我们只读取微信/QQ 的通知文本，用于入库与整理。",
-                style = MaterialTheme.typography.bodySmall,
+    GlassSurface(modifier = Modifier.fillMaxWidth(), strong = true, shadow = 12.dp) {
+        Column(Modifier.padding(Space.xl), horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(
+                Icons.Outlined.NotificationsActive,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.height(40.dp),
             )
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(Space.md))
+            Text("开启通知读取权限", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(Space.sm))
+            Text(
+                "1. 点下面按钮，在系统列表里找到「信息小agent」并打开开关。\n2. 记得在微信「设置 → 新消息通知」里打开「通知显示消息详情」，否则小助理只能看到「收到一条消息」。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(Space.lg))
             if (granted) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Outlined.Check, contentDescription = null)
+                    Icon(Icons.Outlined.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                     Spacer(Modifier.width(6.dp))
-                    Text("已开启", color = MaterialTheme.colorScheme.primary)
+                    Text("权限已开启", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Medium)
                 }
             } else {
-                OutlinedButton(onClick = onOpen) { Text("去系统设置开启") }
+                GhostPill(text = "去系统设置开启", onClick = onOpen)
             }
         }
     }
@@ -180,53 +243,75 @@ private fun StepApi(
     onKey: (String) -> Unit,
     onSave: () -> Unit,
 ) {
-    Column(Modifier.fillMaxWidth()) {
-        Text("接入 Agent 的 API（OpenAI 兼容）", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-        Text("Key 用系统 Keystore 加密保存在本机，不会上传。", style = MaterialTheme.typography.labelSmall)
-        OutlinedTextField(
-            value = baseUrl,
-            onValueChange = onBaseUrl,
-            label = { Text("接口地址") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
-        )
-        OutlinedTextField(
-            value = model,
-            onValueChange = onModel,
-            label = { Text("模型名") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-        )
-        OutlinedTextField(
-            value = apiKey,
-            onValueChange = onKey,
-            label = { Text("API Key") },
-            singleLine = true,
-            visualTransformation = PasswordVisualTransformation(),
-            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-        )
-        error?.let {
-            Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
+    var showAdvanced by remember { mutableStateOf(false) }
+    GlassSurface(modifier = Modifier.fillMaxWidth(), strong = true, shadow = 12.dp) {
+        Column(Modifier.padding(Space.xl)) {
+            Text("连接智能大脑（可选）", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(Space.xs))
+            Text(
+                "填入密钥后，小助理就能自动帮你总结报告、提取待办；密钥加密存在手机本机。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedTextField(
+                value = apiKey,
+                onValueChange = onKey,
+                label = { Text("智能服务密钥（API Key）") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth().padding(top = Space.md),
+            )
+            TextButton(onClick = { showAdvanced = !showAdvanced }) {
+                Text(if (showAdvanced) "收起高级选项" else "高级选项（默认 DeepSeek，一般不用改）")
+            }
+            if (showAdvanced) {
+                OutlinedTextField(
+                    value = baseUrl,
+                    onValueChange = onBaseUrl,
+                    label = { Text("服务地址") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().padding(top = Space.xs),
+                )
+                OutlinedTextField(
+                    value = model,
+                    onValueChange = onModel,
+                    label = { Text("模型名称") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().padding(top = Space.sm),
+                )
+            }
+            error?.let {
+                Spacer(Modifier.height(Space.xs))
+                Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
+            }
+            Spacer(Modifier.height(Space.md))
+            PrimaryPill(
+                text = "保存并继续",
+                modifier = Modifier.fillMaxWidth(),
+                onClick = onSave,
+            )
         }
-        Button(onClick = onSave, modifier = Modifier.fillMaxWidth().padding(top = 12.dp)) { Text("保存并继续") }
-        Text(
-            "也可以先跳过，稍后在 Agent 页「设置」里填。",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = 6.dp),
-        )
     }
 }
 
 @Composable
 private fun StepDone() {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Icon(Icons.Outlined.Shield, contentDescription = null, modifier = Modifier.height(40.dp))
-        Spacer(Modifier.height(10.dp))
-        Text("就绪", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-        Text(
-            "默认每天 10:00 / 13:30 / 22:00 自动生成简报；\n消息页可手动导入、备忘页可随时记一笔。",
-            style = MaterialTheme.typography.bodyMedium,
-        )
+    GlassSurface(modifier = Modifier.fillMaxWidth(), strong = true, shadow = 12.dp) {
+        Column(Modifier.padding(Space.xl), horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(
+                Icons.Outlined.Shield,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.height(40.dp),
+            )
+            Spacer(Modifier.height(Space.md))
+            Text("小助理已就位", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(Space.sm))
+            Text(
+                "默认每天 10:00 / 13:30 / 22:00 定时为你整理一份简报；\n随时也可以在「消息」页手动导入，在「备忘」页记一笔。",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }

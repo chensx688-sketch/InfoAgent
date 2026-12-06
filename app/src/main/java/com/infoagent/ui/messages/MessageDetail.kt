@@ -82,6 +82,7 @@ import androidx.compose.material.icons.outlined.List
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.clickable
@@ -448,11 +449,12 @@ private fun MessageBubble(
 
     var menu by remember { mutableStateOf(false) }
     val isOut = message.direction == "OUT"
-    // 气泡也是玻璃：自己发的染一点强调色，收到的只是白 6%——两边都不实心，背景的光才透得上来
+    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    // 气泡也是玻璃：自己发的染一点强调色，收到的在深色用白 6%、浅色用白 85% 玻璃底
     val bubbleColor = if (isOut) {
-        MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+        MaterialTheme.colorScheme.primary.copy(alpha = if (dark) 0.16f else 0.14f)
     } else {
-        Color.White.copy(alpha = 0.055f)
+        if (dark) Color.White.copy(alpha = 0.055f) else Color.White.copy(alpha = 0.85f)
     }
     val maxBubble = (LocalConfiguration.current.screenWidthDp * 0.78f).coerceAtMost(320f).dp
     val typeLabel = ChatRows.typeLabel(message.msgType)

@@ -36,4 +36,8 @@ class RemindMemoNotifier(private val context: Context) : MemoNotifier {
         )
         NotificationManagerCompat.from(context).notify(id, builder.build())
     }
+
+    override suspend fun scheduleReminder(memoId: Long, title: String, fireAt: Long) {
+        ReminderScheduler.schedule(context, memoId, title, fireAt)
+    }
 }

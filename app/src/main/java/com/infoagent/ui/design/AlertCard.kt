@@ -23,6 +23,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
@@ -43,11 +44,12 @@ fun AlertGlassCard(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     GlassSurface(
         modifier = modifier.fillMaxWidth(),
         shape = Radius.card,
         strong = true,
-        fillOverride = Color(0xFF0C1219).copy(alpha = 0.62f),
+        fillOverride = if (dark) Color(0xFF0C1219).copy(alpha = 0.62f) else null,
         shadow = 18.dp,
     ) {
         Row(Modifier.height(IntrinsicSize.Min)) {

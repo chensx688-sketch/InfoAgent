@@ -37,8 +37,7 @@ fun AppSkeleton(
         animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
         label = "skeletonAlpha",
     )
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+    GlassSurface(
         shape = Radius.card,
         modifier = modifier.fillMaxWidth(),
     ) {
@@ -58,7 +57,7 @@ fun AppSkeleton(
                         .height(10.dp)
                         .alpha(alpha)
                         .background(
-                            color = Color.White.copy(alpha = 0.10f),
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f),
                             shape = RoundedCornerShape(6),
                         ),
                 )
