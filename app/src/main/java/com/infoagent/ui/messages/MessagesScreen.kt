@@ -1,5 +1,8 @@
 package com.infoagent.ui.messages
 
+import com.infoagent.ui.design.LiquidTextButton
+import com.infoagent.ui.design.LiquidIconButton
+import com.infoagent.ui.design.LiquidFilterChip
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
@@ -42,16 +45,13 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -180,14 +180,14 @@ fun MessagesScreen(vm: MessagesViewModel = viewModel()) {
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (conversations.isNotEmpty()) IconButton(onClick = {
+            if (conversations.isNotEmpty()) LiquidIconButton(onClick = {
                 searchOpen = !searchOpen
                 if (!searchOpen) {
                     query = ""
                     searchResults = emptyList()
                 }
             }) { Icon(Icons.Outlined.Search, contentDescription = "搜索") }
-            IconButton(onClick = { importOpen = true }) {
+            LiquidIconButton(onClick = { importOpen = true }) {
                 Icon(Icons.Outlined.ContentPaste, contentDescription = "手动导入")
             }
         }
@@ -210,23 +210,9 @@ fun MessagesScreen(vm: MessagesViewModel = viewModel()) {
                         ConvFilter.Focus -> conversations.count { it.peerId in focusPeers }
                         ConvFilter.Group -> conversations.count { it.isGroup }
                     }
-                    FilterChip(
+                    LiquidFilterChip(
                         selected = current == item,
                         onClick = { filter = item.name },
-                        shape = RoundedCornerShape(10.dp),
-                        // 1.77 是纯黑/白 + 磨砂风格：chip 不描边，用主题色垫底区分选中
-                        colors = FilterChipDefaults.filterChipColors(
-                            containerColor = Color.Transparent,
-                            labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                            selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
-                            selectedLabelColor = MaterialTheme.colorScheme.primary,
-                        ),
-                        border = FilterChipDefaults.filterChipBorder(
-                            enabled = true,
-                            selected = current == item,
-                            borderColor = MaterialTheme.colorScheme.outline,
-                            selectedBorderColor = Color.Transparent,
-                        ),
                         label = {
                             Text(
                                 "${item.label} $n",
@@ -482,7 +468,7 @@ private fun CaptureStatusCard(
                 )
                 Spacer(Modifier.weight(1f))
                 if (normal) {
-                    IconButton(onClick = { details = false }, modifier = Modifier.size(22.dp)) {
+                    LiquidIconButton(onClick = { details = false }, modifier = Modifier.size(22.dp)) {
                         Icon(
                             Icons.Outlined.ExpandLess,
                             contentDescription = "收起",
@@ -531,7 +517,7 @@ private fun EmptyConversations(
             Spacer(Modifier.height(28.dp))
             if (!granted) {
                 com.infoagent.ui.design.PrimaryPill("开启通知使用权", onClick = onEnableCapture)
-                TextButton(onClick = onImport) { Text("粘贴导入") }
+                LiquidTextButton(onClick = onImport) { Text("粘贴导入") }
             } else {
                 com.infoagent.ui.design.PrimaryPill("粘贴导入", onClick = onImport)
             }
@@ -565,7 +551,7 @@ private fun FilterEmpty(label: String, onReset: () -> Unit) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 6.dp),
             )
-            TextButton(onClick = onReset, modifier = Modifier.padding(top = 4.dp)) { Text("查看全部") }
+            LiquidTextButton(onClick = onReset, modifier = Modifier.padding(top = 4.dp)) { Text("查看全部") }
         }
     }
 }
@@ -846,8 +832,8 @@ private fun ImportDialog(onDismiss: () -> Unit, onImport: (String) -> Unit) {
                 )
             }
         },
-        confirmButton = { TextButton(onClick = { onImport(text) }) { Text("导入") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+        confirmButton = { LiquidTextButton(onClick = { onImport(text) }) { Text("导入") } },
+        dismissButton = { LiquidTextButton(onClick = onDismiss) { Text("取消") } },
     )
 }
 

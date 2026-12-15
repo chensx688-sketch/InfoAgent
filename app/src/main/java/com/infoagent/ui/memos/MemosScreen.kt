@@ -1,5 +1,8 @@
 package com.infoagent.ui.memos
 
+import com.infoagent.ui.design.LiquidTextButton
+import com.infoagent.ui.design.LiquidIconButton
+import com.infoagent.ui.design.LiquidButton
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -40,13 +43,11 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -414,15 +415,13 @@ private fun SectionHeader(title: String, subtitle: String, onAdd: () -> Unit) {
             Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             Text(subtitle, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        IconButton(onClick = onAdd) {
-            GlassPill(shape = RoundedCornerShape(14.dp), strong = true) {
-                Icon(
+        LiquidIconButton(onClick = onAdd) {
+            Icon(
                     Icons.Outlined.Add,
                     contentDescription = "添加",
                     tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(6.dp).size(20.dp),
-                )
-            }
+                modifier = Modifier.size(22.dp),
+            )
         }
     }
 }
@@ -561,7 +560,7 @@ private fun MemoRow(
                 )
             }
             Box {
-                IconButton(onClick = { menu = true }) { Text("⋮", style = MaterialTheme.typography.titleMedium) }
+                LiquidIconButton(onClick = { menu = true }) { Text("⋮", style = MaterialTheme.typography.titleMedium) }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     if (item.sourceMsgId != null) {
                         DropdownMenuItem(text = { Text("查看原消息") }, onClick = { menu = false; onSource() })
@@ -614,15 +613,15 @@ private fun SourceChip(app: String, conv: String, onSource: () -> Unit) {
 }
 
 @Composable
-private fun MemoEditorDialog(
+internal fun MemoEditorDialog(
     title: String,
     text: String,
     time: String,
     onDismiss: () -> Unit,
     onConfirm: (String, String) -> Unit,
 ) {
-    var textValue by remember { mutableStateOf(text) }
-    var timeValue by remember { mutableStateOf(time) }
+    var textValue by rememberSaveable { mutableStateOf(text) }
+    var timeValue by rememberSaveable { mutableStateOf(time) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
@@ -645,13 +644,13 @@ private fun MemoEditorDialog(
                         modifier = Modifier.weight(1f),
                     )
                     if (timeValue.isNotBlank()) {
-                        TextButton(onClick = { timeValue = "" }) { Text("清除") }
+                        LiquidTextButton(onClick = { timeValue = "" }) { Text("清除") }
                     }
                 }
             }
         },
-        confirmButton = { TextButton(onClick = { onConfirm(textValue, timeValue) }) { Text("保存") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+        confirmButton = { LiquidButton(enabled = textValue.isNotBlank(), onClick = { onConfirm(textValue.trim(), timeValue) }) { Text("保存") } },
+        dismissButton = { LiquidTextButton(onClick = onDismiss) { Text("取消") } },
     )
 }
 
@@ -722,7 +721,7 @@ private fun MemoryRow(
             )
         }
         Box {
-            IconButton(onClick = { menu = true }, modifier = Modifier.size(28.dp)) {
+            LiquidIconButton(onClick = { menu = true }, modifier = Modifier.size(28.dp)) {
                 Text("⋯", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {

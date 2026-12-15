@@ -1,5 +1,6 @@
 package com.infoagent.ui.agent
 
+import com.infoagent.ui.design.LiquidTextButton
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -56,7 +57,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -104,16 +104,16 @@ internal fun MemoryTab(
                 }
             },
             confirmButton = {
-                TextButton(enabled = draft.isNotBlank(), onClick = { onRemember(draft); writing = false }) { Text("记住") }
+                LiquidTextButton(enabled = draft.isNotBlank(), onClick = { onRemember(draft); writing = false }) { Text("记住") }
             },
-            dismissButton = { TextButton(onClick = { writing = false }) { Text("取消") } },
+            dismissButton = { LiquidTextButton(onClick = { writing = false }) { Text("取消") } },
         )
     }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
             val count = facts.count { it.validTo == null && it.status != "DISMISSED" }
             Text("生效中 $count 条", modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
-            TextButton(onClick = { writing = true }) { Text("添加偏好") }
+            LiquidTextButton(onClick = { writing = true }) { Text("添加偏好") }
         }
         message?.let {
             Surface(
@@ -123,7 +123,7 @@ internal fun MemoryTab(
             ) {
                 Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                    TextButton(onClick = onClearMessage) { Text("知道了") }
+                    LiquidTextButton(onClick = onClearMessage) { Text("知道了") }
                 }
             }
         }
@@ -177,8 +177,8 @@ internal fun MemoryTab(
                                 modifier = Modifier.weight(1f),
                             )
                             if (fact.validTo == null && fact.status != "DISMISSED") {
-                                TextButton(onClick = { editing = fact }) { Text("编辑") }
-                                TextButton(onClick = { onDismiss(fact.id) }) { Text("停用") }
+                                LiquidTextButton(onClick = { editing = fact }) { Text("编辑") }
+                                LiquidTextButton(onClick = { onDismiss(fact.id) }) { Text("停用") }
                             }
                         }
                     }
@@ -201,9 +201,9 @@ internal fun MemoryTab(
                 )
             },
             confirmButton = {
-                TextButton(onClick = { onEdit(fact.id, text); editing = null }) { Text("保存") }
+                LiquidTextButton(onClick = { onEdit(fact.id, text); editing = null }) { Text("保存") }
             },
-            dismissButton = { TextButton(onClick = { editing = null }) { Text("取消") } },
+            dismissButton = { LiquidTextButton(onClick = { editing = null }) { Text("取消") } },
         )
     }
 }

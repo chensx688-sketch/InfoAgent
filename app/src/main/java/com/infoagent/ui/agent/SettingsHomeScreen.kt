@@ -1,5 +1,6 @@
 package com.infoagent.ui.agent
 
+import com.infoagent.ui.design.LiquidTextButton
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.widthIn
@@ -35,7 +36,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -236,7 +236,7 @@ fun SettingsHomeScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { themePicker = false }) { Text("关闭") }
+                LiquidTextButton(onClick = { themePicker = false }) { Text("关闭") }
             },
         )
     }
@@ -246,7 +246,7 @@ fun SettingsHomeScreen(
             title = { Text("清空本机数据？") },
             text = { Text("将删除消息、备忘、简报、长期记忆和回收站内容，保留设置和 API Key。此操作不可恢复。") },
             confirmButton = {
-                TextButton(onClick = {
+                LiquidTextButton(onClick = {
                     confirmClear = false
                     scope.launch {
                         runCatching {
@@ -256,7 +256,7 @@ fun SettingsHomeScreen(
                     }
                 }) { Text("清空", color = MaterialTheme.colorScheme.error) }
             },
-            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("取消") } },
+            dismissButton = { LiquidTextButton(onClick = { confirmClear = false }) { Text("取消") } },
         )
     }
 }

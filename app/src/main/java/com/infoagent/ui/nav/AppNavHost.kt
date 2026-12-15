@@ -1,6 +1,8 @@
 package com.infoagent.ui.nav
 
+import com.infoagent.ui.design.LiquidIconButton
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.*
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -10,7 +12,6 @@ import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -120,21 +121,21 @@ fun AppNavHost(
                     },
                     navigationIcon = {
                         if (isSettings || route == "memos") {
-                            IconButton(onClick = { nav.popBackStack() }) {
+                            LiquidIconButton(onClick = { nav.popBackStack() }) {
                                 Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回")
                             }
                         }
                     },
                     actions = {
                         if (!isSettings) {
-                            com.infoagent.ui.design.GlassPill(
+                            LiquidIconButton(
                                 modifier = Modifier.padding(end = 12.dp).size(46.dp),
                                 onClick = { nav.navigate("settings") { launchSingleTop = true } },
                             ) {
                                 Icon(
                                     Icons.Outlined.Settings,
                                     contentDescription = "设置",
-                                    modifier = Modifier.align(Alignment.Center).size(23.dp),
+                                    modifier = Modifier.size(23.dp),
                                     tint = MaterialTheme.colorScheme.onSurface,
                                 )
                             }
@@ -168,7 +169,19 @@ fun AppNavHost(
                     Box(Modifier.widthIn(max = 760.dp).fillMaxSize()
                         .padding(top = padding.calculateTopPadding(), bottom = if (underDock) 0.dp else bottom)
                         .recordBackdrop(backdrop)) {
-                        NavHost(navController = nav, startDestination = "today") {
+                        NavHost(
+                            navController = nav, startDestination = "today",
+                            enterTransition = {
+                                val direction = directionOf(initialState.destination.route, targetState.destination.route)
+                                fadeIn(tween(210)) + slideInHorizontally(tween(300)) { direction * it / 9 }
+                            },
+                            exitTransition = {
+                                val direction = directionOf(initialState.destination.route, targetState.destination.route)
+                                fadeOut(tween(150)) + slideOutHorizontally(tween(250)) { -direction * it / 12 }
+                            },
+                            popEnterTransition = { fadeIn(tween(210)) + slideInHorizontally(tween(280)) { -it / 9 } },
+                            popExitTransition = { fadeOut(tween(170)) + slideOutHorizontally(tween(260)) { it / 4 } },
+                        ) {
                             composable("today") {
                                 com.infoagent.ui.today.TodayScreen(
                                     onMemos = { nav.navigate("memos") { launchSingleTop = true } },
@@ -209,6 +222,12 @@ fun AppNavHost(
             }
         }
     }
+}
+
+private fun directionOf(from: String?, to: String?): Int {
+    fun index(route: String?) = tabs.indexOfFirst { it.route == route?.substringBefore('?') }
+    val target = index(to)
+    return if (target >= 0 && index(from) > target) -1 else 1
 }
 
 private fun titleOf(route: String, section: String?): String = when {

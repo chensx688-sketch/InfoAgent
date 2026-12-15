@@ -28,7 +28,8 @@ fun TimeField(
 ) {
     val context = LocalContext.current
     val (hour, minute) = rememberTime(value)
-    Surface(
+    com.infoagent.ui.design.LiquidTextButton(
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
         onClick = {
             android.app.TimePickerDialog(
                 context,
@@ -38,8 +39,6 @@ fun TimeField(
                 true,
             ).show()
         },
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
         modifier = modifier,
     ) {
         Row(

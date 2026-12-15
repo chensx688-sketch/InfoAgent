@@ -1,5 +1,7 @@
 package com.infoagent.ui.today
 
+import com.infoagent.ui.design.LiquidTextButton
+import com.infoagent.ui.design.LiquidIconButton
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -25,6 +27,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.infoagent.data.util.DayBoundary
 import com.infoagent.capture.Attention
 import com.infoagent.capture.NotificationAccess
 import com.infoagent.capture.NotifyCaptureService
@@ -52,6 +55,7 @@ fun TodayScreen(onMemos: () -> Unit, onCapture: () -> Unit, vm: TodayViewModel =
         }
         return
     }
+    var adding by rememberSaveable { mutableStateOf(false) }
     var log by rememberSaveable { mutableStateOf(false) }
     var source by rememberSaveable { mutableStateOf<Long?>(null) }
     val agendaScroll = rememberLazyListState()
@@ -69,6 +73,20 @@ fun TodayScreen(onMemos: () -> Unit, onCapture: () -> Unit, vm: TodayViewModel =
     val access = NotificationAccess.isGranted(context)
     val connected = NotifyCaptureService.isConnected
 
+    if (adding) {
+        val editor: com.infoagent.ui.memos.MemosViewModel = viewModel()
+        com.infoagent.ui.memos.MemoEditorDialog(
+            title = "添加今日待办", text = "", time = "",
+            onDismiss = { adding = false },
+            onConfirm = { text, time ->
+                if (adding) {
+                    adding = false
+                    editor.add("TEMP", text, editor.parseTime(time, DayBoundary.today()))
+                }
+            },
+        )
+    }
+
     source?.let { id ->
         var focus by remember(id) { mutableStateOf(RefFocus("", emptyList(), 0, "正在读取…")) }
         LaunchedEffect(id) {
@@ -83,99 +101,106 @@ fun TodayScreen(onMemos: () -> Unit, onCapture: () -> Unit, vm: TodayViewModel =
     BackHandler(log) { log = false }
 
     Box(Modifier.fillMaxSize()) {
-        LazyColumn(
-            state = if (log) logScroll else agendaScroll,
-            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, bottom = bottom + 20.dp),
-        ) {
-            item {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (log) "收录明细" else stamp, color = colors.onSurfaceVariant, modifier = Modifier.weight(1f))
-                    TextButton(onClick = { if (log) log = false else onMemos() }) {
-                        Text(if (log) "返回今日" else "全部备忘")
-                        Icon(Icons.Outlined.ChevronRight, null, Modifier.size(18.dp))
-                    }
-                }
-            }
-            if (log) {
-                item {
-                    val notifications = rows.count { it.message.source == "notification" }
-                    Text("通知 $notifications 条  ·  其他来源 ${rows.size - notifications} 条",
-                        style = MaterialTheme.typography.titleMedium)
-                    val last = NotifyCaptureService.state(context).getString(NotifyCaptureService.KEY_LAST_OUTCOME, "").orEmpty()
-                    val outcome = when {
-                        last.startsWith("新增") -> last
-                        last.startsWith("folded:") -> "应用仅提供了消息数量"
-                        last == "withdraw" -> "检测到消息撤回"
-                        last == "ignored" -> "通知缺少可识别正文"
-                        else -> ""
-                    }
-                    if (outcome.isNotEmpty()) Text("最近一次通知  $outcome", color = colors.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
-                    TextButton(onClick = onCapture) { Text("管理消息来源") }
-                }
-                items(rows, key = { it.message.id }) { row ->
-                    val m = row.message
-                    val app = when {
-                        m.source == "paste" -> "粘贴"
-                        m.appSource == "qq" -> "QQ"
-                        else -> "微信"
-                    }
-                    Column(Modifier.fillMaxWidth().clickable(enabled = m.recalled == 0L) { source = m.id }
-                        .padding(vertical = 12.dp)) {
-                        Text("$app · ${m.peerName}    ${TimeFormat.clock(m.ts)}", color = colors.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall)
-                        Text(if (m.recalled == 1L) "消息已撤回" else m.content,
-                            modifier = Modifier.padding(vertical = 4.dp), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        Text(row.kind.label, style = MaterialTheme.typography.labelMedium,
-                            color = if (row.kind == Attention.Kind.REPLY || row.kind == Attention.Kind.IMPORTANT)
-                                colors.primary else colors.onSurfaceVariant)
-                    }
-                    HorizontalDivider()
-                }
-            } else {
+        androidx.compose.animation.AnimatedContent(targetState = log, label = "receiptTransition") { showingLog ->
+            LazyColumn(
+                state = if (showingLog) logScroll else agendaScroll,
+                contentPadding = PaddingValues(start = 18.dp, end = 18.dp, bottom = bottom + 20.dp),
+            ) {
                 item {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("待办 $tasks   可能待回复 $replies   值得看 ${current.items.size - tasks - replies}",
-                            modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
-                            color = colors.onSurfaceVariant)
-                        TextButton(onClick = { log = true }) {
-                            Text("收录 ${rows.size}")
-                            Icon(Icons.Outlined.ChevronRight, "查看收录明细", Modifier.size(18.dp))
+                        Text(if (showingLog) "收录明细" else stamp, color = colors.onSurfaceVariant, modifier = Modifier.weight(1f))
+                        LiquidTextButton(onClick = { if (showingLog) log = false else onMemos() }) {
+                            Text(if (showingLog) "返回今日" else "全部备忘")
+                            Icon(Icons.Outlined.ChevronRight, null, Modifier.size(18.dp))
                         }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                }
-                if (current.items.isEmpty()) item {
-                    Text(if (rows.isEmpty()) "今天还没有待处理的事项" else "已筛选，暂时没有要紧的事",
-                        style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(vertical = 24.dp))
-                }
-                items(current.items, key = { it.key }) { item ->
-                    val lead = item == current.items.first()
-                    AgendaRow(item, lead, current.now, onSource = { source = it }, onMemos = onMemos) {
-                        scope.launch {
-                            suspend fun save(done: Boolean): Boolean = try {
-                                vm.setDone(item, done)
-                                true
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (_: Exception) {
-                                snackbar.showSnackbar("更新未完成，请核对事项与提醒状态")
-                                false
-                            }
-                            if (!save(true)) return@launch
-                            snackbar.currentSnackbarData?.dismiss()
-                            if (snackbar.showSnackbar("已处理", "撤销", duration = SnackbarDuration.Short) == SnackbarResult.ActionPerformed) {
-                                save(false)
+                        if (!showingLog) {
+                            LiquidIconButton(onClick = { adding = true }) {
+                                Icon(Icons.Outlined.Add, "添加今日待办", tint = colors.primary)
                             }
                         }
                     }
-                    if (!lead) HorizontalDivider()
                 }
-            }
-            item {
-                Spacer(Modifier.height(16.dp))
-                if (!access || !connected) TextButton(onClick = onCapture) {
-                    Text(if (!access) "开启微信和 QQ 通知读取" else "通知监听已断开，点此检查")
+                if (showingLog) {
+                    item {
+                        val notifications = rows.count { it.message.source == "notification" }
+                        Text("通知 $notifications 条  ·  其他来源 ${rows.size - notifications} 条",
+                            style = MaterialTheme.typography.titleMedium)
+                        val last = NotifyCaptureService.state(context).getString(NotifyCaptureService.KEY_LAST_OUTCOME, "").orEmpty()
+                        val outcome = when {
+                            last.startsWith("新增") -> last
+                            last.startsWith("folded:") -> "应用仅提供了消息数量"
+                            last == "withdraw" -> "检测到消息撤回"
+                            last == "ignored" -> "通知缺少可识别正文"
+                            else -> ""
+                        }
+                        if (outcome.isNotEmpty()) Text("最近一次通知  $outcome", color = colors.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
+                        LiquidTextButton(onClick = onCapture) { Text("管理消息来源") }
+                    }
+                    items(rows, key = { it.message.id }) { row ->
+                        val m = row.message
+                        val app = when {
+                            m.source == "paste" -> "粘贴"
+                            m.appSource == "qq" -> "QQ"
+                            else -> "微信"
+                        }
+                        Column(Modifier.fillMaxWidth().clickable(enabled = m.recalled == 0L) { source = m.id }
+                            .padding(vertical = 12.dp)) {
+                            Text("$app · ${m.peerName}    ${TimeFormat.clock(m.ts)}", color = colors.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodySmall)
+                            Text(if (m.recalled == 1L) "消息已撤回" else m.content,
+                                modifier = Modifier.padding(vertical = 4.dp), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(row.kind.label, style = MaterialTheme.typography.labelMedium,
+                                color = if (row.kind == Attention.Kind.REPLY || row.kind == Attention.Kind.IMPORTANT)
+                                    colors.primary else colors.onSurfaceVariant)
+                        }
+                        HorizontalDivider()
+                    }
+                } else {
+                    item {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("待办 $tasks   可能待回复 $replies   值得看 ${current.items.size - tasks - replies}",
+                                modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
+                                color = colors.onSurfaceVariant)
+                            LiquidTextButton(onClick = { log = true }) {
+                                Text("收录 ${rows.size}")
+                                Icon(Icons.Outlined.ChevronRight, "查看收录明细", Modifier.size(18.dp))
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                    }
+                    if (current.items.isEmpty()) item {
+                        Text(if (rows.isEmpty()) "今天还没有待处理的事项" else "已筛选，暂时没有要紧的事",
+                            style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(vertical = 24.dp))
+                    }
+                    items(current.items, key = { it.key }) { item ->
+                        val lead = item == current.items.first()
+                        AgendaRow(item, lead, current.now, Modifier.animateItem(), onSource = { source = it }, onMemos = onMemos) {
+                            scope.launch {
+                                suspend fun save(done: Boolean): Boolean = try {
+                                    vm.setDone(item, done)
+                                    true
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                    snackbar.showSnackbar("更新未完成，请核对事项与提醒状态")
+                                    false
+                                }
+                                if (!save(true)) return@launch
+                                snackbar.currentSnackbarData?.dismiss()
+                                if (snackbar.showSnackbar("已处理", "撤销", duration = SnackbarDuration.Short) == SnackbarResult.ActionPerformed) {
+                                    save(false)
+                                }
+                            }
+                        }
+                        if (!lead) HorizontalDivider()
+                    }
+                }
+                item {
+                    Spacer(Modifier.height(16.dp))
+                    if (!access || !connected) LiquidTextButton(onClick = onCapture) {
+                        Text(if (!access) "开启微信和 QQ 通知读取" else "通知监听已断开，点此检查")
+                    }
                 }
             }
         }
@@ -184,7 +209,7 @@ fun TodayScreen(onMemos: () -> Unit, onCapture: () -> Unit, vm: TodayViewModel =
 }
 
 @Composable
-private fun AgendaRow(item: AgendaItem, lead: Boolean, now: Long, onSource: (Long) -> Unit,
+private fun AgendaRow(item: AgendaItem, lead: Boolean, now: Long, modifier: Modifier, onSource: (Long) -> Unit,
     onMemos: () -> Unit, onDone: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val dark = colors.background.luminance() < 0.5f
@@ -207,7 +232,7 @@ private fun AgendaRow(item: AgendaItem, lead: Boolean, now: Long, onSource: (Lon
     val surface = if (lead) Modifier.clip(RoundedCornerShape(26.dp))
         .background(Brush.linearGradient(listOf(accent.copy(alpha = 0.16f), colors.surfaceContainerLow)))
         else Modifier
-    Row(Modifier.fillMaxWidth().then(surface).clickable {
+    Row(modifier.fillMaxWidth().then(surface).clickable {
         if (source != null) onSource(source) else onMemos()
     }.padding(start = if (lead) 20.dp else 2.dp, end = if (lead) 8.dp else 0.dp,
         top = if (lead) 22.dp else 16.dp, bottom = if (lead) 22.dp else 16.dp),
@@ -226,7 +251,7 @@ private fun AgendaRow(item: AgendaItem, lead: Boolean, now: Long, onSource: (Lon
                     color = colors.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
             }
         }
-        IconButton(onClick = onDone) {
+        LiquidIconButton(onClick = onDone) {
             Icon(Icons.Outlined.CheckCircleOutline, if (task == null) "标为已处理" else "完成待办",
                 tint = colors.onSurfaceVariant, modifier = Modifier.size(26.dp))
         }
