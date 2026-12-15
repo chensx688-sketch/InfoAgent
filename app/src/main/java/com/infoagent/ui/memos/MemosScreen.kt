@@ -623,10 +623,11 @@ internal fun MemoEditorDialog(
     var textValue by rememberSaveable { mutableStateOf(text) }
     var timeValue by rememberSaveable { mutableStateOf(time) }
     AlertDialog(
+        modifier = Modifier.fillMaxWidth(),
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
-            Column {
+            Column(Modifier.fillMaxWidth()) {
                 OutlinedTextField(
                     value = textValue,
                     onValueChange = { textValue = it },

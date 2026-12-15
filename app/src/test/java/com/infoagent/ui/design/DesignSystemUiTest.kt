@@ -159,6 +159,7 @@ class DesignSystemUiTest {
         compose.onNodeWithText("去开启").assertIsDisplayed()
     }
 
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
     @Test fun manualTaskRequiresTextAndTrimsWhitespace() {
         var result = ""
         dark {
