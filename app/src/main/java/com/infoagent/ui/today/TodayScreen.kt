@@ -134,9 +134,16 @@ fun TodayScreen(onMemos: () -> Unit, onCapture: () -> Unit, vm: TodayViewModel =
                 }
             } else {
                 item {
-                    Text("待办 $tasks    可能待回复 $replies    值得看 ${current.items.size - tasks - replies}",
-                        style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
-                    Spacer(Modifier.height(16.dp))
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("待办 $tasks   可能待回复 $replies   值得看 ${current.items.size - tasks - replies}",
+                            modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
+                            color = colors.onSurfaceVariant)
+                        TextButton(onClick = { log = true }) {
+                            Text("收录 ${rows.size}")
+                            Icon(Icons.Outlined.ChevronRight, "查看收录明细", Modifier.size(18.dp))
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
                 }
                 if (current.items.isEmpty()) item {
                     Text(if (rows.isEmpty()) "今天还没有待处理的事项" else "已筛选，暂时没有要紧的事",
@@ -167,16 +174,6 @@ fun TodayScreen(onMemos: () -> Unit, onCapture: () -> Unit, vm: TodayViewModel =
             }
             item {
                 Spacer(Modifier.height(16.dp))
-                if (!log) {
-                    TextButton(onClick = { log = true }, modifier = Modifier.fillMaxWidth()) {
-                        Icon(Icons.Outlined.Inbox, null, Modifier.size(20.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("今日收录 ${rows.size} 条")
-                        Spacer(Modifier.weight(1f))
-                        Text("查看明细")
-                        Icon(Icons.Outlined.ChevronRight, null, Modifier.size(18.dp))
-                    }
-                }
                 if (!access || !connected) TextButton(onClick = onCapture) {
                     Text(if (!access) "开启微信和 QQ 通知读取" else "通知监听已断开，点此检查")
                 }
@@ -224,7 +221,7 @@ private fun AgendaRow(item: AgendaItem, lead: Boolean, now: Long, onSource: (Lon
                 maxLines = if (lead) 4 else 2, overflow = TextOverflow.Ellipsis)
             if (source != null) {
                 val origin = note?.message?.let { if (it.source == "paste") "粘贴" else if (it.appSource == "qq") "QQ" else "微信" }
-                    ?: task?.sourceConv.orEmpty()
+                    ?: task?.sourceConv?.takeIf { it.isNotBlank() } ?: "消息"
                 Text("$origin  ·  查看原话", style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
             }

@@ -188,4 +188,12 @@ class MemoryPipelineTest {
         db.memoryDao().restore(fact.id, 2_000_000_000_001L)
         assertEquals(1, db.memoryDao().topActiveFacts(10).size)
     }
+
+    @Test fun memoryRequiresEvidenceFromThisRun() = runBlocking {
+        db = InfoAgentDatabase.build(context, "memory-no-source.db")
+        seedMemos()
+        val client = FakeClient("""{"facts":[{"category":"HABIT","subject":"开会","fact_text":"每周五开会","refs":["memo:9999"]}]}""")
+        pipeline(client).run()
+        assertEquals(0, db.memoryDao().topActiveFacts(10).size)
+    }
 }

@@ -229,7 +229,7 @@ class AutoMemoPipeline(
             val key = normalize(item.title)
             if (key.isBlank() || key in existingTitles) continue
             val sources = item.sourceMsgIds.distinct().mapNotNull { byId[it] }
-            val sourceMsg = sources.firstOrNull()
+            val sourceMsg = sources.firstOrNull() ?: continue
             val memoId = db.memoDao().insert(
                 MemoItemEntity(
                     kind = "TEMP",
@@ -238,9 +238,9 @@ class AutoMemoPipeline(
                     cycleDate = today,
                     assignedTime = parseIso(item.due),
                     origin = "AI",
-                    sourceApp = sourceMsg?.appSource,
-                    sourceConv = sourceMsg?.peerName,
-                    sourceMsgId = sourceMsg?.id,
+                    sourceApp = sourceMsg.appSource,
+                    sourceConv = sourceMsg.peerName,
+                    sourceMsgId = sourceMsg.id,
                     createdAt = clock(),
                     updatedAt = clock(),
                 ),

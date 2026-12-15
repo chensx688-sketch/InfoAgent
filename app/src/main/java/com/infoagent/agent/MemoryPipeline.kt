@@ -79,8 +79,11 @@ class MemoryPipeline(
             is SafeParser.Result.Ok -> {
                 var created = 0
                 var updated = 0
+                val sentRefs = memoLines.mapTo(hashSetOf()) { it.substringBefore(' ') }
                 for (fact in parsed.value) {
-                    when (merge(fact)) {
+                    val refs = fact.refs.distinct().filter { it in sentRefs }
+                    if (refs.isEmpty()) continue
+                    when (merge(fact.copy(refs = refs))) {
                         MergeResult.CREATED -> created++
                         MergeResult.UPDATED -> updated++
                         MergeResult.SKIPPED -> Unit

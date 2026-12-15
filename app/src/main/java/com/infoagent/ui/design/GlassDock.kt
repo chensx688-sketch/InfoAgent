@@ -120,12 +120,12 @@ fun FloatingGlassDock(
             Box(Modifier.matchParentSize().shadow(12.dp, Radius.pill).clip(Radius.pill)) {
                 Sample(Modifier.matchParentSize(), backdrop, lens = false)
                 Box(Modifier.matchParentSize().background(
-                    (if (dark) Color(0xFF1B1B1F) else Color.White).copy(alpha = if (backdrop == null) 0.94f else 0.77f))
+                    (if (dark) Color(0xFF1B1B1F) else Color.White).copy(alpha = if (backdrop == null) 0.94f else 0.6f))
                     .border(0.8.dp, edge, Radius.pill))
             }
             Box(Modifier.align(Alignment.CenterStart).offset(x = 4.dp + segment * position)
                 .width(segment).height(56.dp)
-                .graphicsLayer { scaleX = 1f + 0.14f * pressure; scaleY = 1f + 0.34f * pressure }
+                .graphicsLayer { scaleX = 1f + 0.21f * pressure; scaleY = 1f + 0.34f * pressure }
                 .clip(Radius.pill)) {
                 if (pressure > 0.01f) Sample(Modifier.matchParentSize().graphicsLayer { alpha = pressure.coerceIn(0f, 1f) * 0.78f },
                     backdrop, lens = true)
@@ -167,7 +167,7 @@ private fun Sample(modifier: Modifier, backdrop: DockBackdrop?, lens: Boolean) {
     var origin by remember { mutableStateOf(Offset.Zero) }
     val effect = if (lens && Build.VERSION.SDK_INT >= 33) refraction() else Modifier
     Box(modifier.onGloballyPositioned { origin = it.positionInRoot() }
-        .then(effect).blur(if (lens) 2.dp else 12.dp)
+        .then(effect).blur(if (lens) 1.dp else 8.dp)
         .background(MaterialTheme.colorScheme.background).drawBehind {
             val delta = backdrop.origin - origin
             translate(delta.x, delta.y) { drawLayer(backdrop.layer) }

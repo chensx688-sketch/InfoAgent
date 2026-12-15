@@ -149,7 +149,9 @@ fun AppNavHost(
                         backdrop = backdrop,
                         currentRoute = if (route == "memos") "today" else route,
                         onSelect = { tab ->
-                            nav.navigate(tab.route) {
+                            if (route == "memos" && tab.route == "today") {
+                                nav.popBackStack("today", inclusive = false)
+                            } else nav.navigate(tab.route) {
                                 popUpTo(nav.graph.findStartDestination().id) { saveState = true }
                                 launchSingleTop = true
                                 restoreState = true

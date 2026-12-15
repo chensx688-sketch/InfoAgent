@@ -1,6 +1,7 @@
 package com.infoagent.agent
 
 import androidx.room.withTransaction
+import com.infoagent.capture.Attention
 import com.infoagent.agent.model.Brief
 import com.infoagent.data.db.AgentRunEntity
 import com.infoagent.data.db.InfoAgentDatabase
@@ -429,7 +430,7 @@ class BriefingPipeline(
         }
         if (trigger != "MANUAL" && gathered.materialCount == 0 && (fresh.isNotEmpty() || gathered.dailyCount + gathered.tempCount + gathered.stageCount > 0)) {
             return@withContext record("SKIPPED", null, null, 0, 0, 0,
-                if (fresh.isEmpty()) "没有新消息，保留待办供今日页查看" else "本段 ${fresh.size} 条消息均为静音、已处理、闲聊或无可用正文", true, 0, covered = newMaxId)
+                if (fresh.isEmpty()) "没有新消息，保留待办供今日页查看" else "本段收到 ${fresh.size} 条，没有筛出需要处理或关注的消息", true, 0, covered = newMaxId)
         }
         if (gathered.input.messages.isEmpty() && gathered.dailyCount == 0 &&
             gathered.tempCount == 0 && gathered.stageCount == 0
@@ -685,7 +686,12 @@ class BriefingPipeline(
         val all = if (muted.isEmpty()) raw else raw.filterNot { it.peerId in muted }
         val mutedSkipped = raw.size - all.size
         val focus = runCatching { db.messageDao().focusPeers().toSet() }.getOrElse { emptySet() }
-        val lines = promptLines(all, focus)
+        // 自动简报只主动推送有行动信号的消息。手动回顾保留其他有效正文供理解上下文。
+        val selected = if (messagesOverride != null && window != "MANUAL") {
+            val groups = db.messageDao().groupPeerIds().toSet()
+            all.filter { Attention.worthSurfacing(it, it.peerId in groups, it.peerId in focus) }
+        } else all
+        val lines = promptLines(selected, focus)
         val refs = lines.picked.map {
             BriefingMessageRef(
                 id = it.id,
@@ -724,7 +730,7 @@ class BriefingPipeline(
             topFacts = facts.map { it.id to it.confidence },
             focus = focus,
         )
-        val noise = all.count { !com.infoagent.capture.Attention.canSummarize(it) }
+        val noise = all.size - selected.size + selected.count { !Attention.canSummarize(it) }
         return Gathered(
             input = input,
             sourcePeers = lines.picked.associate { it.id to it.peerName },
@@ -760,11 +766,11 @@ class BriefingPipeline(
      * 之前的实现按时间升序拼到上限就 break —— 保住的是最旧的一段，最新消息全丢。
      */
     private fun promptLines(messages: List<WechatMessageEntity>, focus: Set<String>): PickedLines {
-        val filtered = messages.filter(com.infoagent.capture.Attention::canSummarize)
+        val filtered = messages.filter(Attention::canSummarize)
         val candidates = filtered.sortedWith(
             compareByDescending<WechatMessageEntity> { it.flagged != 0L }
                 .thenByDescending { it.peerId in focus }
-                .thenBy { com.infoagent.capture.Attention.classify(it).ordinal }
+                .thenBy { Attention.classify(it).ordinal }
                 .thenBy { if (com.infoagent.capture.NoiseFilter.isLowPriorityPeer(it.peerName)) 1 else 0 }
                 .thenByDescending { it.ts },
         )

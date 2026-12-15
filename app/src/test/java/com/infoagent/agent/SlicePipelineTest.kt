@@ -377,7 +377,7 @@ class SlicePipelineTest {
     fun filteredNotificationsDoNotStartAutomaticBrief() = runBlocking {
         db = InfoAgentDatabase.build(context, "slice-muted-noise.db")
         val client = FakeClient(payload)
-        for (text in listOf("收到", "扫码领券", "哈哈哈")) {
+        for (text in listOf("收到", "扫码领券", "哈哈哈", "这部电影还挺好看的")) {
             MessageRepository(db).ingest(IncomingMessage("wechat", "群", "群", "人", "IN", "text", text, now - 5000))
         }
         assertEquals("SKIPPED", pipeline(client).generateSlice("MORNING").state)
@@ -399,5 +399,23 @@ class SlicePipelineTest {
         assertTrue(result.brief?.wechatPoints?.isEmpty() == true)
         val saved = db.briefSliceDao().byId(result.sliceId)?.payloadJson.orEmpty()
         assertTrue(saved.isNotBlank() && "999999" !in saved && "下午三点开会" !in saved)
+    }
+
+    @Test fun preferenceReachesPromptUntilDisabled() = runBlocking {
+        db = InfoAgentDatabase.build(context, "slice-preference.db")
+        val dao = db.memoryDao()
+        val pref = "实训消息优先标明场地"
+        val id = dao.insertFact(com.infoagent.data.db.MemoryFactEntity(
+            category = "PREFERENCE", subject = "user:sample", factText = pref, confidence = 100,
+            evidenceCount = 1, sourceRefs = "user", status = "ACTIVE", createdAt = now, updatedAt = now,
+        ))
+        val client = FakeClient(payload)
+        seed()
+        assertEquals("OK", pipeline(client).generateSlice("MANUAL").state)
+        assertTrue(pref in client.lastUserPrompt)
+        dao.dismissFact(id, now)
+        seed2()
+        assertEquals("OK", pipeline(client).generateSlice("MANUAL").state)
+        assertTrue(pref !in client.lastUserPrompt)
     }
 }

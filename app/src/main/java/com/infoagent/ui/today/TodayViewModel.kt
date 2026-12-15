@@ -39,8 +39,10 @@ class TodayViewModel(app: Application) : AndroidViewModel(app) {
         } catch (e: Exception) {
             android.util.Log.w("Today", "提醒同步失败", e)
         }
-        val receipts = messages.observeInbox(range[0]).combine(messages.observeConversations()) { rows, peers ->
-            TodayAgenda.classify(rows, peers)
+        val receipts = combine(
+            messages.observeInbox(range[0], range[1]), messages.observeConversations(), messages.observeFocusPeers(),
+        ) { rows, peers, focus ->
+            TodayAgenda.classify(rows, peers, focus.toSet())
         }
         combine(receipts, db.memoDao().agenda(date, range[1]), clock) { rows, memos, now ->
             TodayState(rows, TodayAgenda.rank(rows, memos, now), now)

@@ -24,12 +24,12 @@ sealed class AgendaItem(val key: String, val order: Int, val time: Long) {
 }
 
 object TodayAgenda {
-    fun classify(messages: List<WechatMessageEntity>, conversations: List<ConversationEntity>): List<Receipt> {
+    fun classify(messages: List<WechatMessageEntity>, conversations: List<ConversationEntity>, focus: Set<String> = emptySet()): List<Receipt> {
         val peers = conversations.associateBy { it.peerId }
         return messages.mapNotNull { msg ->
             val peer = peers[msg.peerId]
             if (peer?.muted == 1L) return@mapNotNull null
-            Receipt(msg, Attention.classify(msg, peer?.isGroup == 1L, peer?.priority == 1L || peer?.pinned == 1L))
+            Receipt(msg, Attention.classify(msg, peer?.isGroup == 1L, msg.peerId in focus || peer?.priority == 1L))
         }
     }
 

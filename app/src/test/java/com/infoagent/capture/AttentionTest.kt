@@ -25,6 +25,9 @@ class AttentionTest {
         val msg = row(1, "明天几点到？")
         assertEquals(Attention.Kind.REPLY, Attention.classify(msg))
         assertEquals(Attention.Kind.IMPORTANT, Attention.classify(msg, group = true))
+        assertEquals(Attention.Kind.NORMAL, Attention.classify(row(2, "你来吗？"), group = true))
+        assertEquals(Attention.Kind.IMPORTANT, TodayAgenda.classify(listOf(row(3, "资料已整理")),
+            emptyList(), setOf("p")).single().kind)
         assertTrue(TodayAgenda.classify(listOf(msg), listOf(ConversationEntity("p", muted = 1))).isEmpty())
     }
 
@@ -33,6 +36,7 @@ class AttentionTest {
             row(3, "今晚截止"), row(4, "好的")), emptyList())
         val due = MemoItemEntity(id = 1, kind = "TEMP", text = "上交", sortOrder = 0, cycleDate = "2026-12-15",
             assignedTime = 1000, createdAt = 0, updatedAt = 0, sourceMsgId = 3)
+        assertTrue(TodayAgenda.rank(rows.takeLast(2), listOf(due.copy(done = 1)), 500).isEmpty())
         val later = due.copy(id = 2, assignedTime = 7200000, sourceMsgId = null)
         assertEquals(listOf("memo-1", "msg-1", "memo-2", "msg-2"),
             TodayAgenda.rank(rows, listOf(later, due), 500).map { it.key })
