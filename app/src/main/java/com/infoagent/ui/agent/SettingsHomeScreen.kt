@@ -1,6 +1,13 @@
 package com.infoagent.ui.agent
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -96,17 +103,17 @@ fun SettingsHomeScreen(
 
     LazyColumn(Modifier.fillMaxSize()) {
         item {
-            GroupHeader("模型与接口")
+            GroupHeader("智能助理")
             SettingRow(
                 icon = Icons.Outlined.Memory,
                 title = "模型",
                 subtitle = "接口地址 / 模型名",
-                value = draft.model.ifBlank { "未配置" },
+                value = if (draft.apiKeyPresent) draft.model.ifBlank { "未配置" } else "待配置",
                 onClick = { onOpen("model") },
             )
         }
         item {
-            GroupHeader("采集")
+            GroupHeader("消息与简报")
             SettingRow(
                 icon = Icons.Outlined.Notifications,
                 title = "通知使用权",
@@ -117,13 +124,13 @@ fun SettingsHomeScreen(
             SettingRow(
                 icon = Icons.Outlined.Schedule,
                 title = "简报时点",
-                subtitle = "每日自动生成",
-                value = briefSlots.ifBlank { "未设置" },
+                subtitle = briefSlots.ifBlank { "未设置" },
+                value = "",
                 onClick = { onOpen("brief") },
             )
         }
         item {
-            GroupHeader("云端更新")
+            GroupHeader("应用与数据")
             SettingRow(
                 icon = Icons.Outlined.Cloud,
                 title = "版本",
@@ -133,7 +140,6 @@ fun SettingsHomeScreen(
             )
         }
         item {
-            GroupHeader("数据")
             SettingRow(
                 icon = Icons.Outlined.Description,
                 title = "备份与回收站",
@@ -157,7 +163,6 @@ fun SettingsHomeScreen(
             )
         }
         item {
-            GroupHeader("关于")
             SettingRow(
                 icon = Icons.Outlined.Info,
                 title = "信息小agent",
@@ -231,7 +236,7 @@ fun SettingsHomeScreen(
         AlertDialog(
             onDismissRequest = { confirmClear = false },
             title = { Text("清空本机数据？") },
-            text = { Text("会删除消息、备忘、简报、长期记忆与回收站；设置和 API Key 保留。此操作不可恢复。") },
+            text = { Text("将删除消息、备忘、简报、长期记忆和回收站内容，保留设置和 API Key。此操作不可恢复。") },
             confirmButton = {
                 TextButton(onClick = {
                     confirmClear = false
@@ -260,9 +265,9 @@ private fun cloudStatus(cloud: CloudSettings): String = when {
 private fun GroupHeader(title: String) {
     Text(
         title,
-        style = MaterialTheme.typography.labelSmall,
+        style = MaterialTheme.typography.labelMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 6.dp),
+        modifier = Modifier.padding(start = 28.dp, top = 18.dp, bottom = 6.dp),
     )
 }
 
@@ -275,18 +280,31 @@ private fun SettingRow(
     onClick: () -> Unit,
     danger: Boolean = false,
 ) {
-    val tint = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
     Column {
         Row(
             Modifier
                 .fillMaxWidth()
-                .heightIn(min = 56.dp)
+                .padding(horizontal = 16.dp, vertical = 3.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                .heightIn(min = 70.dp)
                 .clickable(onClick = onClick)
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Start,
         ) {
-            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(24.dp))
+            val iconFill = when (icon) {
+                Icons.Outlined.Notifications -> Color(0xFFD53E4C)
+                Icons.Outlined.Schedule -> Color(0xFF5C57C8)
+                Icons.Outlined.Description -> Color(0xFF087B68)
+                Icons.Outlined.Palette -> Color(0xFF9251B7)
+                Icons.Outlined.Info -> Color(0xFF596477)
+                else -> if (danger) Color(0xFFBE2934) else Color(0xFF0766CA)
+            }
+            Box(Modifier.size(36.dp).background(iconFill, RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center) {
+                Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(22.dp))
+            }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(
@@ -299,7 +317,7 @@ private fun SettingRow(
                         subtitle,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -309,7 +327,8 @@ private fun SettingRow(
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
-                    modifier = Modifier.padding(start = 8.dp),
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(start = 8.dp).widthIn(max = 120.dp),
                 )
             }
             Icon(
@@ -319,11 +338,6 @@ private fun SettingRow(
                 modifier = Modifier.size(18.dp),
             )
         }
-        HorizontalDivider(
-            modifier = Modifier.padding(start = 56.dp),
-            thickness = 1.dp,
-            color = MaterialTheme.colorScheme.outlineVariant,
-        )
     }
 }
 

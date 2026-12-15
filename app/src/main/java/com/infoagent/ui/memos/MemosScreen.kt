@@ -109,12 +109,35 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
         editorVisible = true
     }
 
+    val dock = com.infoagent.ui.design.LocalDockInset.current
+    val memoListState = androidx.compose.foundation.lazy.rememberLazyListState()
+    var sourceItem by remember { mutableStateOf<MemoItemEntity?>(null) }
+    sourceItem?.let { item ->
+        var focus by remember(item.id) { mutableStateOf<com.infoagent.data.repo.RefFocus?>(null) }
+        androidx.compose.runtime.LaunchedEffect(item.id) {
+            focus = try {
+                vm.sources(item)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                com.infoagent.data.repo.RefFocus("", emptyList(), 0, "读取原消息失败，请返回重试")
+            }
+        }
+        Box(Modifier.fillMaxSize().padding(bottom = dock)) {
+            com.infoagent.ui.agent.RefFocusScreen(
+                focus ?: com.infoagent.data.repo.RefFocus("", emptyList(), 0, "正在读取原消息…"),
+                onClose = { sourceItem = null },
+            )
+        }
+        return
+    }
+
     val doneCount = daily.count { it.done == 1L }
 
     Column(Modifier.fillMaxSize()) {
-        LazyColumn(Modifier.fillMaxSize()) {
+        LazyColumn(Modifier.fillMaxSize(), state = memoListState, contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = dock)) {
             item {
-                TodayProgressCard(done = doneCount, total = daily.size, temp = temp.size)
+                TodayProgressCard(done = doneCount, total = daily.size, temp = temp.count { it.done == 0L })
             }
             item {
                 SectionHeader(
@@ -124,7 +147,7 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
                 )
             }
             if (daily.isEmpty()) {
-                item { SectionEmpty("加一条每天都要做的事；没做完也不要紧，隔天会自动顺延并重置勾选") }
+                item { SectionEmpty("每天自动重置完成状态") }
             }
             run {
                 // 已完成的沉到折叠行里：一屏最该看的是「还没做的」
@@ -140,6 +163,7 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
                         onMoveUp = { vm.moveUp(item.id) },
                         onMoveDown = { vm.moveDown(item.id) },
                         onUpgrade = null,
+                        onSource = { sourceItem = item },
                         timeLabel = vm.timeText(item.assignedTime),
                         onDragStep = { delta ->
                             if (delta < 0 && index > 0) vm.moveUp(item.id)
@@ -161,6 +185,7 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
                                 onMoveUp = {},
                                 onMoveDown = {},
                                 onUpgrade = null,
+                                onSource = { sourceItem = item },
                                 timeLabel = vm.timeText(item.assignedTime),
                                 onDragStep = {},
                             )
@@ -176,7 +201,7 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
                 )
             }
             if (stage.isEmpty()) {
-                item { SectionEmpty("适合放「这周搬家」「项目上线前」这类跨天的事，不会被零点清掉") }
+                item { SectionEmpty("把跨天的任务放在这里") }
             }
             run {
                 val pending = stage.filter { it.done != 1L }
@@ -191,6 +216,7 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
                         onMoveUp = { vm.moveUp(item.id) },
                         onMoveDown = { vm.moveDown(item.id) },
                         onUpgrade = null,
+                        onSource = { sourceItem = item },
                         timeLabel = vm.timeText(item.assignedTime),
                         onDragStep = { delta ->
                             if (delta < 0 && index > 0) vm.moveUp(item.id)
@@ -212,6 +238,7 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
                                 onMoveUp = {},
                                 onMoveDown = {},
                                 onUpgrade = null,
+                                onSource = { sourceItem = item },
                                 timeLabel = vm.timeText(item.assignedTime),
                                 onDragStep = {},
                             )
@@ -243,6 +270,7 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
                         onMoveDown = { vm.moveDown(item.id) },
                         onUpgrade = { vm.upgrade(item.id) },
                         onPromoteToStage = { vm.promoteToStage(item.id) },
+                        onSource = { sourceItem = item },
                         timeLabel = vm.timeText(item.assignedTime),
                         onDragStep = { delta ->
                             if (delta < 0 && index > 0) vm.moveUp(item.id)
@@ -264,6 +292,7 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
                                 onMoveUp = {},
                                 onMoveDown = {},
                                 onUpgrade = null,
+                                onSource = { sourceItem = item },
                                 timeLabel = vm.timeText(item.assignedTime),
                                 onDragStep = {},
                             )
@@ -282,7 +311,7 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
             run {
                 val active = facts.filter { it.validTo == null && it.status != "DISMISSED" }
                 if (active.isEmpty()) {
-                    item { SectionEmpty("还没攒出记忆。多用几天，并对简报里的建议点几次 👍/👎，这里就会长出你的偏好和规律") }
+                    item { SectionEmpty("给简报中的建议反馈，帮助助理了解你的偏好。") }
                 }
                 items(active, key = { "m-${it.id}" }) { fact ->
                     MemoryRow(
@@ -348,47 +377,29 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
 private fun TodayProgressCard(done: Int, total: Int, temp: Int) {
     val ratio = if (total == 0) 0f else done.toFloat() / total
     val animatedRatio by animateFloatAsState(ratio, spring(stiffness = 300f), label = "ratio")
-    GlassSurface(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-        shape = RoundedCornerShape(20.dp),
-        strong = true,
-        shadow = 12.dp,
-    ) {
-        Column(
-            Modifier
-                .background(
-                    Brush.linearGradient(
-                        listOf(AiGradientStart.copy(alpha = 0.78f), AiGradientEnd.copy(alpha = 0.78f)),
-                    ),
+    com.infoagent.ui.design.AppCard(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Row(Modifier.fillMaxWidth().padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(76.dp), contentAlignment = Alignment.Center) {
+                androidx.compose.material3.CircularProgressIndicator(
+                    progress = { animatedRatio }, modifier = Modifier.fillMaxSize(), strokeWidth = 7.dp,
+                    color = MaterialTheme.colorScheme.primary,
+                    trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                    strokeCap = androidx.compose.ui.graphics.StrokeCap.Round,
                 )
-                .fillMaxWidth()
-                .padding(18.dp),
-        ) {
-            Row(verticalAlignment = Alignment.Bottom) {
-                Text(
-                    "${(animatedRatio * 100).toInt()}",
-                    style = MaterialTheme.typography.headlineLarge,
-                    color = Color.White,
-                    fontWeight = FontWeight.Bold,
-                )
-                Text("%", style = MaterialTheme.typography.titleMedium, color = Color.White.copy(alpha = 0.85f))
-                Spacer(Modifier.width(10.dp))
-                Column(Modifier.padding(bottom = 6.dp)) {
-                    Text("今日完成", style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = 0.9f))
-                    Text(
-                        "$done / $total 件必做 · $temp 条临时",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White.copy(alpha = 0.82f),
-                    )
-                }
+                Text("$done/$total", style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold, maxLines = 1)
             }
-            Spacer(Modifier.height(10.dp))
-            LinearProgressIndicator(
-                progress = { animatedRatio },
-                modifier = Modifier.fillMaxWidth().height(6.dp),
-                color = Color.White,
-                trackColor = Color.White.copy(alpha = 0.28f),
-            )
+            Spacer(Modifier.width(18.dp))
+            Column(Modifier.weight(1f)) {
+                Text(when {
+                    total == 0 -> "安排今天"
+                    done == total -> "今日必做已完成"
+                    else -> "还剩 ${total - done} 件必做"
+                }, style = MaterialTheme.typography.titleLarge)
+                Spacer(Modifier.height(5.dp))
+                Text(if (temp == 0) "暂无临时待办" else "另有 $temp 件临时待办",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
     }
 }
@@ -460,6 +471,7 @@ private fun MemoRow(
     onMoveDown: () -> Unit,
     onUpgrade: (() -> Unit)?,
     onPromoteToStage: (() -> Unit)? = null,
+    onSource: () -> Unit,
     timeLabel: String,
     onDragStep: (Int) -> Unit,
 ) {
@@ -493,7 +505,7 @@ private fun MemoRow(
         shape = RoundedCornerShape(16.dp),
     ) {
         Row(Modifier.padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Checkbox(checked = done, onCheckedChange = onToggle, modifier = Modifier.size(24.dp))
+            Checkbox(checked = done, onCheckedChange = onToggle, modifier = Modifier.size(48.dp))
             Column(Modifier.weight(1f)) {
                 Text(
                     item.text,
@@ -513,7 +525,7 @@ private fun MemoRow(
                     if (item.origin == "AI") AiBadge()
                     if (item.sourceConv != null) {
                         Spacer(Modifier.width(6.dp))
-                        SourceChip(item.sourceApp ?: "wechat", item.sourceConv)
+                        SourceChip(item.sourceApp ?: "wechat", item.sourceConv, onSource)
                     }
                 }
             }
@@ -551,6 +563,9 @@ private fun MemoRow(
             Box {
                 IconButton(onClick = { menu = true }) { Text("⋮", style = MaterialTheme.typography.titleMedium) }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    if (item.sourceMsgId != null) {
+                        DropdownMenuItem(text = { Text("查看原消息") }, onClick = { menu = false; onSource() })
+                    }
                     DropdownMenuItem(text = { Text("编辑") }, onClick = { menu = false; onEdit() })
                     DropdownMenuItem(text = { Text("上移") }, onClick = { menu = false; onMoveUp() })
                     DropdownMenuItem(text = { Text("下移") }, onClick = { menu = false; onMoveDown() })
@@ -585,12 +600,12 @@ private fun AiBadge() {
 }
 
 @Composable
-private fun SourceChip(app: String, conv: String) {
-    Surface(shape = RoundedCornerShape(18.dp), color = WeChatGreen.copy(alpha = 0.14f)) {
+private fun SourceChip(app: String, conv: String, onSource: () -> Unit) {
+    Surface(onClick = onSource, shape = Radius.pill, color = MaterialTheme.colorScheme.secondaryContainer) {
         Text(
             "${if (app == "qq") "QQ" else "微信"}·$conv",
             style = MaterialTheme.typography.labelSmall,
-            color = WeChatGreen,
+            color = MaterialTheme.colorScheme.onSecondaryContainer,
             modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

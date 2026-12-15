@@ -9,6 +9,10 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.background
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -93,8 +97,6 @@ fun AgentScreen(
     initialDate: String? = null,
     vm: AgentViewModel = viewModel(),
 ) {
-    val draft by vm.draft.collectAsState()
-    val toast by vm.toast.collectAsState()
     val facts by vm.facts.collectAsState()
     val memoryMessage by vm.memoryMessage.collectAsState()
 
@@ -123,10 +125,25 @@ fun AgentScreen(
     }
 
     Column(Modifier.fillMaxSize()) {
-        // 透明：Tab 行不铺不透明底，否则磨砂背景被切成两段，玻璃感当场没了
-        TabRow(selectedTabIndex = tab, containerColor = androidx.compose.ui.graphics.Color.Transparent) {
-            listOf("简报", "记忆").forEachIndexed { i, label ->
-                Tab(selected = tab == i, onClick = { tab = i }, text = { Text(label) })
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
+                .clip(com.infoagent.ui.design.Radius.pill)
+                .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f))
+                .padding(4.dp).selectableGroup(),
+        ) {
+            listOf("每日简报", "长期记忆").forEachIndexed { i, label ->
+                val active = tab == i
+                Box(
+                    Modifier.weight(1f).clip(com.infoagent.ui.design.Radius.pill)
+                        .background(if (active) MaterialTheme.colorScheme.surfaceContainerLow else Color.Transparent)
+                        .selectable(active, role = androidx.compose.ui.semantics.Role.Tab, onClick = { tab = i })
+                        .heightIn(min = 44.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(label, style = MaterialTheme.typography.labelLarge,
+                        color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal)
+                }
             }
         }
         when (tab) {
@@ -134,6 +151,7 @@ fun AgentScreen(
                 vm = vm,
                 initialSliceId = pendingSlice,
                 onOpenRefs = vm::openRefs,
+                onOpenSettings = onOpenSettings,
             )
             1 -> MemoryTab(
                 facts = facts,

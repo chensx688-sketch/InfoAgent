@@ -6,8 +6,11 @@ import androidx.lifecycle.viewModelScope
 import com.infoagent.capture.ImportParser
 import com.infoagent.capture.NotificationAccess
 import com.infoagent.data.db.InfoAgentDatabase
-import com.infoagent.data.db.MemoItemEntity
-import com.infoagent.data.db.MemoSourceEntity
+import com.infoagent.data.repo.IngestResult
+import com.infoagent.data.repo.MemoRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.CancellationException
 import com.infoagent.data.db.WechatMessageEntity
 import com.infoagent.data.db.MessageDao
 import com.infoagent.data.repo.MessageRepository
@@ -268,8 +271,8 @@ class MessagesViewModel(app: Application) : AndroidViewModel(app) {
         return hits.map { hit ->
             SearchHit(
                 hit = hit,
-                before = runCatching { db.messageDao().messageBefore(hit.peerId, hit.ts, hit.id) }.getOrNull(),
-                after = runCatching { db.messageDao().messageAfter(hit.peerId, hit.ts, hit.id) }.getOrNull(),
+                before = db.messageDao().messageBefore(hit.peerId, hit.ts, hit.id),
+                after = db.messageDao().messageAfter(hit.peerId, hit.ts, hit.id),
             )
         }
     }
@@ -297,56 +300,38 @@ class MessagesViewModel(app: Application) : AndroidViewModel(app) {
         db.messageDao().updateFlagged(message.id, next)
     }
 
-    /** 快捷反应：✅待办 —— 直接落成一条临时备忘（带来源，可从备忘跳回这句） */
-    fun turnIntoTodo(message: WechatMessageEntity, prefix: String = "") = viewModelScope.launch {
-        val now = System.currentTimeMillis()
-        val today = DayBoundary.today()
-        val order = (db.memoDao().list(today, "TEMP").maxOfOrNull { it.sortOrder } ?: 0L) + 1L
-        val memoId = db.memoDao().insert(
-            MemoItemEntity(
-                kind = "TEMP",
-                text = (prefix + message.content).take(200),
-                sortOrder = order,
-                cycleDate = today,
-                origin = "MANUAL",
-                sourceApp = message.appSource,
-                sourceConv = message.peerName,
-                sourceMsgId = message.id,
-                createdAt = now,
-                updatedAt = now,
-            ),
-        )
-        db.memoDao().insertSource(MemoSourceEntity(memoId, message.id))
+    fun turnIntoTodo(message: WechatMessageEntity, report: (String) -> Unit) = viewModelScope.launch {
+        val result = try {
+            if (MemoRepository(db).addFromMessage(message.id) != null) "已加入临时备忘" else "这条消息已不可用"
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            "备忘保存失败，请重试"
+        }
+        report(result)
     }
 
     fun deleteMessage(id: Long) = viewModelScope.launch { repo.deleteMessage(id) }
 
-    fun importText(text: String, onResult: (Int) -> Unit) = viewModelScope.launch {
-        val parsed = ImportParser.parse(text)
-        parsed.forEach { repo.ingest(it) }
-        onResult(parsed.size)
-    }
-
-    /** 长按「转备忘」：写临时事件 + 来源标注（source_msg_id 首来源 + memo_source 事实源） */
-    fun turnIntoMemo(message: WechatMessageEntity) = viewModelScope.launch {
-        val now = System.currentTimeMillis()
-        val today = DayBoundary.today()
-        val order = (db.memoDao().list(today, "TEMP").maxOfOrNull { it.sortOrder } ?: 0L) + 1L
-        val memoId = db.memoDao().insert(
-            MemoItemEntity(
-                kind = "TEMP",
-                text = message.content.take(200),
-                sortOrder = order,
-                cycleDate = today,
-                origin = "MANUAL",
-                sourceApp = message.appSource,
-                sourceConv = message.peerName,
-                sourceMsgId = message.id,
-                createdAt = now,
-                updatedAt = now,
-            ),
-        )
-        db.memoDao().insertSource(MemoSourceEntity(memoId, message.id))
+    fun importText(text: String, onResult: (String) -> Unit) = viewModelScope.launch {
+        var added = 0
+        val report = try {
+            val parsed = withContext(Dispatchers.Default) { ImportParser.parse(text) }
+            for (message in parsed) {
+                if (repo.ingest(message) is IngestResult.Created) added++
+            }
+            when {
+                parsed.isEmpty() -> "没有解析到消息，请使用「名字：内容」格式"
+                added == 0 -> "没有新消息，已跳过重复或静音内容"
+                else -> "已导入 $added 条新消息"
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            "导入中断，已保存 $added 条，可重新导入"
+        }
+        if (added > 0) com.infoagent.agent.AutoMemoWorker.scheduleDebounced(getApplication())
+        onResult(report)
     }
 
     fun recall(messageId: Long) = viewModelScope.launch {

@@ -133,17 +133,19 @@ private fun SettingsTab(
     ) { uri ->
         if (uri != null) {
             scope.launch {
-                runCatching {
-                    // A10：流式写文件（不再先把整库拼成一个大字符串）
-                    context.contentResolver.openOutputStream(uri)?.use { out ->
-                        com.infoagent.data.export.ExportService(
-                            com.infoagent.data.db.InfoAgentDatabase.get(context),
-                        ).exportTo(out)
+                ioMessage = try {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        requireNotNull(context.contentResolver.openOutputStream(uri)).use { out ->
+                            com.infoagent.data.export.ExportService(
+                                com.infoagent.data.db.InfoAgentDatabase.get(context),
+                            ).exportTo(out)
+                        }
                     }
-                }.onSuccess {
-                    ioMessage = "已导出备份（不含 API Key）"
-                }.onFailure {
-                    ioMessage = "导出失败：${it.message?.take(100)}"
+                    "已导出备份（不含 API Key）"
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    "导出失败，请检查文件权限和剩余空间"
                 }
             }
         }
@@ -153,24 +155,32 @@ private fun SettingsTab(
     ) { uri ->
         if (uri != null) {
             scope.launch {
-                // A10：先看大小，超大备份直接拦下，避免全量读入内存 OOM
-                val size = runCatching {
-                    context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length }
-                }.getOrNull() ?: -1L
-                if (size > 12L * 1024 * 1024) {
-                    ioMessage = "备份文件过大（${size / 1024 / 1024} MB），暂不支持导入"
-                    return@launch
-                }
-                runCatching {
-                    val text = context.contentResolver.openInputStream(uri)
-                        ?.bufferedReader()?.use { it.readText() }.orEmpty()
-                    com.infoagent.data.export.ImportService(
-                        com.infoagent.data.db.InfoAgentDatabase.get(context),
-                    ).restore(text)
-                }.onSuccess { report ->
-                    ioMessage = "导入完成：消息 ${report.messagesImported} 条、跳过 ${report.messagesSkipped} 条、备忘 ${report.memosImported} 条"
-                }.onFailure {
-                    ioMessage = "导入失败：${it.message?.take(100)}"
+                ioMessage = try {
+                    val report = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        val data = requireNotNull(context.contentResolver.openInputStream(uri)).use { input ->
+                            com.infoagent.data.export.ImportService.readBackup(input)
+                        }
+                        com.infoagent.data.export.ImportService(
+                            com.infoagent.data.db.InfoAgentDatabase.get(context),
+                        ).restore(data)
+                    }
+                    val summary = "导入完成，新增消息 ${report.messagesImported} 条，跳过 ${report.messagesSkipped} 条，备忘 ${report.memosImported} 条"
+                    try {
+                        com.infoagent.remind.ReminderScheduler.rescheduleAll(context.applicationContext)
+                        summary
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        "$summary。部分提醒未恢复，请检查系统权限"
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: com.infoagent.data.export.ImportService.TooLarge) {
+                    "备份超过 12 MB，暂不支持导入"
+                } catch (e: com.infoagent.data.export.ImportService.UnsupportedSchema) {
+                    e.message
+                } catch (_: Exception) {
+                    "导入失败，请检查文件格式和读取权限"
                 }
             }
         }
@@ -179,13 +189,22 @@ private fun SettingsTab(
     var endpoint by remember { mutableStateOf(draft.endpoint) }
     var model by remember { mutableStateOf(draft.model) }
     var apiKey by remember { mutableStateOf("") }
+    var checkJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    val checking = checkJob != null
+    var checkText by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(baseUrl, endpoint, model, apiKey) {
+        checkJob?.cancel()
+        checkJob = null
+        checkText = null
+    }
     LaunchedEffect(toast) {
         if (toast == "已保存") apiKey = ""
     }
     var temperature by remember { mutableStateOf(draft.temperature.toFloat()) }
     var maxTokens by remember { mutableStateOf(draft.maxTokens.toString()) }
 
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)
+            .background(MaterialTheme.colorScheme.surfaceContainerLow, RoundedCornerShape(22.dp)).padding(16.dp)) {
         if (show("model")) {
         Text("接口（OpenAI 兼容）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
         OutlinedTextField(
@@ -220,7 +239,7 @@ private fun SettingsTab(
             modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
         )
         Text(
-            "Key 只保存在本机 Keystore 加密存储中，不会被导出。",
+            "密钥加密保存在本机。设置后，自动整理、简报和记忆会将所需内容发送至此接口。",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 6.dp),
@@ -240,16 +259,26 @@ private fun SettingsTab(
         )
         Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Button(onClick = {
-                onUpdate(baseUrl, model, endpoint, temperature.toDouble(), maxTokens.toIntOrNull() ?: 2048)
+                onUpdate(baseUrl, model, endpoint, temperature.toDouble(), maxTokens.toIntOrNull() ?: 0)
                 onSave(apiKey)
             }) { Text("保存设置") }
-            Spacer(Modifier.width(12.dp))
-            Text(
-                if (draft.apiKeyPresent) "Key 已保存" else "Key 未保存",
-                style = MaterialTheme.typography.labelSmall,
-                color = if (draft.apiKeyPresent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
-            )
+            TextButton(onClick = {
+                if (!checking) {
+                    checkJob = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+                        try {
+                            checkText = com.infoagent.agent.ModelCheck.test(
+                                context.applicationContext, baseUrl, endpoint, model, apiKey,
+                            )
+                        } finally {
+                            if (checkJob == coroutineContext[kotlinx.coroutines.Job]) checkJob = null
+                        }
+                    }
+                    checkJob?.start()
+                }
+            }, enabled = !checking) { Text(if (checking) "测试中…" else "测试连接") }
         }
+        Text(checkText ?: "测试会向当前接口发一条简短请求，可能产生少量费用，不含聊天记录。",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         toast?.let {
             Surface(
                 shape = RoundedCornerShape(12.dp),
@@ -528,6 +557,7 @@ private fun SettingsTab(
                                     TextButton(onClick = {
                                         scope.launch {
                                             com.infoagent.data.export.RecycleController(db).restore(item.id)
+                                            com.infoagent.remind.ReminderScheduler.syncMissing(context.applicationContext)
                                             recycleItems = db.memoryDao().recycleList(System.currentTimeMillis(), 50)
                                         }
                                     }) { Text("恢复") }
@@ -568,7 +598,7 @@ private fun SettingsTab(
                     Text(
                         "1. 消息来自系统通知，只在本机 SQLite 保存；\n" +
                             "2. API Key 存在 EncryptedSharedPreferences（Keystore 加密）；\n" +
-                            "3. 生成简报时，消息与备忘会发送到你自己配置的接口地址；\n" +
+                            "3. 自动整理、简报和记忆会将相关消息、备忘和反馈发送到你配置的模型接口；\n" +
                             "4. 导出备份不含 API Key，且默认关闭系统云备份；\n" +
                             "5. 删除的消息进入回收站，过期自动清理。",
                         style = MaterialTheme.typography.bodySmall,

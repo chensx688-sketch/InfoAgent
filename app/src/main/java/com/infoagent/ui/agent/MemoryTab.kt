@@ -120,7 +120,7 @@ internal fun MemoryTab(
             items(facts, key = { it.id }) { fact ->
                 Card(
                     shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.Transparent),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                     modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                 ) {
                     Column(Modifier.padding(14.dp)) {
@@ -145,13 +145,13 @@ internal fun MemoryTab(
                         )
                         Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                "置信 ${fact.confidence} · 证据 ${fact.evidenceCount} 次 · ${if (fact.status == "ACTIVE") "生效中" else fact.status}",
+                                "置信 ${fact.confidence} · 证据 ${fact.evidenceCount} 次 · ${when { fact.validTo != null -> "已过期"; fact.status == "DISMISSED" -> "已停用"; else -> "生效中" }}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.weight(1f),
                             )
-                            TextButton(onClick = { editing = fact }) { Text("编辑") }
-                            if (fact.status == "ACTIVE") {
+                            if (fact.validTo == null && fact.status != "DISMISSED") {
+                                TextButton(onClick = { editing = fact }) { Text("编辑") }
                                 TextButton(onClick = { onDismiss(fact.id) }) { Text("停用") }
                             }
                         }

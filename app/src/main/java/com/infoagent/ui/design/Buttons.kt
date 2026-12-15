@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -25,27 +26,21 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-/**
- * 主操作：高对比度的实心药丸。
- *
- * 深色底上「最高对比」不是蓝色，是近白色底 + 近黑色字——它一眼就是主操作，
- * 又不会把界面染成一片 AI 蓝。
- */
 @Composable
 fun PrimaryPill(
     text: String,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val bg = if (dark) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface
-    val fg = if (dark) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.surface
+    val bg = MaterialTheme.colorScheme.primary
+    val fg = MaterialTheme.colorScheme.onPrimary
     val interaction = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
             .pressScale(interaction)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .background(bg, Radius.pill)
+            .heightIn(min = 48.dp)
             .padding(horizontal = 20.dp, vertical = 11.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -77,7 +72,7 @@ fun GhostPill(
             .clickable(interactionSource = interaction, indication = null, onClick = onClick),
     ) {
         Row(
-            modifier = Modifier.padding(contentPadding),
+            modifier = Modifier.heightIn(min = 48.dp).padding(contentPadding),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(

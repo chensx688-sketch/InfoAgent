@@ -8,6 +8,8 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -99,13 +101,6 @@ import androidx.compose.runtime.derivedStateOf
 @Composable
 fun MessagesScreen(vm: MessagesViewModel = viewModel()) {
     val context = LocalContext.current
-    // 界面上必须能看见版本号：不然装了哪一版全靠猜
-    val versionName = remember {
-        runCatching {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName
-        }.getOrNull() ?: ""
-    }
-    val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
     val conversations by vm.conversations.collectAsState(initial = emptyList())
     val capture by vm.capture.collectAsState()
@@ -130,17 +125,37 @@ fun MessagesScreen(vm: MessagesViewModel = viewModel()) {
     var importOpen by remember { mutableStateOf(false) }
     var toast by remember { mutableStateOf<String?>(null) }
 
+    androidx.compose.runtime.LaunchedEffect(toast) {
+        if (toast != null) {
+            kotlinx.coroutines.delay(3000)
+            toast = null
+        }
+    }
+    androidx.compose.runtime.LaunchedEffect(searchOpen, query) {
+        searchResults = emptyList()
+        if (searchOpen && query.isNotBlank()) {
+            kotlinx.coroutines.delay(230)
+            try {
+                searchResults = vm.searchWithContext(query)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                toast = "搜索失败，请重试"
+            }
+        }
+    }
+
     val selectedName = conversations.firstOrNull { it.peerId == selectedPeer }?.name ?: selectedPeer.orEmpty()
 
-    Column(Modifier.fillMaxSize()) {
-
-        CaptureStatusCard(
+    val dock = com.infoagent.ui.design.LocalDockInset.current
+    val overlay = selectedPeer == null && !searchOpen && conversations.isNotEmpty()
+    Column(Modifier.fillMaxSize().padding(bottom = if (overlay) 0.dp else dock)) {
+        if (selectedPeer == null && !searchOpen && conversations.isNotEmpty()) CaptureStatusCard(
             permission = capture.permission,
             connected = capture.serviceBound,
             rebinding = capture.rebinding,
             todayCount = capture.todayCount,
             lastIngestAt = capture.lastIngestAt,
-            lastOutcome = capture.lastOutcome,
             onRebind = { vm.rebindCapture() },
             onOpenSettings = { com.infoagent.capture.NotificationAccess.openSettings(context) },
             keepAlive = capture.keepAlive,
@@ -154,19 +169,18 @@ fun MessagesScreen(vm: MessagesViewModel = viewModel()) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = if (selectedPeer != null) selectedName else "全部会话",
+                text = when {
+                    selectedPeer != null -> selectedName
+                    searchOpen -> "搜索消息"
+                    conversations.isEmpty() -> "收件箱"
+                    else -> "${conversations.size} 个会话"
+                },
                 style = MaterialTheme.typography.titleMedium,
                 modifier = Modifier.weight(1f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(
-                versionName,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                modifier = Modifier.padding(end = 4.dp),
-            )
-            IconButton(onClick = {
+            if (conversations.isNotEmpty()) IconButton(onClick = {
                 searchOpen = !searchOpen
                 if (!searchOpen) {
                     query = ""
@@ -229,7 +243,6 @@ fun MessagesScreen(vm: MessagesViewModel = viewModel()) {
                 value = query,
                 onValueChange = { q ->
                     query = q
-                    scope.launch { searchResults = vm.searchWithContext(q) }
                 },
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
                 singleLine = true,
@@ -279,9 +292,10 @@ fun MessagesScreen(vm: MessagesViewModel = viewModel()) {
                 onToast = { toast = it },
                 onCopy = { clipboard.setText(AnnotatedString(it)) },
                 onFlag = { m, flag -> vm.setFlag(m, flag) },
-                onTodo = { m -> vm.turnIntoTodo(m) },
+                onTodo = { m -> vm.turnIntoTodo(m) { toast = it } },
             )
             conversations.isEmpty() -> EmptyConversations(
+                granted = capture.permission,
                 onEnableCapture = { com.infoagent.capture.NotificationAccess.openSettings(context) },
                 onImport = { importOpen = true },
             )
@@ -302,7 +316,7 @@ fun MessagesScreen(vm: MessagesViewModel = viewModel()) {
                     // 置顶的会话固定在最上面（不参与「今天/昨天/更早」分组），其余照旧按天分组
                     val (pinnedRows, restRows) = remember(visible) { ConversationGrouping.splitPinned(visible) }
                     val grouped = remember(restRows) { ConversationGrouping.group(restRows) }
-                    LazyColumn(Modifier.fillMaxSize()) {
+                    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = dock)) {
                         if (pinnedRows.isNotEmpty()) {
                             stickyHeader(key = "header-pinned") {
                                 DayGroupHeader(label = "置顶", count = pinnedRows.size)
@@ -346,8 +360,8 @@ fun MessagesScreen(vm: MessagesViewModel = viewModel()) {
         ImportDialog(
             onDismiss = { importOpen = false },
             onImport = { text ->
-                vm.importText(text) { n ->
-                    toast = if (n > 0) "已导入 $n 条消息" else "没有解析到有效消息（格式：名字: 内容）"
+                vm.importText(text) { result ->
+                    toast = result
                     importOpen = false
                 }
             },
@@ -362,7 +376,6 @@ private fun CaptureStatusCard(
     rebinding: Boolean,
     todayCount: Long,
     lastIngestAt: Long,
-    lastOutcome: String,
     onRebind: () -> Unit,
     onOpenSettings: () -> Unit,
     keepAlive: Boolean = false,
@@ -370,24 +383,41 @@ private fun CaptureStatusCard(
     onStartCapture: () -> Unit = {},
     onStopKeepAlive: () -> Unit = {},
 ) {
-    val normal = permission && connected && !rebinding && message == null
+    if (!permission) {
+        com.infoagent.ui.design.AppCard(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+            onClick = onOpenSettings,
+        ) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 13.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("通知使用权未开启", style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold)
+                    Text("开启后自动收集微信和 QQ 新消息", style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Spacer(Modifier.width(10.dp))
+                Text("去开启", color = MaterialTheme.colorScheme.primary,
+                    style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+            }
+        }
+        return
+    }
+    val normal = connected && !rebinding && message == null
     // 正常态收成一行；异常态整块展开（不折叠：这条就是"要你处理"的，不该藏起来）
     var details by rememberSaveable { mutableStateOf(false) }
 
     val tone = when {
-        !permission -> com.infoagent.ui.theme.AlertRed
         message != null -> com.infoagent.ui.theme.AlertRed
         connected -> com.infoagent.ui.theme.SuccessGreen
         else -> com.infoagent.ui.theme.AlertRed
     }
     val title = when {
-        !permission -> "还没开启通知使用权"
         message != null -> "采集出了点问题"
         connected -> "采集正常"
         else -> "监听已断开"
     }
     val subtitle = when {
-        !permission -> "开启后微信 / QQ 新消息自动静默入库，不会打扰你。"
         message != null -> message
         connected -> null
         else -> "后台监听被系统回收了，点「立即重连」通常能恢复。"
@@ -466,20 +496,11 @@ private fun CaptureStatusCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (!permission) {
-                    // 主操作：实心高亮 + 光晕，一眼就想点
-                    com.infoagent.ui.design.GlowActionPill(
-                        text = "去开启",
-                        color = com.infoagent.ui.theme.AlertRed,
-                        onClick = onOpenSettings,
-                    )
-                } else {
-                    com.infoagent.ui.design.TintedPill(
-                        text = if (rebinding) "正在启动…" else if (keepAlive) "停止保活" else "启动后台采集",
-                        onClick = { if (keepAlive) onStopKeepAlive() else onStartCapture() },
-                    )
-                }
                 com.infoagent.ui.design.TintedPill(
+                    text = if (rebinding) "正在启动…" else if (keepAlive) "停止保活" else "启动后台采集",
+                    onClick = { if (keepAlive) onStopKeepAlive() else onStartCapture() },
+                )
+                if (!connected) com.infoagent.ui.design.TintedPill(
                     text = if (rebinding) "重连中…" else "立即重连",
                     onClick = onRebind,
                 )
@@ -489,45 +510,35 @@ private fun CaptureStatusCard(
 }
 @Composable
 private fun EmptyConversations(
+    granted: Boolean,
     onEnableCapture: () -> Unit,
     onImport: () -> Unit,
 ) {
-    Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.widthIn(max = 300.dp),
-        ) {
-            // 主视觉：一颗安静发光的玻璃球（含接触阴影），不是扁平剪贴板图标
-            com.infoagent.ui.design.GlowOrb(size = 104.dp)
-            Spacer(Modifier.height(20.dp))
+    Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 30.dp, vertical = 30.dp),
+        contentAlignment = Alignment.Center) {
+        Column(Modifier.widthIn(max = 360.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            com.infoagent.ui.design.InboxMark()
+            Spacer(Modifier.height(26.dp))
+            Text(if (granted) "等待新消息" else "收好重要的消息",
+                style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)
+            Spacer(Modifier.height(10.dp))
             Text(
-                "还没有消息",
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            Spacer(Modifier.height(6.dp))
-            Text(
-                "消息只留在本机。开启通知使用权自动收，或者先粘一段微信聊天记录试试。",
-                style = MaterialTheme.typography.bodySmall,
-                textAlign = TextAlign.Center,
+                if (granted) "微信和 QQ 的新通知会出现在这里。你也可以粘贴已有的聊天记录。"
+                else "开启通知使用权，收集微信和 QQ 的新消息。也可以先粘贴一段聊天记录。",
+                style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            // 层级：主操作是近白实心药丸，次操作是玻璃描边——不再两个一样重的按钮并排
-            Row(
-                Modifier.padding(top = 22.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                com.infoagent.ui.design.PrimaryPill(text = "开启通知权限", onClick = onEnableCapture)
-                com.infoagent.ui.design.GhostPill(text = "粘贴导入", onClick = onImport)
+            Spacer(Modifier.height(28.dp))
+            if (!granted) {
+                com.infoagent.ui.design.PrimaryPill("开启通知使用权", onClick = onEnableCapture)
+                TextButton(onClick = onImport) { Text("粘贴导入") }
+            } else {
+                com.infoagent.ui.design.PrimaryPill("粘贴导入", onClick = onImport)
             }
-            Text(
-                "通知使用权只读取微信/QQ 通知正文，不会上传。",
-                style = MaterialTheme.typography.labelSmall,
-                textAlign = TextAlign.Center,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                modifier = Modifier.padding(top = 16.dp),
-            )
+            Spacer(Modifier.height(12.dp))
+            Text("记录保存在本机。启用 AI 后，整理所需内容会发往你配置的模型服务。",
+                style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.Center,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -618,10 +629,10 @@ private fun ConversationRow(
         Box {
             Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(
-                Modifier.size(42.dp).background(color.copy(alpha = 0.18f), RoundedCornerShape(14.dp)),
+                Modifier.size(46.dp).background(color.copy(alpha = 0.20f), CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(conv.name.take(1), color = color, fontWeight = FontWeight.Bold)
+                Text(conv.name.take(1), color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold)
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
@@ -680,7 +691,7 @@ private fun ConversationRow(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(2.dp))
-                // 第三段：今日要点（没有要点就退回条数）
+                // 会话列表同时保留要点和最近一条消息。
                 Text(
                     if (!point.isNullOrBlank()) "要点 · $point" else "共 ${conv.count} 条",
                     style = MaterialTheme.typography.labelSmall,

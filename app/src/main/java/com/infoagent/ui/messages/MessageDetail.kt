@@ -329,8 +329,7 @@ internal fun MessageDetail(
                             highlight = localQuery.trim(),
                             onLongPress = { haptic.performHapticFeedback(HapticFeedbackType.LongPress) },
                             onMemo = {
-                                vm.turnIntoMemo(row.message)
-                                onToast("已转为临时事件备忘")
+                                onTodo(row.message)
                             },
                             onCopy = { onCopy(row.message.content); onToast("已复制") },
                             onDelete = { vm.deleteMessage(row.message.id); onToast("已删除（回收站可恢复）") },
@@ -343,7 +342,6 @@ internal fun MessageDetail(
                             },
                             onTodo = { m ->
                                 onTodo(m)
-                                onToast("已转为待办（备忘 · 临时）")
                             },
                         )
                     }
