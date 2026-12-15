@@ -108,6 +108,7 @@ class BriefingPipeline(
         val gathered = try {
             gather(window, bizDate, now, config, boundsProvider())
         } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
             return@withContext BriefRun(null, 0, error = "读取素材失败：${e.message?.take(80)}")
         }
         if (gathered.input.messages.isEmpty() && gathered.dailyCount == 0 && gathered.tempCount == 0 && gathered.stageCount == 0) {
@@ -206,6 +207,7 @@ class BriefingPipeline(
                 stats = baseStats,
             )
         } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
             val fallback = latestRun(window, bizDate)
             return@withContext BriefRun(
                 null,
@@ -270,7 +272,7 @@ class BriefingPipeline(
         /** P0-1：不为空时表示“重试这条失败片段”，沿用原区间并原地更新该行 */
         retryOf: Long? = null,
     ): SliceRun = withContext(Dispatchers.Default) {
-        val original = retryOf?.let { runCatching { db.briefSliceDao().byId(it) }.getOrNull() }
+        val original = retryOf?.let { db.briefSliceDao().byId(it) }
         if (retryOf != null && original == null) {
             return@withContext SliceRun(
                 sliceId = 0, seq = 0, trigger = trigger, fromTs = 0, toTs = 0,
@@ -282,7 +284,7 @@ class BriefingPipeline(
         val now = clock()
         val bizDate = original?.bizDate ?: dateProvider()
         val prev = db.briefSliceDao().latestOk(bizDate)
-        val coveredMaxId = runCatching { db.briefSliceDao().maxCoveredId(bizDate) }.getOrNull() ?: 0L
+        val coveredMaxId = db.briefSliceDao().maxCoveredId(bizDate) ?: 0L
         val from = original?.fromTs ?: prev?.toTs ?: startOfDay(bizDate)
         val to = original?.toTs ?: now
         val rangeText = "${clockText(from)}–${clockText(to)}"
@@ -292,6 +294,7 @@ class BriefingPipeline(
         // 表现就是「再补一份还是之前那几句，最新数据永远进不来」。
         // 老片段（covered_max_id=0）保持按时间窗取数，兼容历史数据。
         val byId = retryOf == null && coveredMaxId > 0L
+        var readFailed = false
         val fresh: List<WechatMessageEntity> = try {
             if (retryOf != null) {
                 // 重试按原区间重新取素材（不依赖当前水位）
@@ -301,7 +304,10 @@ class BriefingPipeline(
             } else {
                 db.messageDao().messagesBetween(from, to)
             }
-        } catch (e: Exception) {
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            readFailed = true
             emptyList()
         }
         val newMaxId = fresh.maxOfOrNull { it.id } ?: coveredMaxId
@@ -395,6 +401,9 @@ class BriefingPipeline(
             )
         }
 
+        if (readFailed) {
+            return@withContext record("FAILED", null, null, 0, 0, 0, "读取消息失败，请重试", false, 0)
+        }
         // 手动是用户的显式动作，不受「5 分钟防抖」限制（否则刚补过一份再点就永远没反应）
         if (!force && trigger != "MANUAL" && to - from < 5 * 60_000L) {
             return@withContext record("SKIPPED", null, null, 0, 0, 0, "间隔不足 5 分钟，已跳过", true, 0)
@@ -410,9 +419,10 @@ class BriefingPipeline(
                 config = config,
                 bounds = boundsProvider(),
                 rangeOverride = longArrayOf(from, to),
-                messagesOverride = if (byId) fresh else null,
+                messagesOverride = fresh,
             )
         } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
             return@withContext record("FAILED", null, null, 0, 0, 0, "读取素材失败：${e.message?.take(80)}", false, 0)
         }
         if (gathered.input.messages.isEmpty() && gathered.dailyCount == 0 &&
@@ -505,6 +515,7 @@ class BriefingPipeline(
                 mapError(e), permanent, gathered.materialCount,
             )
         } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
             return@withContext record(
                 "FAILED", null, null, 0, 0, 0,
                 "调用失败：${e.message?.take(120)}", false, gathered.materialCount,
@@ -623,7 +634,7 @@ class BriefingPipeline(
         val raw = messagesOverride ?: db.messageDao().messagesBetween(range[0], range[1])
         // 采集范围：用户设为「不采集」的会话，历史消息也不再进简报素材
         // （否则关掉之后简报里还会一直出现它的旧内容，等于开关没生效）
-        val muted = runCatching { db.messageDao().mutedPeers().toSet() }.getOrElse { emptySet() }
+        val muted = db.messageDao().mutedPeers().toSet()
         val all = if (muted.isEmpty()) raw else raw.filterNot { it.peerId in muted }
         val mutedSkipped = raw.size - all.size
         val focus = runCatching { db.messageDao().focusPeers().toSet() }.getOrElse { emptySet() }

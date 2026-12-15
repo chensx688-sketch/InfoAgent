@@ -1,10 +1,11 @@
 package com.infoagent.data.util
 
 import com.infoagent.data.db.InfoAgentDatabase
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 
 /**
- * B2：AI 任务互斥锁（agent_lock 表）——自动整理、简报、记忆合并共用一把锁，
- * 只有「无人持有」或「租约过期」的持有者才能进入，避免三条流水线并发抢配额/互相取消请求。
+ * 同类任务用同名租约互斥。不同类型的任务可以并行。
  */
 object AgentLockGuard {
 
@@ -28,11 +29,15 @@ object AgentLockGuard {
         val dao = db.scheduleDao()
         dao.ensureLockRow(name)
         val now = System.currentTimeMillis()
-        if (dao.acquireLock(name, owner, now, now + LEASE_MS) <= 0) return null
+        // SQL 提交和收到结果之间也可能发生取消，不能让已获取的锁等到租约过期。
+        val acquired = withContext(NonCancellable) {
+            dao.acquireLock(name, owner, now, now + LEASE_MS)
+        }
+        if (acquired <= 0) return null
         return try {
             block()
         } finally {
-            runCatching { dao.releaseLock(name, owner) }
+            withContext(NonCancellable) { dao.releaseLock(name, owner) }
         }
     }
 }

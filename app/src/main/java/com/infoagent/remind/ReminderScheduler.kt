@@ -1,13 +1,15 @@
 package com.infoagent.remind
 
-import android.Manifest
 import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.os.Build
-import androidx.core.content.ContextCompat
+import androidx.room.withTransaction
+import androidx.work.CoroutineWorker
+import androidx.work.WorkerParameters
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
@@ -24,37 +26,57 @@ object ReminderScheduler {
 
     private const val ACTION = "com.infoagent.action.REMINDER"
     private const val KEY_ID = "reminder_id"
-    private const val KEY_TITLE = "title"
-    private const val KEY_FIRE_AT = "fire_at"
+    private val mutation = Mutex()
 
-    suspend fun schedule(context: Context, memoId: Long, title: String, fireAt: Long): Long? {
-        if (fireAt <= System.currentTimeMillis()) return null
-        val db = InfoAgentDatabase.get(context)
-        db.scheduleDao().deleteRemindersOfMemo(memoId)
-        val reminderId = db.scheduleDao().insertReminder(
-            ReminderEntity(kind = "MEMO", memoId = memoId, title = title, fireAt = fireAt),
-        )
-        arm(context, reminderId, title, fireAt)
-        return reminderId
-    }
+    suspend fun schedule(context: Context, memoId: Long, title: String, fireAt: Long): Long? =
+        mutation.withLock { replace(context, memoId, title, fireAt) }
 
     suspend fun cancel(context: Context, memoId: Long) {
-        runCatching {
-            val db = InfoAgentDatabase.get(context)
-            db.scheduleDao().reminderOfMemo(memoId)?.let { r ->
-                val am = context.getSystemService(AlarmManager::class.java)
-                am?.cancel(alarmIntent(context, r.id, "", 0L))
+        mutation.withLock { replace(context, memoId, "", null) }
+    }
+
+    /** 修改时间、勾选、撤销完成共用这个入口，按最新落库状态决定是否需要提醒。 */
+    suspend fun sync(context: Context, memoId: Long) = mutation.withLock {
+        val memo = InfoAgentDatabase.get(context).memoDao().byId(memoId)
+        replace(context, memoId, memo?.text.orEmpty(), memo?.assignedTime?.takeIf { memo.done == 0L })
+    }
+
+    private suspend fun replace(context: Context, memoId: Long, title: String, fireAt: Long?): Long? {
+        val db = InfoAgentDatabase.get(context)
+        val dao = db.scheduleDao()
+        val (prior, next) = db.withTransaction {
+            val old = dao.reminderOfMemo(memoId)
+            dao.deleteRemindersOfMemo(memoId)
+            val id = fireAt?.takeIf { it > System.currentTimeMillis() }?.let {
+                dao.insertReminder(ReminderEntity(kind = "MEMO", memoId = memoId, title = title, fireAt = it))
             }
-            db.scheduleDao().deleteRemindersOfMemo(memoId)
-            WorkManager.getInstance(context).cancelUniqueWork("reminder_memo_$memoId")
+            old to id
         }
+        prior?.let {
+            runCatching { context.getSystemService(AlarmManager::class.java)?.cancel(alarmIntent(context, it.id)) }
+            runCatching { WorkManager.getInstance(context).cancelUniqueWork("reminder_" + it.id) }
+        }
+        if (next != null && fireAt != null) arm(context, next, fireAt)
+        return next
+    }
+
+    /** 日界顺延、恢复备份和回收站还原后，补齐未来的提醒。 */
+    suspend fun syncMissing(context: Context) {
+        val db = InfoAgentDatabase.get(context)
+        db.memoDao().missingReminders(System.currentTimeMillis()).forEach { sync(context, it) }
     }
 
     suspend fun rescheduleAll(context: Context) {
-        runCatching {
-            val db = InfoAgentDatabase.get(context)
-            db.scheduleDao().pendingReminders(System.currentTimeMillis()).forEach { r ->
-                arm(context, r.id, r.title ?: "提醒", r.fireAt)
+        syncMissing(context)
+        val dao = InfoAgentDatabase.get(context).scheduleDao()
+        val now = System.currentTimeMillis()
+        dao.pendingReminders(now).forEach { arm(context, it.id, it.fireAt) }
+        dao.dueReminders(now).forEach {
+            // 重启只补发最近错过的提醒，不在开机时轰炸用户。
+            if (now - it.fireAt <= TimeUnit.MINUTES.toMillis(30)) {
+                queue(context, it.id, 0)
+            } else {
+                dao.deleteReminder(it.id)
             }
         }
     }
@@ -66,36 +88,49 @@ object ReminderScheduler {
         return am.canScheduleExactAlarms()
     }
 
-    private fun arm(context: Context, reminderId: Long, title: String, fireAt: Long) {
+    private fun arm(context: Context, reminderId: Long, fireAt: Long) {
         val am = context.getSystemService(AlarmManager::class.java)
-        if (am == null || fireAt <= System.currentTimeMillis()) return
-        val pi = alarmIntent(context, reminderId, title, fireAt)
-        val canExact = if (Build.VERSION.SDK_INT >= 31) am.canScheduleExactAlarms() else true
-        runCatching {
-            if (canExact) {
-                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, fireAt, pi)
-            } else {
-                // 无精确权限：允许待机时触发（可能延后几分钟），比不响好
-                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, fireAt, pi)
-            }
-        }.onFailure {
-            android.util.Log.w("InfoAgentReminder", "arm alarm failed", it)
+        if (am != null && fireAt > System.currentTimeMillis()) {
+            val pi = alarmIntent(context, reminderId)
+            if (runCatching {
+                    if (!hasExactAlarmPermission(context)) return@runCatching false
+                    am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, fireAt, pi)
+                    true
+                }.getOrDefault(false)
+            ) return
+            if (runCatching { am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, fireAt, pi) }.isSuccess) return
         }
+        queue(context, reminderId, (fireAt - System.currentTimeMillis()).coerceAtLeast(0))
     }
 
-    private fun alarmIntent(context: Context, reminderId: Long, title: String, fireAt: Long): PendingIntent {
+    private fun queue(context: Context, id: Long, delay: Long) {
+        val request = OneTimeWorkRequestBuilder<ReminderWorker>()
+            .setInputData(workDataOf(KEY_ID to id))
+            .setInitialDelay(delay, TimeUnit.MILLISECONDS)
+            .build()
+        WorkManager.getInstance(context).enqueueUniqueWork("reminder_$id", ExistingWorkPolicy.KEEP, request)
+    }
+
+    private fun alarmIntent(context: Context, reminderId: Long): PendingIntent {
         val intent = Intent(context, ReminderReceiver::class.java).apply {
             action = ACTION
             putExtra(KEY_ID, reminderId)
-            putExtra(KEY_TITLE, title)
-            putExtra(KEY_FIRE_AT, fireAt)
             setPackage(context.packageName)
         }
         return PendingIntent.getBroadcast(
-            context,
-            reminderId.toInt(),
-            intent,
+            context, reminderId.toInt(), intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+    }
+}
+
+class ReminderWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+    override suspend fun doWork(): Result = try {
+        deliverReminder(applicationContext, inputData.getLong("reminder_id", 0L))
+        Result.success()
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        if (runAttemptCount < 3) Result.retry() else Result.failure()
     }
 }

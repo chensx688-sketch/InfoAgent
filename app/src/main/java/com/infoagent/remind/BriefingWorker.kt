@@ -11,6 +11,7 @@ import com.infoagent.agent.Prompts
 import com.infoagent.data.db.InfoAgentDatabase
 import com.infoagent.data.settings.SettingsRepository
 import com.infoagent.island.NotificationFactory
+import kotlinx.coroutines.CancellationException
 
 /**
  * 定时简报 Worker（§10）：先跑自动整理，再生成简报并推送；
@@ -56,11 +57,11 @@ class BriefingWorker(context: Context, params: WorkerParameters) : CoroutineWork
                 )
             },
         ).withEnricher(com.infoagent.enrich.ContextEnricher.forApp(db, applicationContext))
-        // B2：与自动整理共用 agent_lock；把自动整理也收进同一把锁内，避免并发竞争 API 与消息批次
+        // 简报按 BRIEF 互斥。自动整理在内部另取 AUTOMEMO，已有整理任务时继续生成简报。
         val owner = "brief-" + java.util.UUID.randomUUID()
         val run = com.infoagent.data.util.AgentLockGuard.withLock(db, owner, com.infoagent.data.util.AgentLockGuard.BRIEF) {
             if (!catchUp) {
-                runCatching {
+                try {
                     val autoOutcome = AutoMemoPipeline(db, client, { settings.config() }).run()
                     if (autoOutcome is AutoMemoPipeline.Outcome.Created) {
                         val createdIds = autoOutcome.memoIds.toSet()
@@ -70,6 +71,10 @@ class BriefingWorker(context: Context, params: WorkerParameters) : CoroutineWork
                                 ReminderScheduler.schedule(applicationContext, m.id, m.text, m.assignedTime!!)
                             }
                     }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // 整理或提醒失败不阻塞本次简报。
                 }
             }
             pipeline.generateSlice(window)

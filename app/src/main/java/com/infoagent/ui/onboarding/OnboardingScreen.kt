@@ -1,6 +1,8 @@
 package com.infoagent.ui.onboarding
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -77,7 +79,7 @@ fun OnboardingScreen(onDone: () -> Unit) {
     FrostedBackground {
         Column(
             Modifier
-                .fillMaxSize()
+                .fillMaxSize().systemBarsPadding().imePadding()
                 .padding(horizontal = Space.xl, vertical = Space.xl)
                 .verticalScroll(rememberScrollState()),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -105,7 +107,13 @@ fun OnboardingScreen(onDone: () -> Unit) {
                     onKey = { apiKey = it },
                     onSave = {
                         scope.launch {
-                            saveError = settings.saveApi(baseUrl, "/chat/completions", model, 0.3, 2048, apiKey)
+                            saveError = try {
+                                settings.saveApi(baseUrl, "/chat/completions", model, 0.3, 2048, apiKey)
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                "无法保存，请检查本机存储后重试"
+                            }
                             if (saveError == null) step = 3
                         }
                     },
@@ -166,7 +174,7 @@ fun OnboardingScreen(onDone: () -> Unit) {
             }
             Spacer(Modifier.height(Space.md))
             Text(
-                "所有消息与备忘只存在你的手机本机，不会上传到任何第三方账号。",
+                "消息保存在本机。配置 AI 后，自动整理、简报与记忆会把所需内容发送给所选模型服务。",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -178,22 +186,22 @@ fun OnboardingScreen(onDone: () -> Unit) {
 private fun StepWelcome() {
     GlassSurface(modifier = Modifier.fillMaxWidth(), strong = true, shadow = 12.dp) {
         Column(Modifier.padding(Space.xl), horizontalAlignment = Alignment.CenterHorizontally) {
-            GlowOrb(size = 72.dp, breathe = false)
+            com.infoagent.ui.design.InboxMark()
             Spacer(Modifier.height(Space.lg))
             Text(
-                "我是住在你手机里的小助理",
+                "从聊天到待办",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Medium,
             )
             Spacer(Modifier.height(Space.sm))
             Text(
-                "默默帮你收好微信重要消息，定时整理成一份清爽报告，顺手把要办的事放进备忘并到点提醒你。",
+                "从微信和 QQ 通知里整理待办，按时提醒。",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(Space.md))
             Text(
-                "· 微信消息静默整理，不打扰你\n· 每天早 / 午 / 晚准点递上一份简报\n· 聊到要办的事，自动记进备忘并设好提醒",
+                "早、午、晚各一份简报。点开备忘的来源，随时核对原话。",
                 style = MaterialTheme.typography.bodySmall,
             )
         }

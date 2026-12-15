@@ -1,6 +1,7 @@
 package com.infoagent.ui.agent
 
 import android.app.Application
+import androidx.room.withTransaction
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.infoagent.agent.BriefRun
@@ -86,13 +87,16 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
 
     fun loadFreshness() {
         viewModelScope.launch {
-            _freshness.value = runCatching { freshnessRepo.load(_selectedDate.value) }.getOrNull()
+            val date = _selectedDate.value
+            val result = runCatching { freshnessRepo.load(date) }.getOrNull()
+            if (_selectedDate.value == date) _freshness.value = result
         }
     }
 
     fun loadMetrics(date: String = _selectedDate.value) {
         viewModelScope.launch {
-            _metrics.value = runCatching { metricsRepo.dayMetrics(date) }.getOrNull()
+            val result = runCatching { metricsRepo.dayMetrics(date) }.getOrNull()
+            if (_selectedDate.value == date) _metrics.value = result
         }
     }
 
@@ -105,7 +109,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
     fun dismissSliceError() { _sliceError.value = null }
 
     fun setDate(date: String) {
-        if (_selectedDate.value == date) return
+        if (!com.infoagent.data.util.DayBoundary.isValid(date) || _selectedDate.value == date) return
         _selectedDate.value = date
         _sliceError.value = null
         _metrics.value = null
@@ -159,24 +163,25 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
      * 为什么要带上下文：只有一句「报价单已发你」看不出所以然，
      * 前面那句「预算 8 万能不能做」才是判断依据——用户点进来看的是「凭什么这么说」。
      */
+    private var refJob: kotlinx.coroutines.Job? = null
+
     fun openRefs(ids: List<Long>) {
         if (ids.isEmpty()) return
+        refJob?.cancel()
         _refFocus.value = RefFocusLoading
-        viewModelScope.launch {
-            val focused = runCatching { db.messageDao().byIds(ids) }.getOrDefault(emptyList())
-            val context = if (focused.isEmpty()) {
-                emptyList()
-            } else {
-                val w = com.infoagent.data.repo.RefFocusBuilder.window(focused)
-                runCatching {
-                    db.messageDao().aroundPeer(focused.first().peerId, w.first, w.last)
-                }.getOrDefault(emptyList())
+        refJob = viewModelScope.launch {
+            _refFocus.value = try {
+                com.infoagent.data.repo.RefFocusBuilder.load(db.messageDao(), ids)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                RefFocusLoading.copy(note = "读取原消息失败，请返回重试")
             }
-            _refFocus.value = com.infoagent.data.repo.RefFocusBuilder.build(focused, context)
         }
     }
 
     fun closeRefs() {
+        refJob?.cancel()
         _refFocus.value = null
     }
 
@@ -197,6 +202,10 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 if (result.state != "OK") _sliceError.value = result.error ?: "重试失败"
                 refreshUsage()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _sliceError.value = "重试失败，稍后再试"
             } finally {
                 _generating.value = false
                 loadMetrics()
@@ -288,46 +297,55 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
 
     fun editFact(id: Long, text: String) {
         viewModelScope.launch {
-            db.memoryDao().editFact(id, text.trim(), System.currentTimeMillis())
-            _memoryMessage.value = "已更新记忆"
+            _memoryMessage.value = if (db.memoryDao().editFact(id, text, System.currentTimeMillis())) {
+                "已更新记忆，旧版本仍可查看"
+            } else {
+                "请检查内容，或刷新后重新选择有效记忆"
+            }
         }
     }
 
     /** 简报推荐 👍👎 → 写反馈表并回写引用的事实（§8.5 card 级反馈） */
     fun voteRecommendation(itemIndex: Int, memoryRefs: List<Long>, up: Boolean, sliceId: Long? = null) {
         viewModelScope.launch {
-            // B3：先把卡片级反馈落库，记忆合并时才能真正用上
-            runCatching {
-                db.agentDao().insertBriefFeedback(
-                    com.infoagent.data.db.BriefFeedbackEntity(
-                        runId = _run.value?.runId,
-                        sliceId = sliceId,
-                        section = "recommendation",
-                        itemIndex = itemIndex.toLong(),
-                        vote = if (up) 1L else 0L,
-                        ts = System.currentTimeMillis(),
-                    ),
-                )
+            try {
+                db.withTransaction {
+                    db.agentDao().insertBriefFeedback(
+                        com.infoagent.data.db.BriefFeedbackEntity(
+                            runId = _run.value?.runId,
+                            sliceId = sliceId,
+                            section = "recommendation",
+                            itemIndex = itemIndex.toLong(),
+                            vote = if (up) 1L else 0L,
+                            ts = System.currentTimeMillis(),
+                        ),
+                    )
+                    memoryRefs.distinct().forEach { factId ->
+                        val fact = db.memoryDao().factById(factId) ?: return@forEach
+                        if (fact.validTo != null || fact.status == "DISMISSED") return@forEach
+                        val now = System.currentTimeMillis()
+                        // A7：把 👍👎 累加进 feedback_sum 并据此重算，下一次记忆合并不再抹掉
+                        val nextFeedback = fact.feedbackSum + if (up) 2L else -5L
+                        val days = fact.lastSeen?.let { (now - it).toDouble() / 86_400_000.0 } ?: 0.0
+                        val next = com.infoagent.agent.MemoryMath
+                            .confidence(fact.evidenceCount.toInt(), nextFeedback.toInt(), days)
+                            .coerceAtLeast(0)
+                            .toLong()
+                        db.memoryDao().updateConfidence(
+                            factId,
+                            next,
+                            nextFeedback,
+                            if (next <= 0) "DISMISSED" else "ACTIVE",
+                            now,
+                        )
+                    }
+                }
+                _memoryMessage.value = if (up) "已记录为有帮助" else "已记录为不合适"
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _memoryMessage.value = "反馈未保存，请重试"
             }
-            memoryRefs.forEach { factId ->
-                val fact = db.memoryDao().topActiveFacts(100).firstOrNull { it.id == factId } ?: return@forEach
-                val now = System.currentTimeMillis()
-                // A7：把 👍👎 累加进 feedback_sum 并据此重算，下一次记忆合并不再抹掉
-                val nextFeedback = fact.feedbackSum + if (up) 2L else -5L
-                val days = fact.lastSeen?.let { (now - it).toDouble() / 86_400_000.0 } ?: 0.0
-                val next = com.infoagent.agent.MemoryMath
-                    .confidence(fact.evidenceCount.toInt(), nextFeedback.toInt(), days)
-                    .coerceAtLeast(0)
-                    .toLong()
-                db.memoryDao().updateConfidence(
-                    factId,
-                    next,
-                    nextFeedback,
-                    if (next <= 0) "DISMISSED" else "ACTIVE",
-                    now,
-                )
-            }
-            _memoryMessage.value = if (up) "已采纳：记忆置信度 +2" else "已否定：记忆置信度 -5"
         }
     }
 

@@ -28,6 +28,13 @@ data class RefFocus(
 
 object RefFocusBuilder {
 
+    suspend fun load(dao: com.infoagent.data.db.MessageDao, ids: List<Long>): RefFocus {
+        val focused = ids.distinct().chunked(500).flatMap { dao.byIds(it) }.sortedBy { it.ts }
+        val anchor = focused.firstOrNull() ?: return build(emptyList(), emptyList())
+        val range = window(focused)
+        return build(focused, dao.aroundPeer(anchor.peerId, range.first, range.last))
+    }
+
     /** 上下文窗口：目标消息前后各 3 小时，够看清「他前面说了什么」 */
     const val CONTEXT_WINDOW_MS = 3L * 60 * 60 * 1000
 

@@ -64,7 +64,15 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
     fun saveSettings(apiKey: String) {
         viewModelScope.launch {
             val d = _draft.value
-            val err = settings.saveApi(d.baseUrl, d.endpoint, d.model, d.temperature, d.maxTokens, apiKey)
+            val err = try {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    settings.saveApi(d.baseUrl, d.endpoint, d.model, d.temperature, d.maxTokens, apiKey)
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                "设置保存失败，请检查本机存储后重试"
+            }
             _toast.value = err ?: "已保存"
             if (err == null) {
                 _draft.value = _draft.value.copy(apiKeyPresent = !settings.apiKey().isNullOrBlank())

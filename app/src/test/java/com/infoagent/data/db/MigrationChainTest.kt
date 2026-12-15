@@ -3,6 +3,7 @@ package com.infoagent.data.db
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import org.json.JSONObject
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -67,6 +68,27 @@ class MigrationChainTest {
                     "INSERT OR REPLACE INTO room_master_table (id, identity_hash) VALUES(42, '" +
                         database.optString("identityHash") + "')",
                 )
+                if (version == 13) {
+                    // 超过旧实现的 500 条查询上限，混入未终结的重试和损坏记录。
+                    fun job(key: String, state: String, result: String) {
+                        raw.execSQL(
+                            "INSERT INTO auto_memo_job(batch_hash, state, result_json, created_at, updated_at) " +
+                                "VALUES(?, ?, ?, 1, 1)",
+                            arrayOf(key, state, result),
+                        )
+                    }
+                    raw.beginTransaction()
+                    try {
+                        repeat(501) { job("ok-$it", "DONE", """{"maxMsgId":$it}""") }
+                        job("dead", "FAILED", """{"dead":true,"maxMsgId":800}""")
+                        job("retry", "FAILED", """{"attempts":1,"maxMsgId":900}""")
+                        job("later", "DONE", """{"maxMsgId":700}""")
+                        job("corrupt", "DONE", "not json")
+                        raw.setTransactionSuccessful()
+                    } finally {
+                        raw.endTransaction()
+                    }
+                }
                 raw.version = version
             } finally {
                 raw.close()
@@ -99,6 +121,10 @@ class MigrationChainTest {
                 assertTrue("v$version 迁移后 brief_feedback 缺 slice_id", "slice_id" in columns("brief_feedback"))
                 // v13 的关键列：置顶写在会话表上；缺了这列，「置顶」点了不报错但也不会生效
                 assertTrue("v$version 迁移后 conversation 缺 pinned", "pinned" in columns("conversation"))
+                db.query("SELECT last_message_id FROM auto_memo_progress WHERE id = 1").use { progress ->
+                    assertTrue("v$version 迁移后缺自动整理进度", progress.moveToFirst())
+                    assertEquals(if (version == 13) 800L else 0L, progress.getLong(0))
+                }
             } finally {
                 opened.close()
                 file.delete()

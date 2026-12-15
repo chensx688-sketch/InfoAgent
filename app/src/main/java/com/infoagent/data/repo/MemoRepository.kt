@@ -5,6 +5,7 @@ import com.infoagent.data.db.InfoAgentDatabase
 import com.infoagent.data.db.MemoArchiveEntity
 import com.infoagent.data.db.MemoItemEntity
 import com.infoagent.data.util.DayBoundary
+import com.infoagent.data.db.MemoSourceEntity
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -47,6 +48,28 @@ class MemoRepository(private val db: InfoAgentDatabase) {
                 updatedAt = now,
             ),
         )
+    }
+
+    /** 两个消息操作共用一个事务，长按和快捷按钮连点也只产生一条待办。 */
+    suspend fun addFromMessage(messageId: Long, today: String = DayBoundary.today()): Long? = db.withTransaction {
+        val message = db.messageDao().findById(messageId) ?: return@withTransaction null
+        if (message.recalled == 1L || message.content.isBlank()) return@withTransaction null
+        dao.openMemoForMessage(message.id, today)?.let { return@withTransaction it }
+        val now = System.currentTimeMillis()
+        val id = dao.insert(
+            MemoItemEntity(
+                kind = "TEMP", text = message.content.take(200), sortOrder = dao.nextTempOrder(today),
+                cycleDate = today, sourceApp = message.appSource, sourceConv = message.peerName,
+                sourceMsgId = message.id, createdAt = now, updatedAt = now,
+            ),
+        )
+        dao.insertSource(MemoSourceEntity(id, message.id))
+        id
+    }
+
+    suspend fun sourceFocus(item: MemoItemEntity): RefFocus {
+        val ids = dao.sourcesOfMemo(item.id).map { it.msgId }.ifEmpty { listOfNotNull(item.sourceMsgId) }
+        return RefFocusBuilder.load(db.messageDao(), ids)
     }
 
     suspend fun updateText(id: Long, text: String, assignedTime: Long?) =
@@ -113,10 +136,6 @@ class MemoRepository(private val db: InfoAgentDatabase) {
         dao.updateKindOrder(item.id, kind, order, today, System.currentTimeMillis())
     }
 
-    /**
-     * 归档：所有 cycle_date < today 的 DAILY 复制进 memo_archive 后删除（§10 日界 00:00）。
-     * 返回归档条数。
-     */
     /** 日界：DAILY 顺延（留档 + 重置勾选），TEMP 超 30 天归档；STAGE 永不清 */
     suspend fun archiveBefore(today: String = DayBoundary.today()): Int = db.withTransaction {
         var archived = 0
@@ -135,7 +154,11 @@ class MemoRepository(private val db: InfoAgentDatabase) {
                 ),
             )
             // 关键：不删除，顺延到今天并重置勾选
-            dao.rolloverDaily(m.id, today, now)
+            val nextTime = m.assignedTime?.let { millis ->
+                val localTime = java.time.Instant.ofEpochMilli(millis).atZone(DayBoundary.zone).toLocalTime()
+                java.time.LocalDate.parse(today).atTime(localTime).atZone(DayBoundary.zone).toInstant().toEpochMilli()
+            }
+            dao.rolloverDaily(m.id, today, nextTime, now)
             archived++
         }
 

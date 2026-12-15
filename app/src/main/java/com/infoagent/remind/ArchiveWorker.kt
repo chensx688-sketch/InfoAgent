@@ -22,12 +22,17 @@ class ArchiveWorker(context: Context, params: WorkerParameters) : CoroutineWorke
 
     override suspend fun doWork(): Result {
         val db = InfoAgentDatabase.get(applicationContext)
-        return runCatching {
+        return try {
             MemoRepository(db).archiveBefore(DayBoundary.today())
+            ReminderScheduler.syncMissing(applicationContext)
             // B1：顺手清理过期的回收站条目
             db.memoryDao().purgeExpiredRecycle(System.currentTimeMillis())
             Result.success()
-        }.getOrElse { Result.retry() }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            Result.retry()
+        }
     }
 
     companion object {

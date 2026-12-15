@@ -29,6 +29,7 @@ class MainActivity : ComponentActivity() {
 
     /** B3：路由参数深链；onNewIntent 时更新，NavHost 观察到就导航 */
     private val deepLinkState = androidx.compose.runtime.mutableStateOf<com.infoagent.ui.nav.DeepLink?>(null)
+    private val routeRequest = androidx.compose.runtime.mutableLongStateOf(0L)
     private val startRouteState = androidx.compose.runtime.mutableStateOf("messages")
 
     private fun routeOf(intent: Intent?): String = when (intent?.getStringExtra("open")) {
@@ -53,6 +54,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        routeRequest.longValue++
         startRouteState.value = routeOf(intent)
         deepLinkState.value = deepLinkOf(intent)
     }
@@ -125,14 +127,6 @@ class MainActivity : ComponentActivity() {
                     android.graphics.drawable.ColorDrawable(if (dark) 0xFF05070B.toInt() else 0xFFF7F8FB.toInt()),
                 )
             }
-            androidx.compose.runtime.LaunchedEffect(dark) {
-                val controller = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
-                controller.isAppearanceLightStatusBars = !dark
-                controller.isAppearanceLightNavigationBars = !dark
-                window.setBackgroundDrawable(
-                    android.graphics.drawable.ColorDrawable(if (dark) 0xFF05070B.toInt() else 0xFFF7F8FB.toInt()),
-                )
-            }
             InfoAgentTheme(darkTheme = dark) {
                 val context = LocalContext.current
                 val settings = androidx.compose.runtime.remember {
@@ -147,7 +141,7 @@ class MainActivity : ComponentActivity() {
                     false -> com.infoagent.ui.onboarding.OnboardingScreen(onDone = { onboarded = true })
                     else -> {
                         RequestNotificationPermission()
-                        InfoAgentAppUi(initialRoute = startRouteState.value, deepLink = deepLinkState.value)
+                        InfoAgentAppUi(initialRoute = startRouteState.value, deepLink = deepLinkState.value, request = routeRequest.longValue)
                     }
                 }
             }
@@ -175,8 +169,9 @@ private fun RequestNotificationPermission() {
 fun InfoAgentAppUi(
     initialRoute: String = "messages",
     deepLink: com.infoagent.ui.nav.DeepLink? = null,
+    request: Long = 0,
 ) {
-    com.infoagent.ui.nav.AppNavHost(startRoute = initialRoute, deepLink = deepLink)
+    com.infoagent.ui.nav.AppNavHost(startRoute = initialRoute, deepLink = deepLink, request = request)
 }
 
 

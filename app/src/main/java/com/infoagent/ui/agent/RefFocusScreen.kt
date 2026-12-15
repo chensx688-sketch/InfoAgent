@@ -49,13 +49,14 @@ fun RefFocusScreen(
     focus: RefFocus,
     onClose: () -> Unit,
 ) {
+    androidx.activity.compose.BackHandler(onBack = onClose)
     Column(Modifier.fillMaxSize()) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = onClose) {
-                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回简报")
+                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回")
             }
             Column(Modifier.weight(1f)) {
                 Text(
@@ -66,7 +67,7 @@ fun RefFocusScreen(
                 )
                 Text(
                     if (focus.focusedCount > 0) {
-                        "这段简报引用了其中 ${focus.focusedCount} 条"
+                        "已标出原消息，共 ${focus.focusedCount} 条"
                     } else {
                         "同一时段的会话记录"
                     },

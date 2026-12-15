@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.EditNote
@@ -35,7 +34,17 @@ import androidx.navigation.navArgument
 import com.infoagent.ui.agent.AgentScreen
 import com.infoagent.ui.agent.SettingsScreen
 import com.infoagent.ui.design.DockItem
-import com.infoagent.ui.design.DockHeight
+import com.infoagent.ui.design.DockBackdrop
+import com.infoagent.ui.design.recordBackdrop
+import com.infoagent.ui.design.LocalDockInset
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import com.infoagent.ui.design.FloatingGlassDock
 import com.infoagent.ui.design.FrostedBackground
 import com.infoagent.ui.memos.MemosScreen
@@ -44,45 +53,48 @@ import com.infoagent.ui.messages.MessagesScreen
 private val tabs = listOf(
     DockItem("messages", "消息", Icons.Outlined.ChatBubbleOutline),
     DockItem("memos", "备忘", Icons.Outlined.EditNote),
-    DockItem("agent", "Agent", Icons.Outlined.AutoAwesome),
+    DockItem("agent", "简报", Icons.Outlined.AutoAwesome),
 )
 
 /** 通知/外部跳转带入的深链；token 变化用于在已打开时也触发一次导航 */
 data class DeepLink(val sliceId: Long, val date: String?, val token: Long = System.nanoTime())
 
-/**
- * 页面骨架：**极简顶栏 + 悬浮玻璃坞**。
- *
- * 设计判断：
- * - 顶栏只保留"当前在哪"和"设置"，文字用小字重（Medium）+ 收紧字距，
- *   不再用 CenterAligned 的大标题压在上面（大标题 + 玻璃卡片会让首屏没地方呼吸）；
- * - 底部不再贴边放 `NavigationBar`，换成漂浮的玻璃坞；内容区按坞高度留白，
- *   列表最后一项不会钻到玻璃下面；
- * - 顶栏下面留一条 24dp 的透明渐变，滚动的列表会柔和地"没入"顶部，而不是被硬切一刀。
- */
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun AppNavHost(
     startRoute: String = "messages",
     deepLink: DeepLink? = null,
+    request: Long = 0,
 ) {
     val settingsVm: com.infoagent.ui.agent.SettingsViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
     val nav = rememberNavController()
     val backStack by nav.currentBackStackEntryAsState()
     val route = backStack?.destination?.route.orEmpty()
     val isSettings = route.startsWith("settings")
+    val layer = rememberGraphicsLayer()
+    val backdrop = remember(layer) { DockBackdrop(layer) }.takeIf {
+        android.os.Build.VERSION.SDK_INT >= 31 && !isSettings && !route.startsWith("agent")
+    }
 
-    val lastStart = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(startRoute) }
-    LaunchedEffect(startRoute) {
-        if (startRoute != lastStart.value && !startRoute.startsWith("agent")) {
-            nav.navigate(startRoute) { launchSingleTop = true }
+    val handled = androidx.compose.runtime.saveable.rememberSaveable(startRoute) {
+        androidx.compose.runtime.mutableLongStateOf(-1L)
+    }
+    LaunchedEffect(startRoute, request) {
+        if (handled.longValue == request) return@LaunchedEffect
+        handled.longValue = request
+        if (deepLink == null && (startRoute != "messages" || request > 0)) {
+            nav.navigate(startRoute) {
+                popUpTo("messages") { saveState = true }
+                launchSingleTop = true
+                restoreState = true
+            }
         }
-        lastStart.value = startRoute
     }
 
     LaunchedEffect(deepLink?.token) {
         val d = deepLink ?: return@LaunchedEffect
-        nav.navigate("agent?sliceId=${d.sliceId}&date=${d.date.orEmpty()}") {
+        val date = d.date?.takeIf(com.infoagent.data.util.DayBoundary::isValid).orEmpty()
+        nav.navigate("agent?sliceId=${d.sliceId}&date=$date") {
             popUpTo(nav.graph.findStartDestination().id) { saveState = true }
             launchSingleTop = true
         }
@@ -90,6 +102,7 @@ fun AppNavHost(
 
     FrostedBackground {
         Scaffold(
+            contentColor = MaterialTheme.colorScheme.onSurface,
             containerColor = Color.Transparent,
             topBar = {
                 TopAppBar(
@@ -99,25 +112,30 @@ fun AppNavHost(
                     ),
                     title = {
                         Text(
-                            titleOf(route),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Medium,
+                            titleOf(route.ifBlank { startRoute }, backStack?.arguments?.getString("section")),
+                            modifier = Modifier.semantics { heading() },
+                            style = if (isSettings) MaterialTheme.typography.titleLarge else MaterialTheme.typography.displaySmall,
+                            fontWeight = FontWeight.Bold,
                         )
                     },
                     navigationIcon = {
                         if (isSettings) {
                             IconButton(onClick = { nav.popBackStack() }) {
-                                Icon(Icons.Outlined.ArrowBack, contentDescription = "返回")
+                                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回")
                             }
                         }
                     },
                     actions = {
                         if (!isSettings) {
-                            IconButton(onClick = { nav.navigate("settings") }) {
+                            com.infoagent.ui.design.GlassPill(
+                                modifier = Modifier.padding(end = 12.dp).size(46.dp),
+                                onClick = { nav.navigate("settings") { launchSingleTop = true } },
+                            ) {
                                 Icon(
                                     Icons.Outlined.Settings,
                                     contentDescription = "设置",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.align(Alignment.Center).size(23.dp),
+                                    tint = MaterialTheme.colorScheme.onSurface,
                                 )
                             }
                         }
@@ -128,6 +146,7 @@ fun AppNavHost(
                 if (!isSettings) {
                     FloatingGlassDock(
                         items = tabs,
+                        backdrop = backdrop,
                         currentRoute = route,
                         onSelect = { tab ->
                             nav.navigate(tab.route) {
@@ -140,35 +159,43 @@ fun AppNavHost(
                 }
             },
         ) { padding ->
-            Box(Modifier.fillMaxSize().padding(padding)) {
-                NavHost(navController = nav, startDestination = startRoute) {
-                    composable("messages") { MessagesScreen() }
-                    composable("memos") { MemosScreen() }
-                    composable("agent") {
-                        AgentScreen(onOpenSettings = { nav.navigate("settings") })
-                    }
-                    composable(
-                        "agent?sliceId={sliceId}&date={date}",
-                        arguments = listOf(
-                            navArgument("sliceId") { type = NavType.LongType; defaultValue = 0L },
-                            navArgument("date") { type = NavType.StringType; defaultValue = "" },
-                        ),
-                    ) { entry ->
-                        val id = entry.arguments?.getLong("sliceId")?.takeIf { it > 0 }
-                        AgentScreen(
-                            initialSliceId = id,
-                            initialDate = entry.arguments?.getString("date")?.takeIf { it.isNotBlank() },
-                            onOpenSettings = { nav.navigate("settings") },
-                        )
-                    }
-                    composable("settings") {
-                        com.infoagent.ui.agent.SettingsHomeScreen(
-                            onOpen = { section -> nav.navigate("settings/$section") },
-                            vm = settingsVm,
-                        )
-                    }
-                    composable("settings/{section}") { entry ->
-                        SettingsScreen(section = entry.arguments?.getString("section"), vm = settingsVm)
+            val underDock = !isSettings && !route.startsWith("agent")
+            val bottom = padding.calculateBottomPadding()
+            CompositionLocalProvider(LocalDockInset provides if (underDock) bottom else 0.dp) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                    Box(Modifier.widthIn(max = 760.dp).fillMaxSize()
+                        .padding(top = padding.calculateTopPadding(), bottom = if (underDock) 0.dp else bottom)
+                        .recordBackdrop(backdrop)) {
+                        NavHost(navController = nav, startDestination = "messages") {
+                            composable("messages") { MessagesScreen() }
+                            composable("memos") { MemosScreen() }
+                            composable("agent") {
+                                AgentScreen(onOpenSettings = { nav.navigate("settings/model") })
+                            }
+                            composable(
+                                "agent?sliceId={sliceId}&date={date}",
+                                arguments = listOf(
+                                    navArgument("sliceId") { type = NavType.LongType; defaultValue = 0L },
+                                    navArgument("date") { type = NavType.StringType; defaultValue = "" },
+                                ),
+                            ) { entry ->
+                                val id = entry.arguments?.getLong("sliceId")?.takeIf { it > 0 }
+                                AgentScreen(
+                                    initialSliceId = id,
+                                    initialDate = entry.arguments?.getString("date")?.takeIf { it.isNotBlank() },
+                                    onOpenSettings = { nav.navigate("settings/model") },
+                                )
+                            }
+                            composable("settings") {
+                                com.infoagent.ui.agent.SettingsHomeScreen(
+                                    onOpen = { section -> nav.navigate("settings/$section") },
+                                    vm = settingsVm,
+                                )
+                            }
+                            composable("settings/{section}") { entry ->
+                                SettingsScreen(section = entry.arguments?.getString("section"), vm = settingsVm)
+                            }
+                        }
                     }
                 }
             }
@@ -176,12 +203,12 @@ fun AppNavHost(
     }
 }
 
-private fun titleOf(route: String): String = when {
+private fun titleOf(route: String, section: String?): String = when {
     route.startsWith("messages") -> "消息"
     route.startsWith("memos") -> "备忘"
-    route.startsWith("agent") -> "Agent"
+    route.startsWith("agent") -> "智能助理"
     route == "settings" -> "设置"
-    route.startsWith("settings/") -> when (route.removePrefix("settings/")) {
+    route.startsWith("settings/") -> when (section) {
         "model" -> "模型与接口"
         "capture" -> "采集"
         "brief" -> "简报"

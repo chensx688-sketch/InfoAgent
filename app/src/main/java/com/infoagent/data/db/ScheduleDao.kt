@@ -39,8 +39,16 @@ interface ScheduleDao {
     @Query("SELECT * FROM reminder WHERE fired = 0 AND fire_at > :now ORDER BY fire_at ASC LIMIT 1")
     suspend fun nextReminder(now: Long): ReminderEntity?
 
-    @Query("UPDATE reminder SET fired = 1, fired_at = :now WHERE id = :id")
-    suspend fun markFired(id: Long, now: Long)
+    /** 仅仍有效、未触发的提醒能被一个投递入口领取。 */
+    @Query(
+        "UPDATE reminder SET fired = 1, fired_at = :now WHERE id = :id AND fired = 0 AND fire_at <= :now " +
+            "AND (memo_id IS NULL OR EXISTS (SELECT 1 FROM memo_item m WHERE m.id = reminder.memo_id " +
+            "AND m.done = 0 AND m.assigned_time = reminder.fire_at))",
+    )
+    suspend fun claimReminder(id: Long, now: Long): Int
+
+    @Query("UPDATE reminder SET fired = 0, fired_at = NULL WHERE id = :id AND fired_at = :now")
+    suspend fun releaseReminder(id: Long, now: Long)
 
     @Query("DELETE FROM reminder WHERE id = :id")
     suspend fun deleteReminder(id: Long)

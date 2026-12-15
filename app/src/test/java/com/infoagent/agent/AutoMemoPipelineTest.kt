@@ -1,12 +1,21 @@
 package com.infoagent.agent
 
 import android.content.Context
+import androidx.room.withTransaction
 import androidx.test.core.app.ApplicationProvider
+import com.infoagent.data.db.ConversationEntity
 import com.infoagent.data.db.InfoAgentDatabase
 import com.infoagent.data.db.MemoItemEntity
+import com.infoagent.data.db.WechatMessageEntity
 import com.infoagent.data.repo.IncomingMessage
 import com.infoagent.data.repo.MessageRepository
+import com.infoagent.data.util.AgentLockGuard
+import com.infoagent.data.util.DayBoundary
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -27,8 +36,12 @@ class AutoMemoPipelineTest {
 
     private class FakeClient(var payload: String) : AgentClient {
         var calls = 0
+        val prompts = mutableListOf<String>()
+        var beforeReply: suspend () -> Unit = {}
         override suspend fun complete(config: ApiConfig, messages: List<ChatMessage>, onDelta: ((String) -> Unit)?): ChatResult {
             calls++
+            prompts += messages.last().content
+            beforeReply()
             return ChatResult(payload, 80, 40)
         }
 
@@ -53,6 +66,155 @@ class AutoMemoPipelineTest {
         val base = 1_791_000_000_000L
         repo.ingest(IncomingMessage("wechat", "王总", "王总", "王总", "IN", "text", "明天下午三点开会，记得带合同", base - 60_000))
         repo.ingest(IncomingMessage("wechat", "家人群", "家人群", "妈妈", "IN", "text", "周末回家吃饭", base - 30_000, isGroup = true))
+    }
+
+    private suspend fun message(key: String, text: String, peer: String = "课程群", type: String = "text"): Long {
+        val ts = 1_791_000_000_000L
+        return db.messageDao().insert(
+            WechatMessageEntity(
+                peerId = peer, peerName = peer, direction = "IN", msgType = type, content = text,
+                ts = ts, firstTs = ts, lastTs = ts, dedupKey = key,
+            ),
+        )
+    }
+
+    @Test
+    fun `整页噪声后仍能取到待办且不会越过下一批`() = runBlocking {
+        db = InfoAgentDatabase.build(context, "automemo-backlog.db")
+        db.withTransaction {
+            db.messageDao().upsertConversation(ConversationEntity("静音群", muted = 1))
+            message("muted", "不应发送的内容", peer = "静音群")
+            message("system", "系统通知", type = "system")
+            message("folded", "折叠通知", type = "folded")
+            db.messageDao().updateRecalled(message("recalled", "已撤回的消息"), 1)
+            repeat(135) { message("noise-$it", "领取红包 $it") }
+        }
+        val first = message("a", "明天交作业")
+        message("media", "[图片]")
+        val second = message("b", "下午领仪器")
+        val third = message("c", "晚上还书")
+        val client = FakeClient("""{"items":[],"skip":true}""")
+        pipeline(client).run(batchLimit = 2)
+        assertEquals(1, client.calls)
+        val prompt = client.prompts.single()
+        assertTrue("[#$first]" in prompt && "[#$second]" in prompt && "[#$third]" !in prompt)
+        for (hidden in listOf("静音群", "系统通知", "折叠通知", "已撤回", "领取红包", "[图片]")) {
+            assertTrue(hidden !in prompt)
+        }
+        pipeline(client).run(batchLimit = 2)
+        assertEquals(2, client.calls)
+        assertTrue("[#$third]" in client.prompts.last() && "[#$second]" !in client.prompts.last())
+        pipeline(client).run()
+        assertEquals(2, client.calls)
+    }
+
+    @Test
+    fun `两个入口并发只请求一次且取消后立即可重试`() = runBlocking {
+        db = InfoAgentDatabase.build(context, "automemo-lock.db")
+        seedTwoMessages()
+        val started = CompletableDeferred<Unit>()
+        val first = FakeClient("""{"items":[]}""")
+        first.beforeReply = {
+            started.complete(Unit)
+            kotlinx.coroutines.awaitCancellation()
+        }
+        val second = FakeClient("""{"items":[]}""")
+        withTimeout(10_000) {
+            val task = launch { pipeline(first).run() }
+            started.await()
+            try {
+                assertEquals(AutoMemoPipeline.Outcome.Busy, pipeline(second).run())
+                assertEquals(0, second.calls)
+            } finally {
+                task.cancelAndJoin()
+            }
+            assertEquals(null, db.scheduleDao().lock(AgentLockGuard.AUTOMEMO)?.owner)
+            pipeline(second).run()
+            assertEquals(1, second.calls)
+        }
+    }
+
+    @Test
+    fun `写入来源失败时不会留下残缺的备忘或跳过原消息`() = runBlocking {
+        db = InfoAgentDatabase.build(context, "automemo-atomic.db")
+        val id = message("a", "明天交作业")
+        val client = FakeClient("""{"items":[{"title":"交作业","source_msg_ids":[$id]}]}""")
+        val sql = db.openHelper.writableDatabase
+        sql.execSQL("CREATE TRIGGER fail_source BEFORE INSERT ON memo_source BEGIN SELECT RAISE(ABORT, 'test'); END")
+        assertTrue(pipeline(client).run() is AutoMemoPipeline.Outcome.Failed)
+        assertTrue(db.memoDao().list("2026-11-04", "TEMP").isEmpty())
+        assertEquals(null, db.agentDao().autoMemoProgress())
+        sql.execSQL("DROP TRIGGER fail_source")
+        assertTrue(pipeline(client).run() is AutoMemoPipeline.Outcome.Created)
+        val memo = db.memoDao().list("2026-11-04", "TEMP").single()
+        assertEquals(id, db.memoDao().sourcesOfMemo(memo.id).single().msgId)
+    }
+
+    @Test
+    fun `纯噪声只推进进度且不请求模型不计费`() = runBlocking {
+        db = InfoAgentDatabase.build(context, "automemo-noise.db")
+        val last = message("a", "点击领取优惠券")
+        val client = FakeClient("""{"items":[]}""")
+        assertEquals(AutoMemoPipeline.Outcome.Nothing, pipeline(client).run())
+        assertEquals(last, db.agentDao().autoMemoProgress())
+        assertEquals(0, client.calls)
+        assertEquals(null, db.agentDao().budgetOf("2026-11-04", BudgetGuard.USE_AUTO_MEMO))
+        message("b", "到办公室交作业")
+        pipeline(client).run()
+        assertEquals(1, client.calls)
+    }
+
+    @Test
+    fun `额度耗尽不跳过消息也不反复创建失败批次`() = runBlocking {
+        db = InfoAgentDatabase.build(context, "automemo-limit.db")
+        val budget = BudgetGuard(db.agentDao()) { "2026-11-04" }
+        repeat(8) { budget.record(BudgetGuard.USE_AUTO_MEMO, 1, 1) }
+        val id = message("a", "提交报告")
+        val client = FakeClient("""{"items":[]}""")
+        assertTrue(pipeline(client).run() is AutoMemoPipeline.Outcome.Skipped)
+        assertEquals(null, db.agentDao().autoMemoProgress())
+        assertTrue(db.agentDao().jobsByState("FAILED", 1).isEmpty())
+        assertEquals(0, client.calls)
+        pipeline(client, "2026-11-05").run()
+        assertEquals(1, client.calls)
+        assertEquals(id, db.agentDao().autoMemoProgress())
+    }
+
+    @Test
+    fun `整理期间新消息留到下批且只关联本批有效来源`() = runBlocking {
+        db = InfoAgentDatabase.build(context, "automemo-snapshot.db")
+        val a = message("a", "明天下午三点\n交作业")
+        val b = message("b", "地点在办公室")
+        val client = FakeClient("""{"items":[{"title":"去办公室交作业","source_msg_ids":[999,$a,$a,$b]}]}""")
+        client.beforeReply = { message("new", "领取测量仪器") }
+        assertTrue(pipeline(client).run() is AutoMemoPipeline.Outcome.Created)
+        val memo = db.memoDao().list("2026-11-04", "TEMP").single()
+        assertEquals(a, memo.sourceMsgId)
+        assertEquals("课程群", memo.sourceConv)
+        assertEquals(listOf(a, b), db.memoDao().sourcesOfMemo(memo.id).map { it.msgId })
+        assertEquals(b, db.agentDao().autoMemoProgress())
+        assertTrue(DayBoundary.dayOf(1_791_000_000_000L) in client.prompts.single())
+        assertTrue("明天下午三点\\n交作业" in client.prompts.single())
+        val next = FakeClient("""{"items":[]}""")
+        pipeline(next).run()
+        assertTrue("领取测量仪器" in next.prompts.single())
+        assertTrue("办公室" !in next.prompts.single())
+    }
+
+    @Test
+    fun `凭证错误和限流不应让未处理消息进入死信`() = runBlocking {
+        db = InfoAgentDatabase.build(context, "automemo-auth.db")
+        val id = message("a", "记得交报告")
+        val client = FakeClient("""{"items":[]}""")
+        for (code in listOf(401, 403, 429)) {
+            client.beforeReply = { throw ApiHttpException(code, "HTTP $code") }
+            pipeline(client).run()
+        }
+        assertEquals(null, db.agentDao().autoMemoProgress())
+        client.beforeReply = {}
+        pipeline(client).run()
+        assertEquals(4, client.calls)
+        assertEquals(id, db.agentDao().autoMemoProgress())
     }
 
     @Test
@@ -121,6 +283,8 @@ class AutoMemoPipelineTest {
         assertTrue("缺 items 必须走 Failed", first is AutoMemoPipeline.Outcome.Failed)
         val job = db.agentDao().jobsByState("FAILED", 5).first()
         assertTrue("失败批次不能写 maxMsgId（否则消息永久丢弃）", !job.resultJson.orEmpty().contains("maxMsgId"))
+        assertEquals(null, db.agentDao().autoMemoProgress())
+        assertEquals("failed", db.agentDao().recentTraces(1).single().parseResult)
 
         // 再跑一次仍应处理同一批消息，而不是把它们当成已处理
         val second = pipeline(client).run()

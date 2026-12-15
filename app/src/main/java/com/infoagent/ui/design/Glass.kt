@@ -24,15 +24,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
-/**
- * 玻璃面板：本项目唯一的「玻璃」实现。
- *
- * 组成只有四层，缺一层就会显得脏或者塑料：
- * 1. 半透明底（白 5%~9%，深色底上才有「透」的感觉）；
- * 2. 上亮下暗的 1dp 发丝描边（光从上方来）；
- * 3. 顶部 1px 内高光（对应 CSS 的 `inset 0 1px 0 rgba(255,255,255,.1)`）；
- * 4. 需要「浮起来」时才加投影——一屏里最多两个元素有投影，多了就变糊。
- */
+/** 浮层的柔光描边。只有悬浮导航需要采样背后的滚动内容。 */
 @Composable
 fun GlassSurface(
     modifier: Modifier = Modifier,
@@ -48,14 +40,17 @@ fun GlassSurface(
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val fill = when {
         fillOverride != null -> androidx.compose.ui.graphics.SolidColor(fillOverride)
+        !dark && strong -> Brush.verticalGradient(
+            listOf(Color.White.copy(alpha = 0.78f), Color(0x96DCEAFF)),
+        )
         !dark -> Brush.verticalGradient(
-            listOf(Color.White.copy(alpha = 0.90f), Color.White.copy(alpha = 0.72f)),
+            listOf(Color.White.copy(alpha = 0.90f), Color(0xCBDDEAFF)),
         )
         strong -> Brush.verticalGradient(
-            listOf(Color.White.copy(alpha = Glass.FILL_STRONG), Color.White.copy(alpha = Glass.FILL)),
+            listOf(Color(0xB2344256), Color(0x90202B39)),
         )
         else -> Brush.verticalGradient(
-            listOf(Color.White.copy(alpha = Glass.FILL), Color.White.copy(alpha = Glass.FILL * 0.6f)),
+            listOf(Color(0xA8324052), Color(0x84202B39)),
         )
     }
     val borderBrush = Brush.verticalGradient(
@@ -84,10 +79,10 @@ fun GlassSurface(
     Box(
         modifier = m
             .clip(shape)
-            .border(BorderStroke(1.dp, borderBrush), shape)
+            .border(BorderStroke(0.8.dp, borderBrush), shape)
             .drawWithContent {
                 drawContent()
-                // 顶部 1px 内高光：玻璃「有厚度」的关键，,没有它就是一坨灰色方块
+                // 顶部内高光
                 drawRect(
                     brush = Brush.horizontalGradient(
                         listOf(

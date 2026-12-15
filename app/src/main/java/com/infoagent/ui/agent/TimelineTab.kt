@@ -74,6 +74,7 @@ import kotlinx.coroutines.withContext
 fun TimelineTab(
     vm: AgentViewModel,
     initialSliceId: Long? = null,
+    onOpenSettings: () -> Unit = {},
     onOpenRefs: ((List<Long>) -> Unit)? = null,
 ) {
     val date by vm.selectedDate.collectAsState()
@@ -126,7 +127,7 @@ fun TimelineTab(
         val index = slices.indexOfFirst { it.id == target }
         if (index >= 0) {
             expandedId = target
-            listState.animateScrollToItem(index)
+            listState.animateScrollToItem(index + if (generating) 1 else 0)
             pendingTarget = null
         }
     }
@@ -154,8 +155,11 @@ fun TimelineTab(
             error?.let {
                 com.infoagent.ui.design.AppErrorBar(
                     message = it,
-                    actionLabel = "知道了",
-                    onAction = { vm.dismissSliceError() },
+                    actionLabel = if ("API" in it || "凭证" in it) "设置模型" else "知道了",
+                    onAction = {
+                        vm.dismissSliceError()
+                        if ("API" in it || "凭证" in it) onOpenSettings()
+                    },
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                 )
             }
@@ -252,7 +256,7 @@ fun TimelineTab(
         }
 
         // 生成入口固定在底部（空态时不显示，空态自己带按钮）
-        if (slices.isNotEmpty()) {
+        if (slices.isNotEmpty() && date == com.infoagent.data.util.DayBoundary.today()) {
             AppendBar(
                 count = slices.size,
                 lastText = slices.lastOrNull()?.let { clock(it.toTs) }.orEmpty(),
@@ -315,22 +319,20 @@ private fun SliceRow(
         label = "chevron",
     )
 
-    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val cardShape = RoundedCornerShape(14.dp)
+    val cardShape = com.infoagent.ui.design.Radius.card
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(vertical = 2.dp)
+            .padding(vertical = 5.dp)
             .clip(cardShape)
-            .background(if (dark) Color.White.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.72f))
-            .border(1.dp, if (dark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f), cardShape)
+            .background(MaterialTheme.colorScheme.surfaceContainerLow)
             .clickable(onClick = onToggle),
     ) {
         TimelineRail(first = first, last = last, nodeColor = nodeColor, filled = unread || failed)
         Column(
             Modifier
                 .weight(1f)
-                .padding(top = 8.dp, bottom = 8.dp, end = 4.dp),
+                .padding(top = 14.dp, bottom = 14.dp, end = 8.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -414,7 +416,7 @@ private fun AppendBar(
     val interaction = remember { MutableInteractionSource() }
     Surface(
         modifier = modifier
-            .padding(horizontal = 16.dp, vertical = 12.dp)
+            .padding(horizontal = 24.dp, vertical = 8.dp)
             .fillMaxWidth()
             .pressScale(interaction)
             .clickable(
@@ -423,9 +425,9 @@ private fun AppendBar(
                 enabled = !generating,
                 onClick = onAppend,
             ),
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        shadowElevation = 6.dp,
+        shape = com.infoagent.ui.design.Radius.pill,
+        color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.96f),
+        shadowElevation = 4.dp,
     ) {
         Row(
             Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
@@ -513,14 +515,14 @@ private fun EmptyDay(isToday: Boolean, autoTimes: String, onAppend: () -> Unit) 
     com.infoagent.ui.design.AppEmptyState(
         icon = Icons.Outlined.AutoAwesome,
         title = if (isToday) "今天还没有简报" else "这一天没有记录",
-        description = if (isToday) autoTimes.ifBlank { "到点" } + " 会自动生成；也可以现在补一份。" else "",
+        description = if (isToday) "自动生成时间  " + autoTimes.ifBlank { "未设置" } else "",
         modifier = Modifier.fillMaxSize(),
         action = if (isToday) {
             {
                 Button(onClick = onAppend) {
                     Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("现在补一份")
+                    Text("生成简报")
                 }
             }
         } else {
@@ -585,13 +587,13 @@ private fun FreshnessStrip(
         Row(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(
-                    freshness.summary(),
+                    if (!freshness.listenerOn) "通知使用权未开启" else freshness.summary(),
                     style = MaterialTheme.typography.labelMedium,
                     color = if (blocked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text(
-                    "今日已采 ${freshness.todayCount} 条" +
-                        (freshness.lastIngestAt?.let { " · 最近入库 ${clock(it)}" } ?: ""),
+                    "今日收集 ${freshness.todayCount} 条" +
+                        (freshness.lastIngestAt?.let { " · 最近更新 ${clock(it)}" } ?: ""),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

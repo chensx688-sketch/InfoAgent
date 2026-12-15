@@ -17,6 +17,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         MemoArchiveEntity::class,
         RepeatRuleEntity::class,
         AutoMemoJobEntity::class,
+        AutoMemoProgressEntity::class,
         AgentRunEntity::class,
         FollowupChatEntity::class,
         AgentTraceEntity::class,
@@ -378,6 +379,32 @@ abstract class InfoAgentDatabase : RoomDatabase() {
             }
         }
 
+        /** v13→v14：一次性恢复所有已结束批次的最大消息编号，不依赖设备的 SQLite JSON 扩展。 */
+        val MIGRATION_13_14 = object : androidx.room.migration.Migration(13, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE auto_memo_progress (id INTEGER NOT NULL PRIMARY KEY, last_message_id INTEGER NOT NULL)",
+                )
+                var lastId = 0L
+                db.query(
+                    "SELECT state, result_json FROM auto_memo_job " +
+                        "WHERE state IN ('DONE','FAILED') AND result_json IS NOT NULL",
+                ).use { rows ->
+                    while (rows.moveToNext()) {
+                        val payload = try {
+                            org.json.JSONObject(rows.getString(1))
+                        } catch (_: org.json.JSONException) {
+                            continue
+                        }
+                        if (rows.getString(0) == "DONE" || payload.optBoolean("dead")) {
+                            lastId = maxOf(lastId, payload.optLong("maxMsgId", 0L))
+                        }
+                    }
+                }
+                db.execSQL("INSERT INTO auto_memo_progress(id, last_message_id) VALUES(1, ?)", arrayOf(lastId))
+            }
+        }
+
         /** 统一入口：任何 builder 都必须挂 FTS 建表 Callback（P0-1） */
         fun build(context: Context, name: String): InfoAgentDatabase =
             Room.databaseBuilder(
@@ -388,7 +415,7 @@ abstract class InfoAgentDatabase : RoomDatabase() {
                 .addMigrations(
                     MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6,
                     MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11,
-                    MIGRATION_11_12, MIGRATION_12_13,
+                    MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14,
                 )
                 .addCallback(Callback)
                 .build()

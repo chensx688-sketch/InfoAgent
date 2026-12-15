@@ -10,13 +10,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 
-/**
- * 统一卡片 = 一块低强度玻璃。
- *
- * 与 [GlassSurface] 的分工：卡片**不投影**——一屏里十几个卡片都带阴影会糊成一片，
- * 靠 5% 白底 + 发丝描边 + 顶部内高光分层就够；只有真正悬浮的东西（底部坞、
- * 弹层、顶部警告胶囊）才加阴影。
- */
+/** 列表和正文使用稳定的阅读底色。 */
 @Composable
 fun AppCard(
     modifier: Modifier = Modifier,
@@ -34,11 +28,12 @@ fun AppCard(
     } else {
         Modifier
     }
-    GlassSurface(
+    androidx.compose.material3.Surface(
         modifier = modifier.then(clickModifier),
         shape = shape,
-        strong = frosted,
-        fillOverride = containerColor.takeIf { it != Color.Transparent },
+        color = containerColor.takeIf { it != Color.Transparent }
+            ?: androidx.compose.material3.MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = if (frosted) 0.96f else 1f),
+        contentColor = androidx.compose.material3.MaterialTheme.colorScheme.onSurface,
     ) {
         Column(content = content)
     }

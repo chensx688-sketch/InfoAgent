@@ -1,6 +1,7 @@
 package com.infoagent.ui.memos
 
 import android.app.Application
+import androidx.room.withTransaction
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.infoagent.data.db.InfoAgentDatabase
@@ -47,24 +48,26 @@ class MemosViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 👍/👎：直接用记忆模块自己的规则调置信度，别在 UI 里另写一套公式 */
     fun feedbackFact(id: Long, up: Boolean) = viewModelScope.launch {
-        val dao = db.memoryDao()
-        val fact = dao.factById(id) ?: return@launch
-        val now = System.currentTimeMillis()
-        val next = fact.feedbackSum + if (up) 2 else -5
-        val days = fact.lastSeen?.let { ((now - it) / 86_400_000L).toDouble() } ?: 0.0
-        dao.updateConfidence(
-            id,
-            com.infoagent.agent.MemoryMath.confidence(fact.evidenceCount.toInt(), next.toInt(), days).toLong(),
-            next,
-            fact.status,
-            now,
-        )
+        db.withTransaction {
+            val dao = db.memoryDao()
+            val fact = dao.factById(id) ?: return@withTransaction
+            val now = System.currentTimeMillis()
+            val next = fact.feedbackSum + if (up) 2 else -5
+            val days = fact.lastSeen?.let { ((now - it) / 86_400_000L).toDouble() } ?: 0.0
+            dao.updateConfidence(
+                id,
+                com.infoagent.agent.MemoryMath.confidence(fact.evidenceCount.toInt(), next.toInt(), days).toLong(),
+                next,
+                fact.status,
+                now,
+            )
+        }
     }
 
     init {
         // 开屏惰性归档 + 监听回前台信号（跨 0 点/时区变化）
         viewModelScope.launch {
-            repo.archiveBefore(DayBoundary.today())
+            rollDay(DayBoundary.today())
             com.infoagent.data.util.DayTicker.tick.collect { refreshDay() }
         }
     }
@@ -75,36 +78,44 @@ class MemosViewModel(app: Application) : AndroidViewModel(app) {
         if (now != _today.value) {
             _today.value = now
         }
-        viewModelScope.launch { repo.archiveBefore(now) }
+        viewModelScope.launch { rollDay(now) }
     }
+
+    private suspend fun rollDay(day: String) {
+        repo.archiveBefore(day)
+        com.infoagent.remind.ReminderScheduler.syncMissing(getApplication())
+    }
+
+    suspend fun sources(item: MemoItemEntity) = repo.sourceFocus(item)
 
     fun add(kind: String, text: String, time: Long?) {
         if (text.isBlank()) return
         viewModelScope.launch {
             val id = repo.add(kind, text, time)
-            if (time != null) {
-                com.infoagent.remind.ReminderScheduler.schedule(getApplication(), id, text.trim(), time)
-            }
+            if (time != null) syncReminder(id)
         }
+    }
+
+    private suspend fun syncReminder(id: Long) {
+        com.infoagent.remind.ReminderScheduler.sync(getApplication(), id)
     }
 
     fun update(id: Long, text: String, time: Long?) {
         if (text.isBlank()) return
         viewModelScope.launch {
             repo.updateText(id, text, time)
-            com.infoagent.remind.ReminderScheduler.cancel(getApplication(), id)
-            if (time != null) {
-                com.infoagent.remind.ReminderScheduler.schedule(getApplication(), id, text.trim(), time)
-            }
+            syncReminder(id)
         }
     }
 
-    fun toggle(id: Long, done: Boolean) = viewModelScope.launch { repo.toggleDone(id, done) }
+    fun toggle(id: Long, done: Boolean) = viewModelScope.launch {
+        repo.toggleDone(id, done)
+        syncReminder(id)
+    }
 
     fun delete(id: Long) = viewModelScope.launch {
-        com.infoagent.remind.ReminderScheduler.cancel(getApplication(), id)
-        db.scheduleDao().deleteRemindersOfMemo(id)
         repo.delete(id)
+        syncReminder(id)
     }
 
     fun moveUp(id: Long) = viewModelScope.launch { repo.move(id, -1) }

@@ -24,11 +24,11 @@ interface MemoryDao {
     suspend fun latestBySubject(subject: String): MemoryFactEntity?
 
     /** 简报注入只取仍然有效的；失效的留着查历史，不再进 prompt */
-    @Query("SELECT * FROM memory_fact WHERE status = 'ACTIVE' AND valid_to IS NULL ORDER BY confidence DESC, last_seen DESC LIMIT :limit")
+    @Query("SELECT * FROM memory_fact WHERE status IN ('ACTIVE','EDITED') AND valid_to IS NULL ORDER BY confidence DESC, last_seen DESC LIMIT :limit")
     suspend fun topActiveFacts(limit: Int): List<MemoryFactEntity>
 
     /** 记忆页：当前有效 */
-    @Query("SELECT * FROM memory_fact WHERE status = 'ACTIVE' AND valid_to IS NULL ORDER BY confidence DESC, last_seen DESC LIMIT :limit")
+    @Query("SELECT * FROM memory_fact WHERE status IN ('ACTIVE','EDITED') AND valid_to IS NULL ORDER BY confidence DESC, last_seen DESC LIMIT :limit")
     suspend fun activeFacts(limit: Int): List<MemoryFactEntity>
 
     /** 记忆页：已失效的旧值（折叠展示，可恢复） */
@@ -41,7 +41,17 @@ interface MemoryDao {
 
     /** 恢复一条被标记失效的记忆（用户点错了、或者旧值其实还有效） */
     @Query("UPDATE memory_fact SET valid_to = NULL, updated_at = :now WHERE id = :id")
-    suspend fun restore(id: Long, now: Long)
+    suspend fun reactivate(id: Long, now: Long)
+
+    @androidx.room.Transaction
+    suspend fun restore(id: Long, now: Long) {
+        val fact = factById(id) ?: return
+        if (fact.validTo == null || fact.status == "DISMISSED") return
+        fact.subject?.takeIf { it.isNotBlank() }?.let { subject ->
+            activeBySubject(subject)?.let { supersede(it.id, now) }
+        }
+        reactivate(id, now)
+    }
 
     @Query("SELECT * FROM memory_fact ORDER BY updated_at DESC")
     fun observeFacts(): Flow<List<MemoryFactEntity>>
@@ -63,8 +73,16 @@ interface MemoryDao {
     @Query("UPDATE memory_fact SET confidence = :confidence, feedback_sum = :feedback, status = :status, updated_at = :now WHERE id = :id")
     suspend fun updateConfidence(id: Long, confidence: Long, feedback: Long, status: String, now: Long)
 
-    @Query("UPDATE memory_fact SET fact_text = :text, status = 'EDITED', updated_at = :now WHERE id = :id")
-    suspend fun editFact(id: Long, text: String, now: Long)
+    @androidx.room.Transaction
+    suspend fun editFact(id: Long, text: String, now: Long): Boolean {
+        val old = factById(id) ?: return false
+        if (old.validTo != null || old.status == "DISMISSED" || text.isBlank()) return false
+        if (text.trim() == old.factText) return true
+        supersede(id, now)
+        insertFact(old.copy(id = 0, factText = text.trim(), validFrom = now, status = "ACTIVE",
+            createdAt = now, updatedAt = now))
+        return true
+    }
 
     @Query("UPDATE memory_fact SET status = 'DISMISSED', updated_at = :now WHERE id = :id")
     suspend fun dismissFact(id: Long, now: Long)
