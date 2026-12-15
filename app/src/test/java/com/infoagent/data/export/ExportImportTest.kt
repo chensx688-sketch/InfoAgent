@@ -228,4 +228,29 @@ class ExportImportTest {
             dst.memoDao().sourcesOfMemo(newMemo.id).first().msgId,
         )
     }
+
+    @Test
+    fun importLimitCountsUtf8BytesEvenWithUnknownLength() {
+        val bytes = "测量".toByteArray()
+        assertEquals("测量", ImportService.readBackup(bytes.inputStream(), bytes.size))
+        assertTrue(runCatching {
+            ImportService.readBackup(bytes.inputStream(), bytes.size - 1)
+        }.exceptionOrNull() is ImportService.TooLarge)
+    }
+
+    @Test
+    fun repeatedImportUsesLocalIdsForMemoSources() = runBlocking {
+        val source = db("old-messages.db")
+        val local = db("new-messages.db")
+        val message = IncomingMessage("wechat", "p1", "小组", "小组", "IN", "text", "交报告", 2000L)
+        val oldId = (MessageRepository(source).ingest(message) as IngestResult.Created).id
+        val memo = requireNotNull(com.infoagent.data.repo.MemoRepository(source).addFromMessage(oldId))
+        val backup = ExportService(source).export()
+        MessageRepository(local).ingest(message.copy(content = "无关内容"))
+        val localId = (MessageRepository(local).ingest(message) as IngestResult.Created).id
+        assertTrue(localId != oldId)
+        repeat(2) { ImportService(local).restore(backup) }
+        assertEquals(localId, local.memoDao().byId(memo)?.sourceMsgId)
+        assertEquals(localId, local.memoDao().sourcesOfMemo(memo).single().msgId)
+    }
 }

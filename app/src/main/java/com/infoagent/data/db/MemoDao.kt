@@ -55,8 +55,15 @@ interface MemoDao {
     suspend fun dailyBefore(today: String): List<MemoItemEntity>
 
     /** 顺延：把昨天的每日必做移到今天并重置勾选（不是删除） */
-    @Query("UPDATE memo_item SET cycle_date = :cycleDate, done = 0, updated_at = :now WHERE id = :id")
-    suspend fun rolloverDaily(id: Long, cycleDate: String, now: Long)
+    @Query("UPDATE memo_item SET cycle_date = :cycleDate, done = 0, assigned_time = :assignedTime, updated_at = :now WHERE id = :id")
+    suspend fun rolloverDaily(id: Long, cycleDate: String, assignedTime: Long?, now: Long)
+
+    @Query(
+        "SELECT id FROM memo_item m WHERE done = 0 AND assigned_time > :now " +
+            "AND NOT EXISTS (SELECT 1 FROM reminder r WHERE r.memo_id = m.id AND r.fired = 0 " +
+            "AND r.fire_at = m.assigned_time)",
+    )
+    suspend fun missingReminders(now: Long): List<Long>
 
     @Query("SELECT * FROM memo_item WHERE kind = 'DAILY' AND cycle_date < :today AND done = 0")
     suspend fun unarchivedDailyBefore(today: String): List<MemoItemEntity>
@@ -69,6 +76,15 @@ interface MemoDao {
 
     @Query("DELETE FROM memo_source WHERE memo_id = :memoId AND msg_id = :msgId")
     suspend fun deleteSource(memoId: Long, msgId: Long)
+
+    @Query(
+        "SELECT m.id FROM memo_item m JOIN memo_source s ON s.memo_id = m.id " +
+            "WHERE s.msg_id = :messageId AND m.done = 0 AND (m.kind = 'STAGE' OR m.cycle_date = :today) LIMIT 1",
+    )
+    suspend fun openMemoForMessage(messageId: Long, today: String): Long?
+
+    @Query("SELECT IFNULL(MAX(sort_order), 0) + 1 FROM memo_item WHERE cycle_date = :today AND kind = 'TEMP'")
+    suspend fun nextTempOrder(today: String): Long
 
     @Insert
     suspend fun insertArchive(archive: MemoArchiveEntity)

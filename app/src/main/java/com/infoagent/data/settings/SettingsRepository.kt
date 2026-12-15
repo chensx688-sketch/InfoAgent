@@ -56,6 +56,7 @@ class SettingsRepository(private val context: Context) {
     }
 
     private companion object {
+        val keyLock = Any()
         const val SECURE_KEY_API = "api_key"
         const val SECURE_KEY_URL_BACKUP = "base_url_display"
     }
@@ -77,8 +78,16 @@ class SettingsRepository(private val context: Context) {
             .edit().putBoolean("island_enabled", enabled).apply()
     }
 
-    fun saveApiKey(key: String) {
-        secure.edit().putString(SECURE_KEY_API, key.trim()).apply()
+    private fun saveApiKey(key: String, address: String) = synchronized(keyLock) {
+        secure.edit().putString(SECURE_KEY_API, key.trim())
+            .putString(SECURE_KEY_URL_BACKUP, address.trim()).apply()
+    }
+
+    /** 旧版密钥没有绑定信息，沿用已经保存的地址。 */
+    fun keyForAddress(address: String, savedAddress: String): String? = synchronized(keyLock) {
+        val bound = runCatching { secure.getString(SECURE_KEY_URL_BACKUP, null) }.getOrElse { return null }
+        if (!sameServer(bound ?: savedAddress, address)) return null
+        apiKey()
     }
 
     suspend fun snapshot(): SettingsSnapshot {
@@ -89,9 +98,15 @@ class SettingsRepository(private val context: Context) {
             model = prefs[Keys.MODEL].orEmpty(),
             temperature = prefs[Keys.TEMPERATURE] ?: 0.3,
             maxTokens = prefs[Keys.MAX_TOKENS] ?: 2048,
-            apiKeyPresent = !apiKey().isNullOrBlank(),
+            apiKeyPresent = !keyForAddress(prefs[Keys.BASE_URL].orEmpty(), prefs[Keys.BASE_URL].orEmpty()).isNullOrBlank(),
         )
     }
+
+    fun sameServer(previous: String, address: String): Boolean = runCatching {
+        val a = java.net.URI(previous.trim())
+        val b = java.net.URI(address.trim())
+        a.host != null && a.host.equals(b.host, true) && a.scheme.equals(b.scheme, true) && a.port == b.port
+    }.getOrDefault(false)
 
     /** 保存接口设置；返回错误文案（null = 成功） */
     suspend fun saveApi(
@@ -104,7 +119,14 @@ class SettingsRepository(private val context: Context) {
     ): String? {
         EndpointSecurity.validate(baseUrl)?.let { return it }
         if (model.isBlank()) return "模型名不能为空"
-        if (apiKey != null && apiKey.isNotBlank()) saveApiKey(apiKey)
+        if (maxTokens <= 0) return "最大输出长度必须大于 0"
+        val previous = dataStore.data.first()[Keys.BASE_URL].orEmpty()
+        if (apiKey.isNullOrBlank()) {
+            if (keyForAddress(previous, previous).isNullOrBlank()) return "请填写 API Key"
+            if (!sameServer(previous, baseUrl)) return "更换服务地址后请重新输入 API Key"
+        } else {
+            saveApiKey(apiKey, baseUrl)
+        }
         dataStore.edit { prefs ->
             prefs[Keys.BASE_URL] = baseUrl.trim().trimEnd('/')
             prefs[Keys.ENDPOINT] = endpoint.trim().ifBlank { "/chat/completions" }
@@ -118,7 +140,7 @@ class SettingsRepository(private val context: Context) {
     /** 供流水线使用；缺 key/地址/模型时返回 null */
     suspend fun config(): ApiConfig? {
         val snap = snapshot()
-        val key = apiKey()
+        val key = keyForAddress(snap.baseUrl, snap.baseUrl)
         if (snap.baseUrl.isBlank() || snap.model.isBlank() || key.isNullOrBlank()) return null
         if (EndpointSecurity.validate(snap.baseUrl) != null) return null
         return ApiConfig(

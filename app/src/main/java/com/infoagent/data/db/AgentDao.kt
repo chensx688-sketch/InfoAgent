@@ -8,6 +8,15 @@ import androidx.room.Query
 @Dao
 interface AgentDao {
 
+    @Query("SELECT last_message_id FROM auto_memo_progress WHERE id = 1")
+    suspend fun autoMemoProgress(): Long?
+
+    @Query(
+        "INSERT OR REPLACE INTO auto_memo_progress(id, last_message_id) " +
+            "VALUES(1, MAX(:lastId, IFNULL((SELECT last_message_id FROM auto_memo_progress WHERE id = 1), 0)))",
+    )
+    suspend fun advanceAutoMemoProgress(lastId: Long)
+
     // ---- auto_memo_job ----
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertJob(job: AutoMemoJobEntity): Long

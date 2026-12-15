@@ -11,6 +11,23 @@ import org.json.JSONObject
  */
 class ImportService(private val db: InfoAgentDatabase) {
 
+    class TooLarge : java.io.IOException()
+
+    companion object {
+        /** 部分文件提供方不报告长度，按实际读取的字节数执行上限。 */
+        fun readBackup(input: java.io.InputStream, maxBytes: Int = 12 * 1024 * 1024): String {
+            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+            val out = java.io.ByteArrayOutputStream()
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                if (count > maxBytes - out.size()) throw TooLarge()
+                out.write(buffer, 0, count)
+            }
+            return out.toString(Charsets.UTF_8.name())
+        }
+    }
+
     class UnsupportedSchema(version: Int) :
         Exception("导入包 schema_version=$version 不受支持（当前 ${ExportService.CURRENT_SCHEMA}）")
 
@@ -95,7 +112,10 @@ class ImportService(private val db: InfoAgentDatabase) {
         val messageIdMap = mutableMapOf<Long, Long>()
         rows("wechat_message").forEach { r ->
             val dedup = r.optString("dedup_key")
-            if (dedup.isEmpty() || db.messageDao().existsByDedupKey(dedup)) {
+            val existing = dedup.takeIf { it.isNotEmpty() }?.let { db.messageDao().findByDedupKey(it) }
+            if (dedup.isEmpty() || existing != null) {
+                // 旧库的 id 可能恰好指向本机另一条消息，跳过重复也必须记录映射。
+                if (existing != null) messageIdMap[r.optLong("id")] = existing.id
                 skipped++
             } else {
                 val newId = db.messageDao().insert(
@@ -148,7 +168,7 @@ class ImportService(private val db: InfoAgentDatabase) {
                     r.optLong("id"), r.optString("kind"), r.optString("text"), r.optLong("sort_order"),
                     r.optLong("done"), r.optString("cycle_date"), r.optLongOrNull("assigned_time"),
                     r.optString("origin"), r.optStringOrNull("source_app"), r.optStringOrNull("source_conv"),
-                    r.optLongOrNull("source_msg_id")?.let { messageIdMap[it] ?: it }, r.optLongOrNull("repeat_rule_id"),
+                    r.optLongOrNull("source_msg_id")?.let { messageIdMap[it] }, r.optLongOrNull("repeat_rule_id"),
                     r.optLongOrNull("calendar_event_id"), r.optLong("created_at"), r.optLong("updated_at"),
                 ),
             )

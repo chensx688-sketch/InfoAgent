@@ -1,8 +1,6 @@
 package com.infoagent.agent
 
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -12,9 +10,7 @@ import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
-import java.net.URI
 import java.util.concurrent.TimeUnit
-import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 /** P1-2：配置模型下沉到 core；保留别名，agent 内现有代码无需改 import */
@@ -42,12 +38,8 @@ interface AgentClient {
     fun cancel()
 }
 
-/**
- * OpenAI 兼容客户端（§8.1）：SSE 流式；event-only 空 data 帧丢弃（D14）；
- * 60s 超时；IOException 重试 1 次。
- */
-/** 带状态码的 HTTP 失败，用于区分「可重试」与「不该重试」 */
-class ApiHttpException(val code: Int, message: String) : java.io.IOException(message)
+/** 对外只给状态码，兼容性判断在客户端内部处理，避免接口回显密钥或聊天正文。 */
+class ApiHttpException(val code: Int, message: String, internal val detail: String = "") : IOException(message)
 
 /**
  * OpenAI 兼容客户端（§8.1）：SSE 流式；event-only 空 data 帧丢弃（D14）；
@@ -61,6 +53,7 @@ class OpenAiCompatibleClient(
         /** C4：进程内共享连接池，避免每个 Worker 新建 OkHttpClient */
         val SHARED_HTTP: OkHttpClient by lazy {
             OkHttpClient.Builder()
+                .callTimeout(120, TimeUnit.SECONDS)
                 .connectTimeout(30, TimeUnit.SECONDS)
                 .readTimeout(60, TimeUnit.SECONDS)
                 .writeTimeout(30, TimeUnit.SECONDS)
@@ -85,7 +78,7 @@ class OpenAiCompatibleClient(
                 } // 流式成功直接返回
             } catch (e: IOException) {
                 // C5：已经吐字后失败不再回退非流式，否则半截流 + 完整结果会叠加
-                if (received) throw e
+                if (received || (e is ApiHttpException && e.code !in setOf(400, 406, 415, 422))) throw e
             }
         }
         return nonStreaming(config, messages)
@@ -141,7 +134,9 @@ class OpenAiCompatibleClient(
             false to "max_completion_tokens",
         )
         var last: java.io.IOException? = null
+        var needsCompletionTokens = false
         variants.forEachIndexed { index, (jsonMode, maxKey) ->
+            if (needsCompletionTokens && maxKey == "max_tokens") return@forEachIndexed
             val body = requestBody(config, messages, stream = false, jsonMode = jsonMode, maxTokensKey = maxKey)
             try {
                 val r = executeWithRetry(config, body)
@@ -154,8 +149,14 @@ class OpenAiCompatibleClient(
             } catch (e: ApiHttpException) {
                 last = e
                 // A6：上下文超限也是 400，但重发同样的超长 prompt 三次毫无意义
-                val body = e.message.orEmpty().lowercase()
-                if (e.code == 400 && listOf("context", "too long", "max_token", "token limit", "上下文").any { body.contains(it) }) {
+                val body = e.detail.lowercase()
+                if (e.code == 400 && maxKey == "max_tokens" && "max_tokens" in body &&
+                    ("max_completion_tokens" in body || "unsupported" in body || "unknown parameter" in body)
+                ) {
+                    needsCompletionTokens = true
+                    return@forEachIndexed
+                }
+                if (e.code == 400 && listOf("context length", "context_length", "context window", "too long", "token limit", "上下文").any { body.contains(it) }) {
                     throw java.io.IOException("素材过长：超出模型上下文限制，请缩短素材或换更大上下文模型")
                 }
                 if (e.code != 400 || index == variants.lastIndex) throw e
@@ -173,6 +174,8 @@ class OpenAiCompatibleClient(
             } catch (e: ApiHttpException) {
                 val retriable = e.code == 429 || e.code >= 500
                 if (!retriable || attempt >= 1) throw e
+            } catch (e: InvalidModelResponse) {
+                throw e
             } catch (e: java.io.IOException) {
                 if (attempt >= 1) throw e
             }
@@ -183,19 +186,24 @@ class OpenAiCompatibleClient(
 
     private suspend fun executeOnce(config: ApiConfig, body: String): ChatResult {
         val call = http.newCall(buildRequest(config, body))
-        val response = call.await()
-        response.use { r ->
-            if (!r.isSuccessful) throw ApiHttpException(r.code, "HTTP ${r.code}: ${r.body?.string()?.take(300)}")
+        return call.readResponse { r ->
+            if (!r.isSuccessful) {
+                val detail = if (r.code == 400) runCatching { r.peekBody(2048).string() }.getOrDefault("") else ""
+                throw ApiHttpException(r.code, "HTTP ${r.code}", detail)
+            }
             val text = r.body?.string().orEmpty()
-            val obj = runCatching { JSONObject(text) }.getOrElse { throw IOException("响应非 JSON") }
+            val obj = runCatching { JSONObject(text) }.getOrElse { throw InvalidModelResponse("响应非 JSON") }
             val choice = obj.optJSONArray("choices")?.optJSONObject(0)
-            val content = choice?.optJSONObject("message")?.optString("content").orEmpty()
+            val content = choice?.optJSONObject("message")?.opt("content") as? String ?: ""
+            if (content.isBlank() && choice?.optString("finish_reason") != "length") {
+                throw InvalidModelResponse("模型未返回可用正文")
+            }
             val usage = obj.optJSONObject("usage")
-            return ChatResult(
+            ChatResult(
                 content = content,
                 tokensIn = usage?.optLong("prompt_tokens") ?: 0,
                 tokensOut = usage?.optLong("completion_tokens") ?: 0,
-                finishReason = choice?.optString("finish_reason")?.takeIf { it.isNotBlank() },
+                finishReason = (choice?.opt("finish_reason") as? String)?.takeIf { it.isNotBlank() },
             )
         }
     }
@@ -203,37 +211,44 @@ class OpenAiCompatibleClient(
     private suspend fun stream(config: ApiConfig, messages: List<ChatMessage>, onDelta: (String) -> Unit): ChatResult {
         val body = requestBody(config, messages, stream = true)
         val call = http.newCall(buildRequest(config, body))
-        val response = call.await()
-        response.use { r ->
+        return call.readResponse { r ->
             if (!r.isSuccessful) throw ApiHttpException(r.code, "HTTP ${r.code}")
             val source = r.body?.source() ?: throw IOException("空响应体")
             val buffer = StringBuilder()
             var tokensOut = 0L
             var tokensIn = 0L
             var finish: String? = null
+            var done = false
             while (true) {
                 val line = source.readUtf8Line() ?: break
                 if (line.isEmpty() || !line.startsWith("data:")) continue // 丢弃 event-only/注释帧（D14）
                 val payload = line.removePrefix("data:").trim()
                 if (payload.isEmpty()) continue
-                if (payload == "[DONE]") break
-                val chunk = runCatching { JSONObject(payload) }.getOrNull() ?: continue
+                if (payload == "[DONE]") {
+                    done = true
+                    break
+                }
+                val chunk = runCatching { JSONObject(payload) }.getOrNull()
+                    ?: throw InvalidModelResponse("流式数据格式错误")
+                if (chunk.has("error") && !chunk.isNull("error")) throw InvalidModelResponse("流式接口返回错误")
                 chunk.optJSONObject("usage")?.let { u ->
                     tokensIn = u.optLong("prompt_tokens", tokensIn)
                     tokensOut = u.optLong("completion_tokens", tokensOut)
                 }
                 val choice = chunk.optJSONArray("choices")?.optJSONObject(0)
-                choice?.optString("finish_reason")?.takeIf { it.isNotBlank() }?.let { finish = it }
+                (choice?.opt("finish_reason") as? String)?.takeIf { it.isNotBlank() }?.let { finish = it }
                 val delta = choice?.optJSONObject("delta")
-                val piece = delta?.optString("content").orEmpty()
+                val piece = delta?.opt("content") as? String ?: ""
                 if (piece.isNotEmpty()) {
                     buffer.append(piece)
                     onDelta(piece)
                 }
             }
+            if (buffer.isBlank()) throw InvalidModelResponse("流式接口未返回正文")
+            if (!done && finish == null) throw InvalidModelResponse("流式连接提前断开")
             // P3-4：流式端点常不返回 usage（依赖 stream_options.include_usage），按字符估算兜底
             val promptChars = messages.sumOf { it.content.length }
-            return ChatResult(
+            ChatResult(
                 buffer.toString(),
                 if (tokensIn > 0L) tokensIn else estimateTokens(promptChars),
                 if (tokensOut > 0L) tokensOut else estimateTokens(buffer.length),
@@ -243,15 +258,19 @@ class OpenAiCompatibleClient(
     }
 }
 
-private suspend fun Call.await(): Response = suspendCancellableCoroutine { cont ->
+private class InvalidModelResponse(message: String) : IOException(message)
+
+/** 读取正文也在 OkHttp 线程完成，超时或用户取消时可中断卡住的流式读取。 */
+private suspend fun <T> Call.readResponse(read: (Response) -> T): T = suspendCancellableCoroutine { cont ->
+    cont.invokeOnCancellation { cancel() }
     enqueue(object : okhttp3.Callback {
         override fun onFailure(call: Call, e: IOException) {
             if (cont.isActive) cont.resumeWithException(e)
         }
 
         override fun onResponse(call: Call, response: Response) {
-            if (cont.isActive) cont.resume(response) else response.close()
+            val result = runCatching { response.use(read) }
+            if (cont.isActive) cont.resumeWith(result)
         }
     })
-    cont.invokeOnCancellation { runCatching { cancel() } }
 }

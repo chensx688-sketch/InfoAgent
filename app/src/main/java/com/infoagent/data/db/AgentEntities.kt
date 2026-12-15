@@ -7,6 +7,13 @@ import androidx.room.PrimaryKey
 
 // §7 数据模型：Agent 流水线域实体（蛇形列名与 DDL 一致）
 
+/** 自动整理的全局进度。只存一行，避免每次扫描历史任务的 JSON。 */
+@Entity(tableName = "auto_memo_progress")
+data class AutoMemoProgressEntity(
+    @PrimaryKey val id: Int = 1,
+    @ColumnInfo(name = "last_message_id") val lastMessageId: Long,
+)
+
 @Entity(
     tableName = "auto_memo_job",
     indices = [Index(value = ["batch_hash"], unique = true)],

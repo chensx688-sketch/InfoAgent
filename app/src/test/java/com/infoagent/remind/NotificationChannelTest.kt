@@ -30,6 +30,7 @@ import org.robolectric.annotation.Config
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
+@org.robolectric.annotation.SQLiteMode(org.robolectric.annotation.SQLiteMode.Mode.NATIVE)
 class NotificationChannelTest {
 
     private val context: Context get() = ApplicationProvider.getApplicationContext<Context>()
@@ -61,6 +62,35 @@ class NotificationChannelTest {
             reminder!!.importance,
         )
         assertNotEquals("简报和提醒不能共用一条渠道", NotificationChannels.BRIEFING, NotificationChannels.KEY_TIME)
+    }
+
+    @Test
+    fun reminderTracksMemoLifecycle() = runBlocking {
+        val db = InfoAgentDatabase.get(context)
+        val repo = com.infoagent.data.repo.MemoRepository(db)
+        val due = System.currentTimeMillis() + 600_000L
+        val memo = repo.add("TEMP", "交报告", due)
+        ReminderScheduler.sync(context, memo)
+        val first = db.scheduleDao().reminderOfMemo(memo)!!
+        assertEquals(0, db.scheduleDao().claimReminder(first.id, due - 1))
+        repo.toggleDone(memo, true)
+        assertEquals(0, db.scheduleDao().claimReminder(first.id, due))
+        ReminderScheduler.sync(context, memo)
+        assertNull(db.scheduleDao().reminderOfMemo(memo))
+        repo.toggleDone(memo, false)
+        ReminderScheduler.sync(context, memo)
+        val second = db.scheduleDao().reminderOfMemo(memo)!!
+        assertNotEquals(first.id, second.id)
+        repo.updateText(memo, "交图纸", due + 1000)
+        assertEquals(0, db.scheduleDao().claimReminder(second.id, due))
+        ReminderScheduler.sync(context, memo)
+        val third = db.scheduleDao().reminderOfMemo(memo)!!
+        assertEquals("交图纸", third.title)
+        assertEquals(1, db.scheduleDao().claimReminder(third.id, due + 1000))
+        assertEquals(0, db.scheduleDao().claimReminder(third.id, due + 1000))
+        repo.delete(memo)
+        ReminderScheduler.sync(context, memo)
+        assertNull(db.scheduleDao().reminderOfMemo(memo))
     }
 
     @Test

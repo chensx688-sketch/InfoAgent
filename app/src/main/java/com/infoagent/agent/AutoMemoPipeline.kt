@@ -1,20 +1,30 @@
 package com.infoagent.agent
 
+import android.database.sqlite.SQLiteException
+import androidx.room.withTransaction
 import com.infoagent.agent.model.AutoMemoItem
+import com.infoagent.capture.NoiseFilter
+import com.infoagent.data.db.AgentTraceEntity
 import com.infoagent.data.db.AutoMemoJobEntity
 import com.infoagent.data.db.InfoAgentDatabase
 import com.infoagent.data.db.MemoItemEntity
 import com.infoagent.data.db.MemoSourceEntity
+import com.infoagent.data.db.WechatMessageEntity
+import com.infoagent.data.util.AgentLockGuard
 import com.infoagent.data.util.DayBoundary
+import com.infoagent.data.util.DedupKeys
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import java.io.IOException
+import java.util.UUID
 
 /**
  * 自动整理入备忘（FR-06 / §8.2）：
- * - 取未处理的新消息（id > 上次 DONE 批次的最大 id），批 ≤20 条；
+ * - 按消息 id 分页扫描，每批最多 20 条有效消息；
  * - 提示词要求输出 items + source_msg_ids；落库为 TEMP 备忘（origin=AI，来源会话/App，memo_source 全量关联）；
- * - 标题规范化 hash + 7 天内未完成备忘去重；
+ * - 标题规范化后与当天待办去重；
  * - batch_hash 幂等，重复批次不再调用。
  */
 class AutoMemoPipeline(
@@ -28,6 +38,7 @@ class AutoMemoPipeline(
     sealed interface Outcome {
         data class Created(val count: Int, val memoIds: List<Long>) : Outcome
         data object Nothing : Outcome
+        data object Busy : Outcome
         data class Skipped(val reason: String) : Outcome
         data class Failed(val reason: String) : Outcome
     }
@@ -38,21 +49,48 @@ class AutoMemoPipeline(
     companion object {
         /** 同一批失败超过该次数即进入死信并推进水位，避免队头阻塞（A3） */
         const val MAX_ATTEMPTS = 3
+        private const val MAX_BATCH_SIZE = 20
+        private const val PAGE_SIZE = 64
+        private val TITLE_PUNCTUATION = Regex("""[\s，。,.!！？?、:："'“”‘’()（）\[\]【】-]""")
     }
 
-    suspend fun run(batchLimit: Int = 20): Outcome = withContext(Dispatchers.Default) {
+    // 后台任务和定时简报都从这里进入，选消息、检查额度和提交结果共用一把锁。
+    suspend fun run(batchLimit: Int = MAX_BATCH_SIZE): Outcome {
+        if (batchLimit <= 0) return Outcome.Nothing
+        return try {
+            AgentLockGuard.withLock(db, "automemo-" + UUID.randomUUID(), AgentLockGuard.AUTOMEMO) {
+                runLocked(batchLimit.coerceAtMost(MAX_BATCH_SIZE))
+            } ?: Outcome.Busy
+        } catch (_: SQLiteException) {
+            // 写入事务已回滚，不能把存储故障计入模型的连续失败次数。
+            Outcome.Failed("数据库暂时不可用，稍后重试")
+        }
+    }
+
+    private suspend fun runLocked(batchLimit: Int): Outcome = withContext(Dispatchers.Default) {
         val config = configProvider() ?: return@withContext Outcome.Skipped("未配置 API")
-        val messages = pendingMessages(batchLimit)
-        if (messages.isEmpty()) return@withContext Outcome.Nothing
+        val batch = pendingBatch(batchLimit) ?: return@withContext Outcome.Nothing
+        val messages = batch.messages
+        val batchMaxId = batch.throughId
+        if (messages.isEmpty()) {
+            db.agentDao().advanceAutoMemoProgress(batchMaxId)
+            return@withContext Outcome.Nothing
+        }
+        if (!budget.canSpend(BudgetGuard.USE_AUTO_MEMO)) {
+            return@withContext Outcome.Skipped("今日自动整理额度已用完")
+        }
 
         val refs = messages.map {
-            BriefingMessageRef(it.id, it.dedupKey, com.infoagent.data.util.DedupKeys.contentHash(it.content), it.recalled, it.lastTs)
+            BriefingMessageRef(it.id, it.dedupKey, DedupKeys.contentHash(it.content), it.recalled, it.lastTs)
         }
         val batchHash = CanonicalHasher.batchHash(refs, config.model)
         val existingJob = db.agentDao().jobByHash(batchHash)
-        if (existingJob?.state == "DONE") return@withContext Outcome.Skipped("该批次已处理")
+        if (existingJob?.state == "DONE") {
+            db.agentDao().advanceAutoMemoProgress(batchMaxId)
+            return@withContext Outcome.Skipped("该批次已处理")
+        }
         val previousAttempts = existingJob?.resultJson?.let {
-            runCatching { org.json.JSONObject(it).optInt("attempts", 0) }.getOrDefault(0)
+            runCatching { JSONObject(it).optInt("attempts", 0) }.getOrDefault(0)
         } ?: 0
         val jobId = existingJob?.id ?: db.agentDao().insertJob(
             AutoMemoJobEntity(
@@ -65,81 +103,88 @@ class AutoMemoPipeline(
                 updatedAt = clock(),
             ),
         )
-        val batchMaxId = messages.maxOf { it.id }
         val attemptNow = previousAttempts + 1
 
         suspend fun fail(reason: String, detail: String): Outcome {
-            val payload = org.json.JSONObject().put("reason", detail).put("attempts", attemptNow)
-            if (attemptNow >= MAX_ATTEMPTS) {
-                // 死信：推进水位，后续消息不再被这一批堵住
-                payload.put("dead", true).put("maxMsgId", batchMaxId)
+            val payload = JSONObject().put("reason", detail).put("attempts", attemptNow)
+            db.withTransaction {
+                if (attemptNow >= MAX_ATTEMPTS) {
+                    payload.put("dead", true).put("maxMsgId", batchMaxId)
+                    db.agentDao().advanceAutoMemoProgress(batchMaxId)
+                }
+                db.agentDao().updateJob(jobId, "FAILED", payload.toString(), clock())
             }
-            db.agentDao().updateJob(jobId, "FAILED", payload.toString(), clock())
             return Outcome.Failed(reason)
         }
 
-        if (!budget.canSpend(BudgetGuard.USE_AUTO_MEMO)) {
-            db.agentDao().updateJob(
-                jobId,
-                "FAILED",
-                org.json.JSONObject().put("reason", "budget").put("attempts", previousAttempts).toString(),
-                clock(),
-            )
-            return@withContext Outcome.Skipped("今日自动整理额度已用完")
-        }
-
         val lines = messages.map { m ->
-            "[#${m.id}] ${clockText(m.ts)} ${m.sender.ifEmpty { m.peerName }}: " +
-                "${m.content.replace("\n", " ").take(160)}（${m.peerName}）"
+            // 给“明天下午”提供消息当天的日期和时区，避免跨天处理时按调用时间猜测。
+            val sent = java.time.Instant.ofEpochMilli(m.ts).atZone(DayBoundary.zone)
+                .toOffsetDateTime().withSecond(0).withNano(0)
+            "[#${m.id}] $sent ${JSONObject.quote(m.sender.ifEmpty { m.peerName })}: " +
+                "${JSONObject.quote(m.content.take(160))}（${JSONObject.quote(m.peerName)}）"
         }
         val prompt = listOf(
             ChatMessage("system", Prompts.AUTO_MEMO_SYSTEM),
             ChatMessage("user", Prompts.autoMemoUserPrompt(lines)),
         )
 
+        val started = clock()
         val result = try {
-            val started = clock()
-            client.complete(config, prompt).also { r ->
-                runCatching {
-                    db.agentDao().insertTrace(
-                        com.infoagent.data.db.AgentTraceEntity(
-                            callId = java.util.UUID.randomUUID().toString(),
-                            useCase = com.infoagent.agent.BudgetGuard.USE_AUTO_MEMO,
-                            model = config.model,
-                            promptVersion = Prompts.VERSION,
-                            contractVersion = SafeParser.AUTO_MEMO_CONTRACT,
-                            tokensIn = r.tokensIn,
-                            tokensOut = r.tokensOut,
-                            latencyMs = clock() - started,
-                            parseResult = "ok",
-                            createdAt = clock(),
-                        ),
-                    )
-                }
+            client.complete(config, prompt)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ApiHttpException) {
+            // 认证失败和限流与消息内容无关。等下一次触发再试，避免后台反复消耗重试次数。
+            if (e.code == 401 || e.code == 403 || e.code == 429) {
+                val payload = JSONObject().put("reason", "http_${e.code}").put("attempts", previousAttempts)
+                db.agentDao().updateJob(jobId, "FAILED", payload.toString(), clock())
+                return@withContext Outcome.Skipped(if (e.code == 429) "接口限流，稍后再试" else "请检查 API 凭证和权限")
             }
+            return@withContext fail("接口异常：HTTP ${e.code}", "http_${e.code}")
         } catch (e: IOException) {
             return@withContext fail("网络异常：${e.message?.take(80)}", "io")
         } catch (e: Exception) {
             return@withContext fail("调用失败：${e.message?.take(80)}", "error")
         }
 
+        val finished = clock()
         budget.record(BudgetGuard.USE_AUTO_MEMO, result.tokensIn, result.tokensOut)
-
-        when (val parsed = SafeParser.parseAutoMemo(result.content)) {
+        val parsed = SafeParser.parseAutoMemo(result.content)
+        try {
+            db.agentDao().insertTrace(
+                AgentTraceEntity(
+                    callId = UUID.randomUUID().toString(),
+                    useCase = BudgetGuard.USE_AUTO_MEMO,
+                    model = config.model,
+                    promptVersion = Prompts.VERSION,
+                    contractVersion = SafeParser.AUTO_MEMO_CONTRACT,
+                    tokensIn = result.tokensIn,
+                    tokensOut = result.tokensOut,
+                    latencyMs = finished - started,
+                    parseResult = if (parsed is SafeParser.Result.Ok) "ok" else "failed",
+                    createdAt = finished,
+                ),
+            )
+        } catch (_: SQLiteException) {
+            // 诊断记录写入失败不应丢弃已返回的结果。
+        }
+        when (parsed) {
             is SafeParser.Result.Failed -> fail(parsed.reason, "parse")
             is SafeParser.Result.Ok -> {
-                val created = withContext(Dispatchers.IO) {
-                    val ids = insertItems(parsed.value, messages, config)
+                val created = db.withTransaction {
+                    val ids = insertItems(parsed.value, messages)
                     db.agentDao().updateJob(
                         jobId,
                         "DONE",
-                        org.json.JSONObject()
+                        JSONObject()
                             .put("count", ids.size)
                             .put("maxMsgId", batchMaxId)
                             .put("attempts", attemptNow)
                             .toString(),
                         clock(),
                     )
+                    db.agentDao().advanceAutoMemoProgress(batchMaxId)
                     ids
                 }
                 if (created.isEmpty()) Outcome.Nothing else Outcome.Created(created.size, created)
@@ -147,42 +192,45 @@ class AutoMemoPipeline(
         }
     }
 
-    private suspend fun pendingMessages(limit: Int): List<com.infoagent.data.db.WechatMessageEntity> {
-        // 水位取 DONE 与「死信 FAILED」批次的 maxMsgId（A3：死信也要推进，否则队头永久阻塞）
-        val lastMax = (db.agentDao().jobsByState("DONE", 500) + db.agentDao().jobsByState("FAILED", 500))
-            .mapNotNull { job ->
-                job.resultJson?.let { j ->
-                    runCatching { org.json.JSONObject(j).optLong("maxMsgId", 0L) }.getOrDefault(0L)
-                }
+    private data class Batch(val messages: List<WechatMessageEntity>, val throughId: Long)
+
+    private suspend fun pendingBatch(limit: Int): Batch? {
+        var cursor = db.agentDao().autoMemoProgress() ?: 0L
+        // 固定扫描上界，扫描过程中新增的消息留给下次，避免追着持续入库的噪声跑。
+        val end = db.messageDao().maxMessageId() ?: return null
+        if (cursor >= end) return null
+        val candidates = ArrayList<WechatMessageEntity>(limit)
+        while (cursor < end) {
+            val page = db.messageDao().autoMemoCandidates(cursor, end, PAGE_SIZE)
+            for (message in page) {
+                if (NoiseFilter.isNoise(message.peerName, message.content)) continue
+                candidates.add(message)
+                // 到达上限后不能跳到页尾，余下的有效消息还未发送。
+                if (candidates.size == limit) return Batch(candidates, message.id)
             }
-            .maxOrNull() ?: 0L
-        val muted = runCatching { db.messageDao().mutedPeers().toSet() }.getOrElse { emptySet() }
-        return db.messageDao().messagesAfterId(lastMax, limit).filter {
-            it.msgType !in setOf("folded", "system") &&
-                it.recalled != 1L &&
-                it.peerId !in muted &&
-                !com.infoagent.capture.NoiseFilter.isNoise(it.peerName, it.content)
+            if (page.size < PAGE_SIZE) break
+            cursor = page.last().id
         }
+        return Batch(candidates, end)
     }
 
     private suspend fun insertItems(
         items: List<AutoMemoItem>,
-        messages: List<com.infoagent.data.db.WechatMessageEntity>,
-        config: ApiConfig,
+        messages: List<WechatMessageEntity>,
     ): List<Long> {
         if (items.isEmpty()) return emptyList()
         val today = dateProvider()
         val byId = messages.associateBy { it.id }
-        val recentOpen = db.memoDao().list(today, "TEMP").filter { it.done == 0L }
-        val existingTitles = (db.memoDao().list(today, "DAILY") + recentOpen)
-            .map { normalize(it.text) }
-            .toMutableSet()
-        var order = ((db.memoDao().list(today, "TEMP").maxOfOrNull { it.sortOrder }) ?: 0L) + 1L
+        val temp = db.memoDao().list(today, "TEMP")
+        val existingTitles = (db.memoDao().list(today, "DAILY") + temp.filter { it.done == 0L })
+            .mapTo(mutableSetOf()) { normalize(it.text) }
+        var order = (temp.maxOfOrNull { it.sortOrder } ?: 0L) + 1L
         val ids = mutableListOf<Long>()
         for (item in items) {
             val key = normalize(item.title)
             if (key.isBlank() || key in existingTitles) continue
-            val sourceMsg = item.sourceMsgIds.firstOrNull()?.let { byId[it] }
+            val sources = item.sourceMsgIds.distinct().mapNotNull { byId[it] }
+            val sourceMsg = sources.firstOrNull()
             val memoId = db.memoDao().insert(
                 MemoItemEntity(
                     kind = "TEMP",
@@ -191,14 +239,14 @@ class AutoMemoPipeline(
                     cycleDate = today,
                     assignedTime = parseIso(item.due),
                     origin = "AI",
-                    sourceApp = sourceMsg?.appSource ?: "wechat",
-                    sourceConv = sourceMsg?.peerName ?: "",
+                    sourceApp = sourceMsg?.appSource,
+                    sourceConv = sourceMsg?.peerName,
                     sourceMsgId = sourceMsg?.id,
                     createdAt = clock(),
                     updatedAt = clock(),
                 ),
             )
-            item.sourceMsgIds.mapNotNull { byId[it] }.forEach { m ->
+            sources.forEach { m ->
                 db.memoDao().insertSource(MemoSourceEntity(memoId, m.id))
             }
             existingTitles.add(key)
@@ -207,9 +255,7 @@ class AutoMemoPipeline(
         return ids
     }
 
-    /** 标题规范化：去空白/标点、小写，用于 7 天窗口内的近似去重 */
-    private fun normalize(text: String): String =
-        text.lowercase().replace(Regex("""[\s，。,.!！？?、:："'“”‘’()（）\[\]【】-]"""), "")
+    private fun normalize(text: String): String = text.lowercase().replace(TITLE_PUNCTUATION, "")
 
     private fun parseIso(text: String?): Long? {
         if (text.isNullOrBlank()) return null
@@ -217,8 +263,4 @@ class AutoMemoPipeline(
             .recoverCatching { java.time.LocalDateTime.parse(text).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli() }
             .getOrNull()
     }
-
-    private fun clockText(ts: Long): String =
-        java.time.Instant.ofEpochMilli(ts).atZone(java.time.ZoneId.systemDefault())
-            .toLocalTime().toString().take(5)
 }

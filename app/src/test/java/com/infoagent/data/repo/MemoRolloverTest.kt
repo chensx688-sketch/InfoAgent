@@ -86,4 +86,55 @@ class MemoRolloverTest {
         assertTrue("超期临时事件应被归档", temps.none { it == "一个月前的杂事" })
         assertTrue(repo.archiveOf("2026-09-01").any { it.text == "一个月前的杂事" })
     }
+
+    @Test
+    fun dailyAlarmKeepsLocalTimeAndCanBeReconciled() = runBlocking {
+        db = InfoAgentDatabase.build(context, "memo-alarm.db")
+        val repo = MemoRepository(db)
+        fun at(day: String) = java.time.LocalDate.parse(day).atTime(8, 15)
+            .atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val id = repo.add("DAILY", "记录", at(day1))
+        moveToDay(id, day1)
+        repo.toggleDone(id, true)
+        repo.archiveBefore(day2)
+        assertEquals(at(day2), db.memoDao().byId(id)?.assignedTime)
+        assertEquals(listOf(id), db.memoDao().missingReminders(at(day2) - 1))
+        db.scheduleDao().insertReminder(com.infoagent.data.db.ReminderEntity(
+            memoId = id, title = "记录", kind = "MEMO", fireAt = at(day2)))
+        assertTrue(db.memoDao().missingReminders(at(day2) - 1).isEmpty())
+    }
+
+    @Test
+    fun messageActionsShareOneMemoAndOpenItsOrigin() = runBlocking {
+        db = InfoAgentDatabase.build(context, "memo-ref.db")
+        val repo = MemoRepository(db)
+        val source = MessageRepository(db).ingest(IncomingMessage(
+            "wechat", "group", "小组", "老师", "IN", "text", "周五交报告", 2000,
+        )) as IngestResult.Created
+        val id = requireNotNull(repo.addFromMessage(source.id))
+        assertEquals(id, repo.addFromMessage(source.id))
+        assertEquals(1, repo.temp().size)
+        assertEquals(null, repo.addFromMessage(999))
+        val focus = repo.sourceFocus(repo.temp().single())
+        assertEquals(1, focus.focusedCount)
+        assertEquals(source.id, focus.rows.single { it.focused }.msg.id)
+    }
+
+    @Test
+    fun memoryCorrectionAndRestoreKeepOneCurrentValue() = runBlocking {
+        db = InfoAgentDatabase.build(context, "memory-edit.db")
+        val dao = db.memoryDao()
+        val id = dao.insertFact(com.infoagent.data.db.MemoryFactEntity(
+            category = "PREFERENCE", subject = "地点", factText = "图书馆", confidence = 60, evidenceCount = 2,
+            sourceRefs = "[1]", status = "EDITED", createdAt = 1, updatedAt = 1,
+        ))
+        assertTrue(dao.editFact(id, " 自习室 ", 2))
+        assertTrue(!dao.editFact(id, "旧页面的编辑", 3))
+        assertEquals("自习室", dao.topActiveFacts(10).single().factText)
+        assertEquals("[1]", dao.activeFacts(10).single().sourceRefs)
+        assertEquals("图书馆", dao.expiredFacts(10).single().factText)
+        dao.restore(id, 4)
+        assertEquals("图书馆", dao.topActiveFacts(10).single().factText)
+        assertEquals("自习室", dao.expiredFacts(10).single().factText)
+    }
 }

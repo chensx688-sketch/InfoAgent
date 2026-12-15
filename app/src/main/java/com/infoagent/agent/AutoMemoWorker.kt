@@ -19,13 +19,18 @@ class AutoMemoWorker(context: Context, params: WorkerParameters) : CoroutineWork
     override suspend fun doWork(): Result {
         val db = InfoAgentDatabase.get(applicationContext)
         val settings = SettingsRepository(applicationContext)
-        MemoNotifierHolder.current?.ensureChannels()
+        runCatching { MemoNotifierHolder.current?.ensureChannels() }
         val pipeline = AutoMemoPipeline(db, OpenAiCompatibleClient(), { settings.config() })
-        // B2：与简报/记忆共用 agent_lock，拿不到锁说明有任务在跑 → 稍后重试
-        val owner = "automemo-" + java.util.UUID.randomUUID()
-        val outcome = com.infoagent.data.util.AgentLockGuard.withLock(db, owner, com.infoagent.data.util.AgentLockGuard.AUTOMEMO) { pipeline.run() }
-            ?: return Result.retry()
+        val outcome = pipeline.run()
+        // KEEP 会合并运行中到达的调度。完成一批后若仍有未处理的消息，接力下一批。
+        if (outcome is AutoMemoPipeline.Outcome.Created || outcome is AutoMemoPipeline.Outcome.Nothing) {
+            val cursor = db.agentDao().autoMemoProgress() ?: 0L
+            if ((db.messageDao().maxMessageId() ?: 0L) > cursor) {
+                enqueue(applicationContext, 1, ExistingWorkPolicy.APPEND_OR_REPLACE)
+            }
+        }
         return when (outcome) {
+            AutoMemoPipeline.Outcome.Busy -> Result.retry()
             is AutoMemoPipeline.Outcome.Created -> {
                 runCatching {
                     val tempMemos = db.memoDao().list(
@@ -34,11 +39,13 @@ class AutoMemoWorker(context: Context, params: WorkerParameters) : CoroutineWork
                     )
                     val createdIds = outcome.memoIds.toSet()
                     tempMemos.filter { it.id in createdIds && it.assignedTime != null }.forEach { m ->
-                        MemoNotifierHolder.current?.scheduleReminder(
-                            m.id,
-                            m.text,
-                            m.assignedTime!!,
-                        )
+                        try {
+                            MemoNotifierHolder.current?.scheduleReminder(m.id, m.text, m.assignedTime!!)
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            // 此条稍后由提醒对账补齐，继续设置本批的下一条。
+                        }
                     }
                     val memo = tempMemos.lastOrNull { it.id == outcome.memoIds.first() }
                     val conv = memo?.sourceConv ?: "微信"
@@ -48,7 +55,7 @@ class AutoMemoWorker(context: Context, params: WorkerParameters) : CoroutineWork
                         count = outcome.count,
                         conversation = conv,
                     )
-                }
+                }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
                 Result.success()
             }
             is AutoMemoPipeline.Outcome.Nothing -> Result.success()
@@ -60,8 +67,12 @@ class AutoMemoWorker(context: Context, params: WorkerParameters) : CoroutineWork
     companion object {
         private const val UNIQUE = "auto_memo_debounce"
 
-        /** 防抖：每条新消息重置 5 分钟计时（REPLACE 语义仅用于该防抖场景） */
+        /** 从第一条消息开始计时，后续消息合并到同一次任务。 */
         fun scheduleDebounced(context: Context, delayMinutes: Long = 5) {
+            enqueue(context, delayMinutes, ExistingWorkPolicy.KEEP)
+        }
+
+        private fun enqueue(context: Context, delayMinutes: Long, policy: ExistingWorkPolicy) {
             runCatching {
                 val request = OneTimeWorkRequestBuilder<AutoMemoWorker>()
                     .setInitialDelay(delayMinutes, TimeUnit.MINUTES)
@@ -69,7 +80,7 @@ class AutoMemoWorker(context: Context, params: WorkerParameters) : CoroutineWork
                 // B3：首次消息起最多 5 分钟就必跑一次；用 KEEP 不再被后续消息无限重置
                 WorkManager.getInstance(context).enqueueUniqueWork(
                     UNIQUE,
-                    ExistingWorkPolicy.KEEP,
+                    policy,
                     request,
                 )
             }
