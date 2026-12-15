@@ -295,8 +295,9 @@ private fun SettingsTab(
             }
         }
 
-        Spacer(Modifier.height(20.dp))
-        EnrichSettingsSection(context)
+        }
+        if (show("enrich")) {
+            EnrichSettingsSection(context)
         }
         if (show("cloud")) {
             CloudSettingsSection(context)

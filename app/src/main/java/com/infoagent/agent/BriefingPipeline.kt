@@ -76,6 +76,7 @@ class BriefingPipeline(
 
     private data class Gathered(
         val input: BriefingInput,
+        val sourcePeers: Map<Long, String>,
         val wechatLines: String,
         val dailyLines: String,
         val tempLines: String,
@@ -222,6 +223,7 @@ class BriefingPipeline(
 
         when (val parsed = SafeParser.parseBrief(result.content, window)) {
             is SafeParser.Result.Ok -> {
+                val payload = groundedPayload(result.content, gathered)
                 val runId = db.agentDao().insertRun(
                     AgentRunEntity(
                         bizDate = bizDate,
@@ -233,7 +235,7 @@ class BriefingPipeline(
                         model = config.model,
                         temperature = config.temperature,
                         maxTokens = config.maxTokens.toLong(),
-                        briefJson = result.content, // 原文保留：复算/回退渲染
+                        briefJson = payload,
                         tokensUsed = result.tokensIn + result.tokensOut,
                         costEst = costEstimate(result.tokensIn, result.tokensOut),
                         createdAt = now,
@@ -241,7 +243,7 @@ class BriefingPipeline(
                     ),
                 )
                 BriefRun(
-                    sanitize(parsed.value),
+                    groundedBrief(payload, window, parsed.value),
                     runId,
                     fromCache = false,
                     rawText = result.content,
@@ -323,7 +325,7 @@ class BriefingPipeline(
             permanent: Boolean,
             materialCount: Int,
             /**
-             * 只有 OK 才推进水位：额度用完/解析失败/读库失败这些片段没被总结过，
+             * 成功或整批明确被过滤时才推进水位：额度用完/解析失败/读库失败这些片段没被总结过，
              * 推进了就等于把这批新消息永久吞掉。
              */
             covered: Long = if (state == "OK") newMaxId else coveredMaxId,
@@ -424,6 +426,10 @@ class BriefingPipeline(
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
             return@withContext record("FAILED", null, null, 0, 0, 0, "读取素材失败：${e.message?.take(80)}", false, 0)
+        }
+        if (trigger != "MANUAL" && gathered.materialCount == 0 && (fresh.isNotEmpty() || gathered.dailyCount + gathered.tempCount + gathered.stageCount > 0)) {
+            return@withContext record("SKIPPED", null, null, 0, 0, 0,
+                if (fresh.isEmpty()) "没有新消息，保留待办供今日页查看" else "本段 ${fresh.size} 条消息均为静音、已处理、闲聊或无可用正文", true, 0, covered = newMaxId)
         }
         if (gathered.input.messages.isEmpty() && gathered.dailyCount == 0 &&
             gathered.tempCount == 0 && gathered.stageCount == 0
@@ -552,10 +558,11 @@ class BriefingPipeline(
 
         return@withContext when (parsed) {
             is SafeParser.Result.Ok -> {
-                val brief = sanitize(parsed.value)
+                val payload = groundedPayload(final.content, gathered)
+                val brief = groundedBrief(payload, trigger, parsed.value)
                 // 新增 = 这一段真正读进来的新消息条数（不是产出条目数），用户看到的「新增 N」才有意义
                 record(
-                    "OK", brief, final.content, gathered.input.messages.size,
+                    "OK", brief, payload, gathered.input.messages.size,
                     final.tokensIn, final.tokensOut, null, false, gathered.materialCount,
                     context = external?.lines?.joinToString("\n").orEmpty(),
                 )
@@ -571,6 +578,46 @@ class BriefingPipeline(
     /** 两次输出谁更完整（截断重试时用来决定是否替换） */
     /** P0-1：按 id 重试一条失败片段——沿用原 from/to，成功后原地更新该行（seq/总数不变） */
     suspend fun retrySlice(id: Long): SliceRun = generateSlice("MANUAL", force = true, retryOf = id)
+
+    private fun groundedBrief(payload: String, window: String, original: Brief): Brief {
+        val checked = SafeParser.parseBrief(payload, window) as? SafeParser.Result.Ok
+        return sanitize(checked?.value ?: original.copy(wechatPoints = emptyList(), advice = emptyList()))
+    }
+
+    /** 只允许引用本次真正发出的编号，同时约束通知、缓存和历史回看。 */
+    private fun groundedPayload(raw: String, gathered: Gathered): String {
+        val root = runCatching { org.json.JSONObject(SafeParser.extractJson(raw) ?: "") }
+            .getOrNull() ?: SafeParser.repairTruncated(raw)?.let { org.json.JSONObject(it) } ?: return "{}"
+        val ids = gathered.input.messages.map { it.id }.toSet()
+        val facts = gathered.input.topFacts.map { it.first }.toSet()
+        for (field in listOf("wechat_points", "advice", "topics", "recommendations")) {
+            val items = root.optJSONArray(field) ?: continue
+            val accepted = org.json.JSONArray()
+            val memory = field == "recommendations"
+            val key = if (memory) "memory_refs" else "refs"
+            val allowed = if (memory) facts else ids
+            for (i in 0 until items.length()) {
+                val item = items.optJSONObject(i) ?: continue
+                val refs = item.optJSONArray(key)
+                val valid = (0 until (refs?.length() ?: 0)).map { refs!!.optLong(it) }
+                    .distinct().filter { it in allowed }.toMutableList()
+                if (field == "wechat_points") {
+                    val peer = item.optString("conv")
+                    valid.removeAll { gathered.sourcePeers[it] != peer }
+                    // 兼容旧格式。只在同名会话恰好有一条素材且没有提供编号时回填。
+                    if (refs == null) {
+                        gathered.sourcePeers.filterValues { it == peer }.keys.singleOrNull()?.let { valid.add(it) }
+                    }
+                }
+                if (valid.isEmpty() && (field != "advice" || item.optString("kind", "reply") == "reply" ||
+                        (refs?.length() ?: 0) > 0)) continue
+                item.put(key, org.json.JSONArray(valid))
+                accepted.put(item)
+            }
+            root.put(field, accepted)
+        }
+        return root.toString()
+    }
 
     private fun completeness(brief: com.infoagent.agent.model.Brief): Int =
         brief.wechatPoints.size + brief.advice.size * 2 + brief.topics.size * 2 +
@@ -638,7 +685,8 @@ class BriefingPipeline(
         val all = if (muted.isEmpty()) raw else raw.filterNot { it.peerId in muted }
         val mutedSkipped = raw.size - all.size
         val focus = runCatching { db.messageDao().focusPeers().toSet() }.getOrElse { emptySet() }
-        val refs = all.map {
+        val lines = promptLines(all, focus)
+        val refs = lines.picked.map {
             BriefingMessageRef(
                 id = it.id,
                 dedupKey = it.dedupKey,
@@ -648,7 +696,7 @@ class BriefingPipeline(
             )
         }
         val daily = db.memoDao().list(bizDate, "DAILY")
-        val temp = db.memoDao().list(bizDate, "TEMP")
+        val temp = db.memoDao().list(bizDate, "TEMP").filter { it.done == 0L }
         val stage = db.memoDao().listKind("STAGE")
         val snapshots = buildString {
             append("daily:")
@@ -658,7 +706,13 @@ class BriefingPipeline(
             append(";stage:")
             stage.joinTo(this, "|") { it.text }
         }
-        val facts = db.memoryDao().topActiveFacts(10)
+        // 优先使用与本次素材有交集的记忆，避免无关偏好每次都发往模型。
+        val subjectText = (lines.lines + snapshots).lowercase()
+        val facts = db.memoryDao().topActiveFacts(100).filter { fact ->
+            fact.sourceRefs == "user" || fact.subject?.trim()?.lowercase()?.let {
+                it.length >= 2 && it in subjectText
+            } == true
+        }.sortedByDescending { it.sourceRefs == "user" }.take(10)
         val input = BriefingInput(
             bizDate = bizDate,
             window = window,
@@ -670,10 +724,10 @@ class BriefingPipeline(
             topFacts = facts.map { it.id to it.confidence },
             focus = focus,
         )
-        val noise = all.count { com.infoagent.capture.NoiseFilter.isNoise(it.peerName, it.content) }
-        val lines = promptLines(all, focus)
+        val noise = all.count { !com.infoagent.capture.Attention.canSummarize(it) }
         return Gathered(
             input = input,
+            sourcePeers = lines.picked.associate { it.id to it.peerName },
             wechatLines = lines.lines,
             dailyLines = daily.joinToString("\n") {
                 "- ${it.text}${it.assignedTime?.let { t -> " @${clockText(t)}" } ?: ""}${if (it.done == 1L) "（已完成）" else ""}"
@@ -697,22 +751,20 @@ class BriefingPipeline(
         )
     }
 
-    private data class PickedLines(val lines: String, val count: Int, val chars: Int)
+    private data class PickedLines(val lines: String, val picked: List<WechatMessageEntity>, val chars: Int) {
+        val count get() = picked.size
+    }
 
     /**
      * A1/A3：**从最新往回取**，关注会话优先；每会话最多 6 条；全局 12,000 字符上限。
      * 之前的实现按时间升序拼到上限就 break —— 保住的是最旧的一段，最新消息全丢。
      */
     private fun promptLines(messages: List<WechatMessageEntity>, focus: Set<String>): PickedLines {
-        val filtered = messages.filter {
-            it.recalled != 1L &&
-                it.msgType !in setOf("folded", "system") &&
-                !com.infoagent.capture.NoiseFilter.isNoise(it.peerName, it.content)
-        }
-        if (filtered.isEmpty()) return PickedLines("", 0, 0)
-
+        val filtered = messages.filter(com.infoagent.capture.Attention::canSummarize)
         val candidates = filtered.sortedWith(
-            compareByDescending<WechatMessageEntity> { if (it.peerName in focus) 1 else 0 }
+            compareByDescending<WechatMessageEntity> { it.flagged != 0L }
+                .thenByDescending { it.peerId in focus }
+                .thenBy { com.infoagent.capture.Attention.classify(it).ordinal }
                 .thenBy { if (com.infoagent.capture.NoiseFilter.isLowPriorityPeer(it.peerName)) 1 else 0 }
                 .thenByDescending { it.ts },
         )
@@ -736,7 +788,7 @@ class BriefingPipeline(
             "[#${m.id}] {conv=${m.peerName}|sender=$sender|time=${clockText(m.ts)}} " +
                 m.content.replace("\n", " ").take(140)
         }
-        return PickedLines(text, picked.size, chars)
+        return PickedLines(text, picked, chars)
     }
 
     /** 去掉零宽字符/不可见字符后再判断（模型常输出 \u200B，导致 isBlank 判不出来、界面显示空会话） */
@@ -751,7 +803,8 @@ class BriefingPipeline(
     suspend fun previewStats(window: String): BriefStats = withContext(Dispatchers.Default) {
         val biz = dateProvider()
         val range = windowRange(window, biz, clock(), boundsProvider())
-        val all = db.messageDao().messagesBetween(range[0], range[1])
+        val muted = db.messageDao().mutedPeers().toSet()
+        val all = db.messageDao().messagesBetween(range[0], range[1]).filterNot { it.peerId in muted }
         val focus = runCatching { db.messageDao().focusPeers().toSet() }.getOrElse { emptySet() }
         val picked = promptLines(all, focus)
         BriefStats(
@@ -759,7 +812,7 @@ class BriefingPipeline(
             windowStart = range[0],
             windowEnd = range[1],
             estInputTokens = picked.chars * 2 / 3,
-            droppedNoise = all.count { com.infoagent.capture.NoiseFilter.isNoise(it.peerName, it.content) },
+            droppedNoise = all.count { !com.infoagent.capture.Attention.canSummarize(it) },
         )
     }
 

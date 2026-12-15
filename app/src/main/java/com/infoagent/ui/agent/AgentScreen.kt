@@ -158,6 +158,7 @@ fun AgentScreen(
                 message = memoryMessage,
                 onDismiss = vm::dismissFact,
                 onEdit = vm::editFact,
+                onRemember = vm::rememberPreference,
                 onClearMessage = vm::clearMemoryMessage,
             )
         }

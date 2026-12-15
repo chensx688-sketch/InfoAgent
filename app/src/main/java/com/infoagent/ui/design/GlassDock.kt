@@ -1,6 +1,24 @@
 package com.infoagent.ui.design
 
+import android.os.Build
+import androidx.annotation.RequiresApi
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.draw.shadow
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
@@ -53,54 +71,139 @@ fun FloatingGlassDock(
     modifier: Modifier = Modifier,
     backdrop: DockBackdrop? = null,
 ) {
+    if (items.isEmpty()) return
     val colors = MaterialTheme.colorScheme
-    var origin by remember { mutableStateOf(Offset.Zero) }
-    Box(modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 24.dp, vertical = 10.dp),
+    val dark = colors.background.luminance() < 0.5f
+    val selected = items.indexOfFirst { currentRoute.substringBefore('?') == it.route }.coerceAtLeast(0)
+    var touch by remember { mutableStateOf<Float?>(null) }
+    val choose by rememberUpdatedState(onSelect)
+    val index = touch?.roundToInt() ?: selected
+    val position by animateFloatAsState(touch ?: selected.toFloat(),
+        spring(dampingRatio = if (touch == null) 0.75f else 1f, stiffness = if (touch == null) 470f else 1800f),
+        label = "lensPosition")
+    val pressure by animateFloatAsState(if (touch == null) 0f else 1f,
+        spring(dampingRatio = 0.67f, stiffness = 520f), label = "lensPressure")
+    val edge = Brush.linearGradient(listOf(Color.White.copy(alpha = if (dark) 0.46f else 0.95f),
+        Color.White.copy(alpha = 0.09f), colors.onSurface.copy(alpha = 0.12f), Color.White.copy(alpha = 0.44f)))
+    Box(modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 30.dp, vertical = 12.dp),
         contentAlignment = Alignment.Center) {
-        Box(Modifier.widthIn(max = 440.dp).fillMaxWidth().onGloballyPositioned { origin = it.positionInRoot() }) {
-            // 取样层含透明区域，先铺底再模糊，避免背后的字从缝隙中直接透出。
-            Box(Modifier.matchParentSize().clip(Radius.dock)
-                .background(colors.background.copy(alpha = if (backdrop == null) 0.85f else 1f)))
-            if (backdrop != null) {
-                // 模糊只作用于导航条背后的一小块。图标和文字单独绘制，始终清晰。
-                Box(Modifier.matchParentSize().clip(Radius.dock).blur(13.dp).drawBehind {
-                    val delta = backdrop.origin - origin
-                    translate(delta.x, delta.y) { drawLayer(backdrop.layer) }
-                })
-            }
-            GlassSurface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = Radius.dock, strong = true, shadow = 10.dp, borderTopAlpha = 0.32f,
-            ) {
-                Row(Modifier.fillMaxWidth().padding(5.dp).selectableGroup()) {
-                    items.forEach { item ->
-                        val selected = currentRoute.substringBefore('?') == item.route
-                        val tint by animateColorAsState(
-                            if (selected) colors.primary else colors.onSurfaceVariant,
-                            animationSpec = Motion.color, label = "tabColor",
-                        )
-                        val fill by animateColorAsState(
-                            if (selected) colors.primary.copy(alpha = 0.13f) else Color.Transparent,
-                            animationSpec = Motion.color, label = "tabSelection",
-                        )
-                        Column(
-                            Modifier.weight(1f).clip(Radius.pill).background(fill)
-                                .selectable(selected, role = Role.Tab, onClick = { onSelect(item) })
-                                .heightIn(min = 54.dp).padding(vertical = 4.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center,
-                        ) {
-                            Icon(item.icon, contentDescription = null, tint = tint, modifier = Modifier.size(23.dp))
-                            Text(item.label, color = tint, style = MaterialTheme.typography.labelSmall,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        BoxWithConstraints(Modifier.widthIn(max = 410.dp).fillMaxWidth().height(64.dp)
+            .pointerInput(items) {
+                val count = items.size
+                fun at(x: Float) = (x / size.width * count - 0.5f).coerceIn(0f, (count - 1).toFloat())
+                try {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        touch = at(down.position.x)
+                        var dragged = false
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            val point = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (event.changes.size > 1 || point.isConsumed) break
+                            if (abs(point.position.x - down.position.x) > viewConfiguration.touchSlop) dragged = true
+                            touch = at(point.position.x)
+                            if (dragged) point.consume()
+                            if (!point.pressed) {
+                                if (dragged && point.position.y in -size.height.toFloat()..(2f * size.height)) {
+                                    choose(items[at(point.position.x).roundToInt()])
+                                }
+                                break
+                            }
                         }
+                        touch = null
+                    }
+                } finally {
+                    touch = null
+                }
+            }) {
+            val segment = (maxWidth - 8.dp) / items.size
+            Box(Modifier.matchParentSize().shadow(12.dp, Radius.pill).clip(Radius.pill)) {
+                Sample(Modifier.matchParentSize(), backdrop, lens = false)
+                Box(Modifier.matchParentSize().background(
+                    (if (dark) Color(0xFF1B1B1F) else Color.White).copy(alpha = if (backdrop == null) 0.94f else 0.77f))
+                    .border(0.8.dp, edge, Radius.pill))
+            }
+            Box(Modifier.align(Alignment.CenterStart).offset(x = 4.dp + segment * position)
+                .width(segment).height(56.dp)
+                .graphicsLayer { scaleX = 1f + 0.14f * pressure; scaleY = 1f + 0.34f * pressure }
+                .clip(Radius.pill)) {
+                if (pressure > 0.01f) Sample(Modifier.matchParentSize().graphicsLayer { alpha = pressure.coerceIn(0f, 1f) * 0.78f },
+                    backdrop, lens = true)
+                val tint = if (dark) Color.White else Color.Black
+                Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(
+                    tint.copy(alpha = if (dark) 0.18f else 0.08f), tint.copy(alpha = if (dark) 0.11f else 0.04f)))))
+                Box(Modifier.matchParentSize().graphicsLayer { alpha = pressure.coerceIn(0f, 1f) }
+                    .border(1.5.dp, edge, Radius.pill))
+            }
+            Row(Modifier.fillMaxSize().padding(4.dp).selectableGroup()) {
+                items.forEachIndexed { i, item ->
+                    val active = index == i
+                    val tint by animateColorAsState(if (active) colors.primary else colors.onSurfaceVariant,
+                        animationSpec = Motion.color, label = "tabColor")
+                    val icon = if (!active) item.icon else when (item.route) {
+                        "today" -> Icons.Filled.Home
+                        "messages" -> Icons.Filled.ChatBubble
+                        "agent" -> Icons.Filled.AutoAwesome
+                        else -> item.icon
+                    }
+                    Column(Modifier.weight(1f).fillMaxHeight().clip(Radius.pill)
+                        .selectable(i == selected, role = Role.Tab, onClick = { choose(item) }),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center) {
+                        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(24.dp))
+                        Text(item.label, color = tint, style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
         }
     }
 }
+
+@Composable
+private fun Sample(modifier: Modifier, backdrop: DockBackdrop?, lens: Boolean) {
+    if (backdrop == null) return
+    var origin by remember { mutableStateOf(Offset.Zero) }
+    val effect = if (lens && Build.VERSION.SDK_INT >= 33) refraction() else Modifier
+    Box(modifier.onGloballyPositioned { origin = it.positionInRoot() }
+        .then(effect).blur(if (lens) 2.dp else 12.dp)
+        .background(MaterialTheme.colorScheme.background).drawBehind {
+            val delta = backdrop.origin - origin
+            translate(delta.x, delta.y) { drawLayer(backdrop.layer) }
+        })
+}
+
+// 仅对按住的区域采样。图标和文字在上层绘制，不参与折射。
+@RequiresApi(33)
+@Composable
+private fun refraction(): Modifier {
+    val shader = remember { runCatching { android.graphics.RuntimeShader(LENS) }.getOrNull() } ?: return Modifier
+    return Modifier.graphicsLayer {
+        if (size.width > 0 && size.height > 0) {
+            shader.setFloatUniform("bounds", size.width, size.height)
+            renderEffect = android.graphics.RenderEffect.createRuntimeShaderEffect(shader, "scene").asComposeRenderEffect()
+        }
+    }
+}
+
+private const val LENS = """
+uniform shader scene;
+uniform float2 bounds;
+half4 main(float2 p) {
+    float2 c = bounds * 0.5;
+    float2 q = p - c;
+    float r = min(c.x,c.y);
+    float2 v = q - clamp(q, r - c, c - r);
+    float d = length(v) / r;
+    float rim = smoothstep(0.63, 1.0, d);
+    float2 uv = c + q * 0.92 - v * rim * 0.22;
+    float2 shift = v * rim * 0.032;
+    half3 col = half3(scene.eval(uv+shift).r, scene.eval(uv).g, scene.eval(uv-shift).b);
+    float sheen = smoothstep(0.9, 1.0, d) * (0.17 + 0.16 * abs(v.y / r));
+    return half4(mix(col, half3(1.0), half(sheen)), 1.0);
+}
+"""
 
 @Composable
 fun StatusDot(color: Color, size: androidx.compose.ui.unit.Dp = 6.dp, modifier: Modifier = Modifier) {

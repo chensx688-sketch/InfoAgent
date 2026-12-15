@@ -124,18 +124,17 @@ class NotifyCaptureService : NotificationListenerService() {
             when (val outcome = NotificationParser.parse(effective)) {
                 is ParseOutcome.Messages -> {
                     Log.i(TAG, "posted ${sbn.packageName} summary=$isSummary lines=${outcome.messages.size}")
-                    writeOutcome("messages:${outcome.messages.size}")
                     ingestAll(outcome.messages)
                 }
                 is ParseOutcome.Withdraw -> {
-                    Log.i(TAG, "posted withdraw peer=${outcome.peerName}")
+                    Log.i(TAG, "posted withdraw")
                     writeOutcome("withdraw")
-                    handleWithdraw(outcome, sbn.postTime)
+                    handleWithdraw(outcome, sbn.postTime, raw.packageName)
                 }
                 is ParseOutcome.Folded -> {
                     Log.i(TAG, "posted folded count=${outcome.count}")
                     writeOutcome("folded:${outcome.count}")
-                    ingestFolded(outcome)
+                    ingestFolded(outcome, raw.packageName)
                 }
                 ParseOutcome.Ignored -> {
                     Log.d(TAG, "ignored ${sbn.packageName} summary=$isSummary")
@@ -179,19 +178,35 @@ class NotifyCaptureService : NotificationListenerService() {
     private suspend fun ingestAll(messages: List<IncomingMessage>) {
         val repo = MessageRepository(InfoAgentDatabase.get(applicationContext))
         var inserted = 0
-        messages.forEach { if (repo.ingest(it) is com.infoagent.data.repo.IngestResult.Created) inserted++ }
+        var duplicate = 0
+        var muted = 0
+        var failed = 0
+        for (line in messages) {
+            try {
+                when (repo.ingest(line)) {
+                    is com.infoagent.data.repo.IngestResult.Created -> inserted++
+                    is com.infoagent.data.repo.IngestResult.Duplicate -> duplicate++
+                    com.infoagent.data.repo.IngestResult.Muted -> muted++
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                failed++
+            }
+        }
+        writeOutcome("新增 $inserted · 重复 $duplicate · 已静音 $muted · 失败 $failed")
         if (inserted > 0) {
             state(this).edit().putLong(KEY_LAST_INGEST_AT, System.currentTimeMillis()).apply()
             com.infoagent.agent.AutoMemoWorker.scheduleDebounced(applicationContext)
         }
     }
 
-    private suspend fun ingestFolded(outcome: ParseOutcome.Folded) {
+    private suspend fun ingestFolded(outcome: ParseOutcome.Folded, packageName: String) {
         if (outcome.count <= 0) return
         val db = InfoAgentDatabase.get(applicationContext)
         MessageRepository(db).ingest(
             IncomingMessage(
-                appSource = "wechat",
+                appSource = if (packageName == NotificationParser.QQ) "qq" else "wechat",
                 peerId = outcome.peerName,
                 peerName = outcome.peerName,
                 sender = outcome.peerName,
@@ -207,7 +222,7 @@ class NotifyCaptureService : NotificationListenerService() {
     }
 
     /** D07：撤回匹配失败只记系统行，不猜原消息 */
-    private suspend fun handleWithdraw(outcome: ParseOutcome.Withdraw, postTime: Long) {
+    private suspend fun handleWithdraw(outcome: ParseOutcome.Withdraw, postTime: Long, packageName: String) {
         val db = InfoAgentDatabase.get(applicationContext)
         val dao = db.messageDao()
         val candidates = dao.withdrawCandidates(
@@ -216,13 +231,15 @@ class NotifyCaptureService : NotificationListenerService() {
             from = postTime - 120_000L,
             to = postTime + 5_000L,
         )
-        if (candidates.isNotEmpty()) {
-            dao.updateRecalled(candidates.first().id, 1)
+        val source = if (packageName == NotificationParser.QQ) "qq" else "wechat"
+        val matching = candidates.firstOrNull { it.appSource == source }
+        if (matching != null) {
+            dao.updateRecalled(matching.id, 1)
             return
         }
         MessageRepository(db).ingest(
             IncomingMessage(
-                appSource = "wechat",
+                appSource = if (packageName == NotificationParser.QQ) "qq" else "wechat",
                 peerId = outcome.peerName,
                 peerName = outcome.peerName,
                 sender = outcome.sender,

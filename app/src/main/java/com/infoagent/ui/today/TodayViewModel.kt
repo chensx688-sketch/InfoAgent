@@ -1,0 +1,56 @@
+package com.infoagent.ui.today
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.infoagent.data.db.InfoAgentDatabase
+import com.infoagent.data.repo.AgendaItem
+import com.infoagent.data.repo.MemoRepository
+import com.infoagent.data.repo.Receipt
+import com.infoagent.data.repo.RefFocusBuilder
+import com.infoagent.data.repo.TodayAgenda
+import com.infoagent.data.util.DayBoundary
+import com.infoagent.remind.ReminderScheduler
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.*
+
+data class TodayState(val receipts: List<Receipt>, val items: List<AgendaItem>, val now: Long)
+
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+class TodayViewModel(app: Application) : AndroidViewModel(app) {
+    private val db = InfoAgentDatabase.get(app)
+    private val messages = db.messageDao()
+    private val repo = MemoRepository(db)
+    private val clock = flow {
+        while (true) {
+            emit(System.currentTimeMillis())
+            delay(30_000)
+        }
+    }
+
+    val state = clock.map { DayBoundary.dayOf(it) }.distinctUntilChanged().flatMapLatest { date ->
+        val range = DayBoundary.dayRange(date)
+        repo.archiveBefore(date)
+        ReminderScheduler.syncMissing(getApplication())
+        val receipts = messages.observeInbox(range[0]).combine(messages.observeConversations()) { rows, peers ->
+            TodayAgenda.classify(rows, peers)
+        }
+        combine(receipts, db.memoDao().agenda(date, range[1]), clock) { rows, memos, now ->
+            TodayState(rows, TodayAgenda.rank(rows, memos, now), now)
+        }
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    suspend fun original(id: Long) = RefFocusBuilder.load(messages, listOf(id))
+
+    suspend fun setDone(item: AgendaItem, done: Boolean) {
+        when (item) {
+            is AgendaItem.Note -> if (done) messages.markArchived(item.receipt.message.id)
+                else messages.undoArchive(item.receipt.message.id)
+            is AgendaItem.Task -> {
+                repo.toggleDone(item.memo.id, done)
+                ReminderScheduler.sync(getApplication(), item.memo.id)
+            }
+        }
+    }
+}

@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.WbSunny
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.Description
@@ -103,6 +104,23 @@ fun SettingsHomeScreen(
 
     LazyColumn(Modifier.fillMaxSize()) {
         item {
+            GroupHeader("消息与简报")
+            SettingRow(
+                icon = Icons.Outlined.Notifications,
+                title = "消息采集",
+                subtitle = "微信、QQ 通知与连接状态",
+                value = if (captureOn) "已开启" else "未开启",
+                onClick = { onOpen("capture") },
+            )
+            SettingRow(
+                icon = Icons.Outlined.Schedule,
+                title = "定时简报",
+                subtitle = briefSlots.ifBlank { "未设置" },
+                value = "",
+                onClick = { onOpen("brief") },
+            )
+        }
+        item {
             GroupHeader("智能助理")
             SettingRow(
                 icon = Icons.Outlined.Memory,
@@ -111,45 +129,16 @@ fun SettingsHomeScreen(
                 value = if (draft.apiKeyPresent) draft.model.ifBlank { "未配置" } else "待配置",
                 onClick = { onOpen("model") },
             )
-        }
-        item {
-            GroupHeader("消息与简报")
             SettingRow(
-                icon = Icons.Outlined.Notifications,
-                title = "通知使用权",
-                subtitle = "微信 / QQ 静默入库",
-                value = if (captureOn) "已开启" else "未开启",
-                onClick = { onOpen("capture") },
-            )
-            SettingRow(
-                icon = Icons.Outlined.Schedule,
-                title = "简报时点",
-                subtitle = briefSlots.ifBlank { "未设置" },
+                icon = Icons.Outlined.WbSunny,
+                title = "天气与搜索",
+                subtitle = "简报附加信息",
                 value = "",
-                onClick = { onOpen("brief") },
+                onClick = { onOpen("enrich") },
             )
         }
         item {
-            GroupHeader("应用与数据")
-            SettingRow(
-                icon = Icons.Outlined.Cloud,
-                title = "版本",
-                subtitle = "更新检查 / 令牌",
-                value = "v${BuildConfig.VERSION_NAME}",
-                onClick = { onOpen("cloud") },
-            )
-        }
-        item {
-            SettingRow(
-                icon = Icons.Outlined.Description,
-                title = "备份与回收站",
-                subtitle = "导出 / 导入 / 恢复删除",
-                value = "管理",
-                onClick = { onOpen("data") },
-            )
-        }
-        item {
-            GroupHeader("外观")
+            GroupHeader("外观与数据")
             SettingRow(
                 icon = Icons.Outlined.Palette,
                 title = "主题",
@@ -164,15 +153,34 @@ fun SettingsHomeScreen(
         }
         item {
             SettingRow(
+                icon = Icons.Outlined.Description,
+                title = "备份与回收站",
+                subtitle = "导出 / 导入 / 恢复删除",
+                value = "管理",
+                onClick = { onOpen("data") },
+            )
+        }
+        item {
+            GroupHeader("关于与更新")
+            SettingRow(
+                icon = Icons.Outlined.Cloud,
+                title = "检查更新",
+                subtitle = "云端更新",
+                value = "v${BuildConfig.VERSION_NAME}" + cloudStatus(cloud),
+                onClick = { onOpen("cloud") },
+            )
+        }
+        item {
+            SettingRow(
                 icon = Icons.Outlined.Info,
                 title = "信息小agent",
                 subtitle = "隐私说明 / 许可证",
-                value = "v${BuildConfig.VERSION_NAME}",
+                value = "",
                 onClick = { onOpen("about") },
             )
         }
         item {
-            Spacer(Modifier.width(8.dp))
+            GroupHeader("危险操作")
             SettingRow(
                 icon = Icons.Outlined.DeleteForever,
                 title = "清空本机数据",

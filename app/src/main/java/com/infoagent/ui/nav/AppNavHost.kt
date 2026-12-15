@@ -7,7 +7,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
-import androidx.compose.material.icons.outlined.EditNote
+import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -51,8 +51,8 @@ import com.infoagent.ui.memos.MemosScreen
 import com.infoagent.ui.messages.MessagesScreen
 
 private val tabs = listOf(
+    DockItem("today", "今日", Icons.Outlined.Home),
     DockItem("messages", "消息", Icons.Outlined.ChatBubbleOutline),
-    DockItem("memos", "备忘", Icons.Outlined.EditNote),
     DockItem("agent", "简报", Icons.Outlined.AutoAwesome),
 )
 
@@ -62,7 +62,7 @@ data class DeepLink(val sliceId: Long, val date: String?, val token: Long = Syst
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun AppNavHost(
-    startRoute: String = "messages",
+    startRoute: String = "today",
     deepLink: DeepLink? = null,
     request: Long = 0,
 ) {
@@ -82,9 +82,9 @@ fun AppNavHost(
     LaunchedEffect(startRoute, request) {
         if (handled.longValue == request) return@LaunchedEffect
         handled.longValue = request
-        if (deepLink == null && (startRoute != "messages" || request > 0)) {
+        if (deepLink == null && (startRoute != "today" || request > 0)) {
             nav.navigate(startRoute) {
-                popUpTo("messages") { saveState = true }
+                popUpTo("today") { saveState = true }
                 launchSingleTop = true
                 restoreState = true
             }
@@ -119,7 +119,7 @@ fun AppNavHost(
                         )
                     },
                     navigationIcon = {
-                        if (isSettings) {
+                        if (isSettings || route == "memos") {
                             IconButton(onClick = { nav.popBackStack() }) {
                                 Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回")
                             }
@@ -147,7 +147,7 @@ fun AppNavHost(
                     FloatingGlassDock(
                         items = tabs,
                         backdrop = backdrop,
-                        currentRoute = route,
+                        currentRoute = if (route == "memos") "today" else route,
                         onSelect = { tab ->
                             nav.navigate(tab.route) {
                                 popUpTo(nav.graph.findStartDestination().id) { saveState = true }
@@ -166,7 +166,13 @@ fun AppNavHost(
                     Box(Modifier.widthIn(max = 760.dp).fillMaxSize()
                         .padding(top = padding.calculateTopPadding(), bottom = if (underDock) 0.dp else bottom)
                         .recordBackdrop(backdrop)) {
-                        NavHost(navController = nav, startDestination = "messages") {
+                        NavHost(navController = nav, startDestination = "today") {
+                            composable("today") {
+                                com.infoagent.ui.today.TodayScreen(
+                                    onMemos = { nav.navigate("memos") { launchSingleTop = true } },
+                                    onCapture = { nav.navigate("settings/capture") { launchSingleTop = true } },
+                                )
+                            }
                             composable("messages") { MessagesScreen() }
                             composable("memos") { MemosScreen() }
                             composable("agent") {
@@ -204,13 +210,15 @@ fun AppNavHost(
 }
 
 private fun titleOf(route: String, section: String?): String = when {
+    route == "today" -> "今日"
     route.startsWith("messages") -> "消息"
     route.startsWith("memos") -> "备忘"
-    route.startsWith("agent") -> "智能助理"
+    route.startsWith("agent") -> "简报与记忆"
     route == "settings" -> "设置"
     route.startsWith("settings/") -> when (section) {
         "model" -> "模型与接口"
-        "capture" -> "采集"
+        "enrich" -> "天气与搜索"
+        "capture" -> "消息采集"
         "brief" -> "简报"
         "cloud" -> "云端更新"
         "data" -> "数据"

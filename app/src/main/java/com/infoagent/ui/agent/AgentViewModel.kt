@@ -288,6 +288,32 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
     private val _memoryMessage = MutableStateFlow<String?>(null)
     val memoryMessage: StateFlow<String?> = _memoryMessage.asStateFlow()
 
+    fun rememberPreference(text: String) {
+        val value = text.trim()
+        if (value.isEmpty() || value.length > 160) return
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            try {
+                db.withTransaction {
+                    val dao = db.memoryDao()
+                    val subject = "user:" + com.infoagent.data.util.DedupKeys.contentHash(value)
+                    if (dao.activeBySubject(subject) == null) {
+                        dao.insertFact(com.infoagent.data.db.MemoryFactEntity(
+                            category = "PREFERENCE", subject = subject, factText = value,
+                            confidence = 100, evidenceCount = 1, sourceRefs = "user",
+                            status = "ACTIVE", lastSeen = now, validFrom = now, createdAt = now, updatedAt = now,
+                        ))
+                    }
+                }
+                _memoryMessage.value = "已记住，可随时编辑或停用"
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _memoryMessage.value = "保存失败，请重试"
+            }
+        }
+    }
+
     fun dismissFact(id: Long) {
         viewModelScope.launch {
             db.memoryDao().dismissFact(id, System.currentTimeMillis())
