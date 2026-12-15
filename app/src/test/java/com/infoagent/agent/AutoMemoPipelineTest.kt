@@ -358,8 +358,10 @@ class AutoMemoPipelineTest {
         assertTrue(outcome is AutoMemoPipeline.Outcome.Created)
         val memos = db.memoDao().list("2026-11-04", "TEMP")
         assertEquals("只保留未过期的一条", listOf("明天开会"), memos.map { it.text })
+        // due 带显式 +08:00，解析结果是绝对时间；不能用系统时区的 dayRange 去比，
+        // 否则 CI（UTC）会差 8 小时。这里按绝对时刻断言。
         assertEquals(
-            DayBoundary.dayRange("2026-11-05")[0] + 15 * 60 * 60 * 1000,
+            java.time.OffsetDateTime.parse("2026-11-05T15:00:00+08:00").toInstant().toEpochMilli(),
             memos.single().assignedTime,
         )
         val job = db.agentDao().jobsByState("DONE", 5).single()
