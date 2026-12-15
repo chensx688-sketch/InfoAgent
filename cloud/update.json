@@ -1,15 +1,15 @@
 {
-  "versionCode": 51,
-  "versionName": "1.10.0",
-  "apkUrl": "https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.0/app-release.apk",
+  "versionCode": 54,
+  "versionName": "1.10.3",
+  "apkUrl": "https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.3/app-release.apk",
   "apkUrls": [
-    "https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.0/app-release.apk",
-    "https://ghfast.top/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.0/app-release.apk",
-    "https://gh-proxy.com/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.0/app-release.apk",
-    "https://ghproxy.net/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.0/app-release.apk"
+    "https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.3/app-release.apk",
+    "https://ghfast.top/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.3/app-release.apk",
+    "https://gh-proxy.com/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.3/app-release.apk",
+    "https://ghproxy.net/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.3/app-release.apk"
   ],
-  "sha256": "499376503b0d68f8d49a4d5a823e71546f970354c56e9f8d313c071f77d49860",
-  "notes": "1.10.0：自动整理改用进度表（DB v14，修复重复整理）、密钥绑定服务地址、设置页模型连接自检、简报读取失败可见、提醒按最新状态同步、界面收口。原证书签名，可覆盖 1.9.0。",
+  "sha256": "4b8709a947e1e21e51527f9dd738eb31d314ad66afc85d72222bcb4b793ac264",
+  "notes": "1.10.3：过渡动画收尾（页面交叉同长消除露底、支持系统关闭动画）；同时包含 1.10.1 自动整理不再生成历史日期待办、1.10.2 动画改造。原证书签名，可覆盖 1.10.0。",
   "minSdk": 26,
   "keyChange": false
 }
