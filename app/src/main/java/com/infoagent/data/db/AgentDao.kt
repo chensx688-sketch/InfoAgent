@@ -33,6 +33,20 @@ interface AgentDao {
     @Query("SELECT * FROM auto_memo_job WHERE state = :state LIMIT :limit")
     suspend fun jobsByState(state: String, limit: Int): List<AutoMemoJobEntity>
 
+    @Query("SELECT * FROM auto_memo_job WHERE id = :id LIMIT 1")
+    suspend fun jobById(id: Long): AutoMemoJobEntity?
+
+    /** 死信重试：只允许把游标往回退，不能把已处理的进度推得更远。 */
+    @Query(
+        "UPDATE auto_memo_progress SET last_message_id = :target " +
+            "WHERE id = 1 AND last_message_id > :target",
+    )
+    suspend fun rewindAutoMemoProgress(target: Long)
+
+    /** 清掉连续失败次数与死信标记，让同一批可以再试。 */
+    @Query("UPDATE auto_memo_job SET state = 'FAILED', result_json = '{\"attempts\":0}', updated_at = :now WHERE id = :id")
+    suspend fun resetJobForRetry(id: Long, now: Long)
+
     // ---- agent_run ----
     @Insert
     suspend fun insertRun(run: AgentRunEntity): Long

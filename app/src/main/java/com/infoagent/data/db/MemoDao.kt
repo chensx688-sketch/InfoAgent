@@ -65,6 +65,13 @@ interface MemoDao {
     )
     suspend fun missingReminders(now: Long): List<Long>
 
+    /** 清理历史遗留：临时事件里早于今天的提醒时间一律抹掉，保留事项本身。 */
+    @Query(
+        "UPDATE memo_item SET assigned_time = NULL, updated_at = :now " +
+            "WHERE kind = 'TEMP' AND done = 0 AND assigned_time IS NOT NULL AND assigned_time < :todayStart",
+    )
+    suspend fun clearPastTempTimes(todayStart: Long, now: Long): Int
+
     @Query("SELECT * FROM memo_item WHERE kind = 'DAILY' AND cycle_date < :today AND done = 0")
     suspend fun unarchivedDailyBefore(today: String): List<MemoItemEntity>
 

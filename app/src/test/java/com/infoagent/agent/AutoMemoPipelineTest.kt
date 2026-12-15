@@ -37,10 +37,12 @@ class AutoMemoPipelineTest {
     private class FakeClient(var payload: String) : AgentClient {
         var calls = 0
         val prompts = mutableListOf<String>()
+        val systemPrompts = mutableListOf<String>()
         var beforeReply: suspend () -> Unit = {}
         override suspend fun complete(config: ApiConfig, messages: List<ChatMessage>, onDelta: ((String) -> Unit)?): ChatResult {
             calls++
             prompts += messages.last().content
+            systemPrompts += messages.first().content
             beforeReply()
             return ChatResult(payload, 80, 40)
         }
@@ -310,4 +312,118 @@ class AutoMemoPipelineTest {
         assertTrue(outcome is AutoMemoPipeline.Outcome.Nothing)
         assertEquals(callsBefore, client.calls)
     }
+    // ── 历史消息不应生成过期待办（P0 回归）─────────────────────
+
+    private suspend fun messageAt(key: String, text: String, ts: Long, peer: String = "课程群"): Long =
+        db.messageDao().insert(
+            WechatMessageEntity(
+                peerId = peer, peerName = peer, direction = "IN", msgType = "text",
+                content = text, ts = ts, firstTs = ts, lastTs = ts, dedupKey = key,
+            ),
+        )
+
+    @Test
+    fun `六十天前的消息不送模型且游标推进`() = runBlocking {
+        db = InfoAgentDatabase.build(context, "automemo-window.db")
+        val base = 1_791_000_000_000L
+        val old = messageAt("old", "明天下午三点开会", base - 60L * 24 * 60 * 60 * 1000)
+        val client = FakeClient("""{"items":[]}""")
+        assertEquals(AutoMemoPipeline.Outcome.Nothing, pipeline(client).run())
+        assertEquals("超出时间窗口的消息不应送模型", 0, client.calls)
+        assertEquals("游标必须推进，否则每次都会重扫历史", old, db.agentDao().autoMemoProgress())
+    }
+
+    @Test
+    fun `旧消息与近期消息混合时只送近期的`() = runBlocking {
+        db = InfoAgentDatabase.build(context, "automemo-window-mix.db")
+        val base = 1_791_000_000_000L
+        val old = messageAt("old", "上周的旧事", base - 30L * 24 * 60 * 60 * 1000)
+        val fresh = messageAt("fresh", "明天下午三点开会", base - 60_000L)
+        val client = FakeClient("""{"items":[]}""")
+        pipeline(client).run()
+        val prompt = client.prompts.single()
+        assertTrue("近期消息要送", "[#$fresh]" in prompt)
+        assertTrue("旧消息不能送", "[#$old]" !in prompt)
+    }
+
+    @Test
+    fun `早于今天的 due 整条丢弃并计入 dropped`() = runBlocking {
+        db = InfoAgentDatabase.build(context, "automemo-past-due.db")
+        val id = message("a", "九月那次开会改到十月")
+        val client = FakeClient(
+            """{"items":[{"title":"过期事项","due":"2026-09-01T15:00:00+08:00","source_msg_ids":[$id]},""" +
+                """{"title":"明天开会","due":"2026-11-05T15:00:00+08:00","source_msg_ids":[$id]}]}""",
+        )
+        val outcome = pipeline(client).run()
+        assertTrue(outcome is AutoMemoPipeline.Outcome.Created)
+        val memos = db.memoDao().list("2026-11-04", "TEMP")
+        assertEquals("只保留未过期的一条", listOf("明天开会"), memos.map { it.text })
+        assertEquals(
+            DayBoundary.dayRange("2026-11-05")[0] + 15 * 60 * 60 * 1000,
+            memos.single().assignedTime,
+        )
+        val job = db.agentDao().jobsByState("DONE", 5).single()
+        assertEquals(1, org.json.JSONObject(job.resultJson.orEmpty()).optInt("dropped", -1))
+    }
+
+    @Test
+    fun `提示词带今天日期锚点`() = runBlocking {
+        db = InfoAgentDatabase.build(context, "automemo-anchor.db")
+        message("a", "明天下午三点开会")
+        val client = FakeClient("""{"items":[]}""")
+        pipeline(client).run()
+        val system = client.systemPrompts.single()
+        assertTrue("必须告诉模型今天是哪天", "今天是 2026-11-04" in system)
+        assertTrue("相对时间要换算", "明天" in system)
+        assertTrue("不允许输出过去的 due", "早于今天" in system)
+    }
+
+    @Test
+    fun `死信批次可列出并重试`() = runBlocking {
+        db = InfoAgentDatabase.build(context, "automemo-retry.db")
+        seedTwoMessages()
+        val bad = FakeClient("""{"ok":true}""")
+        repeat(3) { pipeline(bad).run() }
+
+        val dead = pipeline(bad).deadBatches()
+        assertEquals(1, dead.size)
+        assertTrue("要能定位批次起点", dead.single().fromMsgId >= 0L)
+
+        assertTrue("重试应成功", pipeline(bad).retryDead(dead.single().jobId))
+        assertTrue("重试后不再算死信", pipeline(bad).deadBatches().isEmpty())
+
+        val good = FakeClient("""{"items":[]}""")
+        val outcome = pipeline(good).run()
+        assertTrue("重试后应重新请求模型", outcome !is AutoMemoPipeline.Outcome.Failed)
+        assertEquals(1, good.calls)
+    }
+    @Test
+    fun `启动清理只抹掉过去的临时提醒时间`() = runBlocking {
+        db = InfoAgentDatabase.build(context, "automemo-cleanup.db")
+        val today = "2026-11-04"
+        val todayStart = DayBoundary.dayRange(today)[0]
+        val past = db.memoDao().insert(
+            MemoItemEntity(
+                kind = "TEMP", text = "六十天前的旧事", sortOrder = 1, cycleDate = today,
+                assignedTime = todayStart - 60L * 24 * 60 * 60 * 1000, createdAt = 0, updatedAt = 0,
+            ),
+        )
+        val upcoming = db.memoDao().insert(
+            MemoItemEntity(
+                kind = "TEMP", text = "明天开会", sortOrder = 2, cycleDate = today,
+                assignedTime = todayStart + 3L * 60 * 60 * 1000, createdAt = 0, updatedAt = 0,
+            ),
+        )
+        val cleared = db.memoDao().clearPastTempTimes(todayStart, 1L)
+        assertEquals(1, cleared)
+        assertEquals("过期项只抹时间、保留事项", null, db.memoDao().byId(past)?.assignedTime)
+        assertEquals(
+            "未来的提醒时间不能动",
+            todayStart + 3L * 60 * 60 * 1000,
+            db.memoDao().byId(upcoming)?.assignedTime,
+        )
+    }
 }
+
+
+

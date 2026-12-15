@@ -79,17 +79,28 @@ interface MessageDao {
     @Query("SELECT MAX(id) FROM wechat_message")
     suspend fun maxMessageId(): Long?
 
-    /** 按主键分页，先排除静音、撤回和系统消息。没有会话记录的导入消息仍可参与整理。 */
+    /**
+     * 按主键分页，先排除静音、撤回和系统消息。没有会话记录的导入消息仍可参与整理。
+     *
+     * [sinceTs] 是时间下限：升级/首次运行游标为 0 时，不能把两个月前的历史消息送进模型——
+     * 模型会按旧消息里的「明天」生成早已过期的待办。超出窗口的消息只跳过，游标照常推进。
+     */
     @Query(
         """
         SELECT m.* FROM wechat_message m
         WHERE m.id > :afterId AND m.id <= :throughId
+          AND m.ts >= :sinceTs
           AND m.recalled = 0 AND m.msg_type NOT IN ('folded', 'system')
           AND NOT EXISTS (SELECT 1 FROM conversation c WHERE c.peer_id = m.peer_id AND c.muted = 1)
         ORDER BY m.id LIMIT :limit
         """,
     )
-    suspend fun autoMemoCandidates(afterId: Long, throughId: Long, limit: Int): List<WechatMessageEntity>
+    suspend fun autoMemoCandidates(
+        afterId: Long,
+        throughId: Long,
+        sinceTs: Long,
+        limit: Int,
+    ): List<WechatMessageEntity>
     /** 当前窗口内的消息条数（切换简报栏目时显示差异） */
     @Query("SELECT COUNT(*) FROM wechat_message WHERE ts >= :from AND ts < :to")
     suspend fun countBetween(from: Long, to: Long): Int

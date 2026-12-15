@@ -67,6 +67,11 @@ class AutoMemoWorker(context: Context, params: WorkerParameters) : CoroutineWork
     companion object {
         private const val UNIQUE = "auto_memo_debounce"
 
+        /** 死信重试：立刻跑一次，排在想排队批次之后。 */
+        fun retryNow(context: Context) {
+            enqueue(context, 0, ExistingWorkPolicy.REPLACE)
+        }
+
         /** 从第一条消息开始计时，后续消息合并到同一次任务。 */
         fun scheduleDebounced(context: Context, delayMinutes: Long = 5) {
             enqueue(context, delayMinutes, ExistingWorkPolicy.KEEP)
@@ -87,4 +92,5 @@ class AutoMemoWorker(context: Context, params: WorkerParameters) : CoroutineWork
         }
     }
 }
+
 

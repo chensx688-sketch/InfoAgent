@@ -52,6 +52,21 @@ topics 用来把散在多个会话里的同一件事并到一起（合同在群�
 
 $UNTRUSTED_RULE"""
 
+    /**
+     * 自动整理的日期锚点：模型看不到系统时间，只给消息时间就会把「明天」算成消息那天。
+     * 这里注入今天（与简报同用 DayBoundary 时区），并要求绝不输出早于今天的 due。
+     */
+    fun autoMemoSystem(today: String): String {
+        val weekday = runCatching {
+            val d = java.time.LocalDate.parse(today)
+            listOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")[d.dayOfWeek.value - 1]
+        }.getOrNull().orEmpty()
+        val dayText = if (weekday.isBlank()) today else "$today（$weekday）"
+        return "今天是 $dayText，时区 Asia/Shanghai。" +
+            "所有相对时间（明天/后天/下周一）都以此日期换算，due 必须是绝对时间；" +
+            "换算后早于今天的 due 一律填 null，不要输出过去的日期。\n$AUTO_MEMO_SYSTEM"
+    }
+
     const val AUTO_MEMO_SYSTEM = """你从微信/QQ 通知里抽取「需要用户行动的事项」，输出 JSON：
 {"items":[{"title":"不超过 60 字的事项","due":null 或 "ISO8601 时间","urgency":"normal|urgent","source_msg_ids":[消息编号整数]}],"skip":false}
 规则：

@@ -513,6 +513,63 @@ private fun SettingsTab(
         }
 
         Spacer(Modifier.height(20.dp))
+        Text("自动整理失败记录", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+        Text(
+            "连续失败 3 次的批次会被跳过（死信）；可以在这里单批重试。",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        val autoMemoDb = remember { com.infoagent.data.db.InfoAgentDatabase.get(context) }
+        var deadBatches by remember {
+            mutableStateOf<List<com.infoagent.agent.AutoMemoPipeline.DeadBatch>>(emptyList())
+        }
+        androidx.compose.runtime.LaunchedEffect(Unit) {
+            deadBatches = runCatching {
+                com.infoagent.agent.AutoMemoPipeline.deadBatchesOf(autoMemoDb)
+            }.getOrDefault(emptyList())
+        }
+        if (deadBatches.isEmpty()) {
+            Text(
+                "没有失败的批次",
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        } else {
+            deadBatches.forEach { batch ->
+                Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+                    Text(
+                        "批次 #${batch.jobId} · 失败 ${batch.attempts} 次 · 待整理 " +
+                            "${(batch.maxMsgId - batch.fromMsgId).coerceAtLeast(0)} 条",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Text(
+                        batch.reason,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    TextButton(onClick = {
+                        scope.launch {
+                            val pipeline = com.infoagent.agent.AutoMemoPipeline(
+                                autoMemoDb,
+                                com.infoagent.agent.OpenAiCompatibleClient(),
+                                { null },
+                            )
+                            if (pipeline.retryDead(batch.jobId)) {
+                                com.infoagent.agent.AutoMemoWorker.retryNow(context)
+                                deadBatches = runCatching {
+                                    com.infoagent.agent.AutoMemoPipeline.deadBatchesOf(autoMemoDb)
+                                }.getOrDefault(emptyList())
+                                ioMessage = "已重试该批次，整理完成后会出现在临时事件里"
+                            } else {
+                                ioMessage = "该批次缺少起点信息，无法重试"
+                            }
+                        }
+                    }) { Text("重试这一批") }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(20.dp))
         Text("回收站", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
         Text(
             "删除的消息/备忘会先放这里，30 天后自动清理。",
