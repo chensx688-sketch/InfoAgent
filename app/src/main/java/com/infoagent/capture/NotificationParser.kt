@@ -87,7 +87,7 @@ object NotificationParser {
 
     private val SYSTEM_HINTS = listOf(
         "你已成为", "邀请你", "修改群名", "加入了群聊", "退出了群聊",
-        "被移出", "群公告", "你有一条新消息", "对方正在输入",
+        "被移出", "你有一条新消息", "对方正在输入",
     )
 
     /** 微信群通知的「[18条]」前缀：微信只对群聊加，作为群聊证据 */
@@ -258,19 +258,23 @@ object NotificationParser {
             append(':').append(raw.category.orEmpty())
         }
         val isQQ = raw.packageName == QQ
-        return raw.messages.mapIndexedNotNull { index, m ->
+        val occurrences = mutableMapOf<Triple<Long, String, String>, Int>()
+        return raw.messages.mapNotNull { m ->
             val text = MessageSanitizer.stripCountPrefix(m.text).trim()
-            if (text.isEmpty() || text == peerName) return@mapIndexedNotNull null
+            if (text.isEmpty() || text == peerName) return@mapNotNull null
             // 折叠摘要、撤回、系统提示不进入正文（与文本路径同规则）
-            if (FOLDED.containsMatchIn(text) && text.length <= 20) return@mapIndexedNotNull null
-            if (WITHDRAW.containsMatchIn(text)) return@mapIndexedNotNull null
-            if (SYSTEM_HINTS.any { text.contains(it) }) return@mapIndexedNotNull null
+            if (FOLDED.containsMatchIn(text) && text.length <= 20) return@mapNotNull null
+            if (WITHDRAW.containsMatchIn(text)) return@mapNotNull null
+            if (SYSTEM_HINTS.any { text.contains(it) }) return@mapNotNull null
 
             val sender = m.sender?.trim()?.takeIf { it.isNotBlank() }
                 ?: if (group) MessageSanitizer.UNKNOWN_SENDER else peerName
             val msgType = TYPE_PLACEHOLDERS.entries
                 .filter { text.contains(it.key) }
                 .maxByOrNull { it.key.length }?.value ?: "text"
+            val identity = Triple(m.time, sender, text)
+            val ordinal = occurrences.getOrDefault(identity, 0)
+            occurrences[identity] = ordinal + 1
             IncomingMessage(
                 appSource = if (isQQ) "qq" else "wechat",
                 peerId = peerName,
@@ -282,8 +286,8 @@ object NotificationParser {
                 ts = m.time,
                 notificationKey = key,
                 isGroup = group,
-                // 结构化消息用数组下标做去重盐：同分钟同内容的两条不会被分钟桶吞掉
-                dedupSalt = "#$index",
+                // 通知历史列表滚动时，同一消息的数组下标会变化。
+                dedupSalt = "@"+m.time+"#"+ordinal,
             )
         }
     }

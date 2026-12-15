@@ -1,5 +1,7 @@
 package com.infoagent.ui.messages
 
+import com.infoagent.ui.design.LiquidTextButton
+import com.infoagent.ui.design.LiquidIconButton
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
@@ -40,13 +42,11 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -167,7 +167,7 @@ internal fun MessageDetail(
             Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = onBack) {
+            LiquidIconButton(onClick = onBack) {
                 Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回")
             }
             Box(
@@ -189,7 +189,7 @@ internal fun MessageDetail(
                     maxLines = 1,
                 )
             }
-            IconButton(onClick = {
+            LiquidIconButton(onClick = {
                 searchOpen = !searchOpen
                 if (!searchOpen) {
                     localQuery = ""
@@ -237,12 +237,12 @@ internal fun MessageDetail(
                     },
                 )
                 // 命中之间来回跳：向上 = 更早
-                IconButton(enabled = hits.isNotEmpty(), onClick = {
+                LiquidIconButton(enabled = hits.isNotEmpty(), onClick = {
                     cursor = if (hits.isEmpty()) 0 else (cursor - 1 + hits.size) % hits.size
                 }) {
                     Icon(Icons.Outlined.KeyboardArrowUp, contentDescription = "上一条命中", modifier = Modifier.size(20.dp))
                 }
-                IconButton(enabled = hits.isNotEmpty(), onClick = {
+                LiquidIconButton(enabled = hits.isNotEmpty(), onClick = {
                     cursor = if (hits.isEmpty()) 0 else (cursor + 1) % hits.size
                 }) {
                     Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = "下一条命中", modifier = Modifier.size(20.dp))
@@ -349,7 +349,7 @@ internal fun MessageDetail(
                 // 分页加载更早的消息（反向列表里放在末尾 = 视觉最上方）
                 if (messages.size >= vm.pageSize(peerId) && vm.pageSize(peerId) < MessagesViewModel.MAX_PAGE_SIZE) {
                     item {
-                        TextButton(onClick = { vm.loadMore(peerId) }, modifier = Modifier.fillMaxWidth()) {
+                        LiquidTextButton(onClick = { vm.loadMore(peerId) }, modifier = Modifier.fillMaxWidth()) {
                             Text("加载更早的消息")
                         }
                     }
@@ -603,18 +603,13 @@ private fun highlighted(content: String, query: String): androidx.compose.ui.tex
 /** 快捷反应药丸：选中态用主题色垫底，一眼看出「这句已经标过了」 */
 @Composable
 private fun ReactionPill(label: String, active: Boolean, onClick: () -> Unit) {
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.primary.copy(alpha = if (active) 0.20f else 0.07f),
-        modifier = Modifier.clickable(onClick = onClick),
-    ) {
+    com.infoagent.ui.design.LiquidFilterChip(selected = active, onClick = onClick, label = {
         Text(
             label,
             style = MaterialTheme.typography.labelMedium,
             color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
         )
-    }
+    })
 }
 
 /** 底部动作面板的一行：图标 + 文案 + 整行可点 */

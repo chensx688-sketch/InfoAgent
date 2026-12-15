@@ -1,5 +1,8 @@
 package com.infoagent.ui.agent
 
+import com.infoagent.ui.design.LiquidTextButton
+import com.infoagent.ui.design.LiquidButton
+import com.infoagent.ui.design.LiquidOutlinedButton
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -37,7 +40,6 @@ import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.ThumbDown
 import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -46,7 +48,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -56,7 +57,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -105,7 +105,7 @@ internal fun CaptureScopeSection(context: android.content.Context) {
         )
         return
     }
-    TextButton(onClick = { expanded = !expanded }, modifier = Modifier.padding(top = 2.dp)) {
+    LiquidTextButton(onClick = { expanded = !expanded }, modifier = Modifier.padding(top = 2.dp)) {
         Text(if (expanded) "收起列表" else "选择要采集的群聊 / 个人（${conversations.size}）")
     }
     if (!expanded) return
@@ -243,7 +243,7 @@ internal fun EnrichSettingsSection(context: android.content.Context) {
         modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
     )
     Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-        Button(onClick = {
+        LiquidButton(onClick = {
             scope.launch {
                 val wKey = weatherKey.takeIf { it != "已保存" }
                 val sKey = searchKey.takeIf { it != "已保存" }
@@ -261,7 +261,7 @@ internal fun EnrichSettingsSection(context: android.content.Context) {
             }
         }) { Text("保存外部接口") }
         Spacer(Modifier.width(10.dp))
-        OutlinedButton(
+        LiquidOutlinedButton(
             enabled = !testing,
             onClick = {
                 scope.launch {

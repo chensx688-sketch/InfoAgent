@@ -1,5 +1,8 @@
 package com.infoagent.ui.agent
 
+import com.infoagent.ui.design.LiquidTextButton
+import com.infoagent.ui.design.LiquidButton
+import com.infoagent.ui.design.LiquidOutlinedButton
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -37,7 +40,6 @@ import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.ThumbDown
 import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -46,7 +48,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -56,7 +57,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -258,11 +258,11 @@ private fun SettingsTab(
             modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
         )
         Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Button(onClick = {
+            LiquidButton(onClick = {
                 onUpdate(baseUrl, model, endpoint, temperature.toDouble(), maxTokens.toIntOrNull() ?: 0)
                 onSave(apiKey)
             }) { Text("保存设置") }
-            TextButton(onClick = {
+            LiquidTextButton(onClick = {
                 if (!checking) {
                     checkJob = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
                         try {
@@ -290,13 +290,14 @@ private fun SettingsTab(
                     Spacer(Modifier.width(6.dp))
                     Text(it, style = MaterialTheme.typography.bodySmall)
                     Spacer(Modifier.width(8.dp))
-                    TextButton(onClick = onToastClear) { Text("知道了") }
+                    LiquidTextButton(onClick = onToastClear) { Text("知道了") }
                 }
             }
         }
 
-        Spacer(Modifier.height(20.dp))
-        EnrichSettingsSection(context)
+        }
+        if (show("enrich")) {
+            EnrichSettingsSection(context)
         }
         if (show("cloud")) {
             CloudSettingsSection(context)
@@ -324,7 +325,7 @@ private fun SettingsTab(
             )
             Spacer(Modifier.width(8.dp))
             if (!granted) {
-                TextButton(onClick = { com.infoagent.capture.NotificationAccess.openSettings(context) }) { Text("去开启") }
+                LiquidTextButton(onClick = { com.infoagent.capture.NotificationAccess.openSettings(context) }) { Text("去开启") }
             }
         }
         Spacer(Modifier.height(16.dp))
@@ -353,7 +354,7 @@ private fun SettingsTab(
             Text(if (islandOn) "已开启岛装饰（澎湃可能显示为浮窗）" else "未开启：只发普通通知", style = MaterialTheme.typography.bodySmall)
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = {
+            LiquidTextButton(onClick = {
                 scope.launch {
                     // 装饰一条真实通知再发：验证「只 +1 条」且岛能力生效
                     val db = com.infoagent.data.db.InfoAgentDatabase.get(context.applicationContext)
@@ -407,7 +408,7 @@ private fun SettingsTab(
                 modifier = Modifier.weight(1f),
             )
         }
-        TextButton(onClick = {
+        LiquidTextButton(onClick = {
             val ok = listOf(
                 "MORNING" to morningTime.value,
                 "AFTERNOON" to afternoonTime.value,
@@ -469,7 +470,7 @@ private fun SettingsTab(
                 modifier = Modifier.weight(1f),
             )
             if (!exactOk) {
-                TextButton(onClick = {
+                LiquidTextButton(onClick = {
                     runCatching {
                         context.startActivity(
                             android.content.Intent(
@@ -492,11 +493,11 @@ private fun SettingsTab(
         )
         Spacer(Modifier.height(4.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(
+            LiquidOutlinedButton(
                 onClick = { exportLauncher.launch("infoagent-backup.json") },
                 modifier = Modifier.weight(1f),
             ) { Text("导出备份") }
-            OutlinedButton(
+            LiquidOutlinedButton(
                 onClick = { importLauncher.launch(arrayOf("application/json", "text/plain")) },
                 modifier = Modifier.weight(1f),
             ) { Text("导入恢复") }
@@ -509,7 +510,7 @@ private fun SettingsTab(
         )
         ioMessage?.let {
             Text(it, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 4.dp))
-            TextButton(onClick = { ioMessage = null }) { Text("知道了") }
+            LiquidTextButton(onClick = { ioMessage = null }) { Text("知道了") }
         }
 
         Spacer(Modifier.height(20.dp))
@@ -529,7 +530,7 @@ private fun SettingsTab(
                 recycleItems = db.memoryDao().recycleList(System.currentTimeMillis(), 50)
             }
         }
-        TextButton(onClick = { recycleOpen = true }) {
+        LiquidTextButton(onClick = { recycleOpen = true }) {
             Text(if (recycleItems.isEmpty()) "打开回收站" else "打开回收站（${recycleItems.size} 条）")
         }
         if (recycleOpen) {
@@ -554,7 +555,7 @@ private fun SettingsTab(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.weight(1f),
                                     )
-                                    TextButton(onClick = {
+                                    LiquidTextButton(onClick = {
                                         scope.launch {
                                             com.infoagent.data.export.RecycleController(db).restore(item.id)
                                             com.infoagent.remind.ReminderScheduler.syncMissing(context.applicationContext)
@@ -567,7 +568,7 @@ private fun SettingsTab(
                     }
                 },
                 confirmButton = {
-                    TextButton(onClick = {
+                    LiquidTextButton(onClick = {
                         scope.launch {
                             db.memoryDao().clearRecycle()
                             recycleItems = emptyList()
@@ -575,7 +576,7 @@ private fun SettingsTab(
                         }
                     }) { Text("清空") }
                 },
-                dismissButton = { TextButton(onClick = { recycleOpen = false }) { Text("关闭") } },
+                dismissButton = { LiquidTextButton(onClick = { recycleOpen = false }) { Text("关闭") } },
             )
         }
         }
@@ -589,7 +590,7 @@ private fun SettingsTab(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         var privacyOpen by remember { mutableStateOf(false) }
-        TextButton(onClick = { privacyOpen = true }) { Text("隐私说明") }
+        LiquidTextButton(onClick = { privacyOpen = true }) { Text("隐私说明") }
         if (privacyOpen) {
             AlertDialog(
                 onDismissRequest = { privacyOpen = false },
@@ -604,7 +605,7 @@ private fun SettingsTab(
                         style = MaterialTheme.typography.bodySmall,
                     )
                 },
-                confirmButton = { TextButton(onClick = { privacyOpen = false }) { Text("知道了") } },
+                confirmButton = { LiquidTextButton(onClick = { privacyOpen = false }) { Text("知道了") } },
             )
         }
         }

@@ -12,9 +12,9 @@ object NoiseFilter {
 
     private val CONTENT_PATTERNS = listOf(
         "砍一刀", "拼多多", "帮我助力", "助力一下", "领红包", "领取红包", "点击领取",
-        "优惠券", "限时特价", "秒杀", "代购", "刷单", "兼职", "招聘", "贷款", "加微信",
-        "接龙", "拉票", "投票", "群公告", "关注公众号", "小程序", "点击链接", "复制口令",
-        "免费领", "0元", "包邮", "返现", "开户", "荐股", "牛股", "健身卡", "办卡",
+        "优惠券", "限时特价", "秒杀", "代购", "刷单", "兼职刷单", "无抵押贷款", "加微信领",
+        "拉票", "关注公众号", "复制口令",
+        "免费领", "0元购", "包邮", "返现", "开户", "荐股", "牛股", "健身卡", "办卡",
     )
 
     /** 会话级“降权”信号：只影响排序，不再用来整会话丢弃 */
@@ -36,6 +36,11 @@ object NoiseFilter {
         "1", "+1", "谢谢", "多谢", "辛苦了", "ok", "okay", "k", "yes", "no",
         "thanks", "thx", "got it", "sure",
     )
+
+    fun isAck(text: String) = text.lowercase() in ACK
+
+    fun isPlaceholder(text: String): Boolean =
+        PURE_MEDIA.matches(text) || PURE_URL.matches(text) || !HAS_SUBSTANCE.containsMatchIn(text)
 
     fun isNoise(peerName: String, content: String): Boolean {
         val text = content.trim()

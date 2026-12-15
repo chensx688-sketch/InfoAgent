@@ -30,14 +30,15 @@ class MainActivity : ComponentActivity() {
     /** B3：路由参数深链；onNewIntent 时更新，NavHost 观察到就导航 */
     private val deepLinkState = androidx.compose.runtime.mutableStateOf<com.infoagent.ui.nav.DeepLink?>(null)
     private val routeRequest = androidx.compose.runtime.mutableLongStateOf(0L)
-    private val startRouteState = androidx.compose.runtime.mutableStateOf("messages")
+    private val startRouteState = androidx.compose.runtime.mutableStateOf("today")
 
     private fun routeOf(intent: Intent?): String = when (intent?.getStringExtra("open")) {
-        // 带 slice 的简报通知先落在消息页，再压入 Agent，返回一次即回一级
-        "agent" -> if (intent?.getLongExtra("entity_id", 0L)?.let { it > 0 } == true) "messages" else "agent"
+        // 带 slice 的简报通知先落在今日页，再压入 Agent，返回一次即回一级
+        "agent" -> if (intent?.getLongExtra("entity_id", 0L)?.let { it > 0 } == true) "today" else "agent"
         "memo" -> "memos"
         "settings" -> "settings"
-        else -> "messages"
+        "messages" -> "messages"
+        else -> "today"
     }
 
     private fun deepLinkOf(intent: Intent?): com.infoagent.ui.nav.DeepLink? {
@@ -167,7 +168,7 @@ private fun RequestNotificationPermission() {
 /** B1/B4：底部三 Tab + 顶栏齿轮；设置是二级路由，不再占主 Tab。 */
 @Composable
 fun InfoAgentAppUi(
-    initialRoute: String = "messages",
+    initialRoute: String = "today",
     deepLink: com.infoagent.ui.nav.DeepLink? = null,
     request: Long = 0,
 ) {

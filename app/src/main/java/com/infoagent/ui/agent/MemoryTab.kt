@@ -1,5 +1,6 @@
 package com.infoagent.ui.agent
 
+import com.infoagent.ui.design.LiquidTextButton
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -56,7 +57,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -85,10 +85,36 @@ internal fun MemoryTab(
     message: String?,
     onDismiss: (Long) -> Unit,
     onEdit: (Long, String) -> Unit,
+    onRemember: (String) -> Unit,
     onClearMessage: () -> Unit,
 ) {
     var editing by remember { mutableStateOf<MemoryFactEntity?>(null) }
+    var writing by remember { mutableStateOf(false) }
+    if (writing) {
+        var draft by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { writing = false },
+            title = { Text("记住一条偏好") },
+            text = {
+                Column {
+                    OutlinedTextField(value = draft, onValueChange = { draft = it.take(160) },
+                        placeholder = { Text("例如，实训集合提前半小时提醒我带手簿") })
+                    Text("最近 10 条主动记录的偏好会优先发给简报模型。提醒时间请在备忘中设置。",
+                        style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            confirmButton = {
+                LiquidTextButton(enabled = draft.isNotBlank(), onClick = { onRemember(draft); writing = false }) { Text("记住") }
+            },
+            dismissButton = { LiquidTextButton(onClick = { writing = false }) { Text("取消") } },
+        )
+    }
     Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+            val count = facts.count { it.validTo == null && it.status != "DISMISSED" }
+            Text("生效中 $count 条", modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            LiquidTextButton(onClick = { writing = true }) { Text("添加偏好") }
+        }
         message?.let {
             Surface(
                 shape = RoundedCornerShape(12.dp),
@@ -97,7 +123,7 @@ internal fun MemoryTab(
             ) {
                 Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                    TextButton(onClick = onClearMessage) { Text("知道了") }
+                    LiquidTextButton(onClick = onClearMessage) { Text("知道了") }
                 }
             }
         }
@@ -106,9 +132,9 @@ internal fun MemoryTab(
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Icon(Icons.Outlined.Psychology, contentDescription = null, modifier = Modifier.size(40.dp))
                     Spacer(Modifier.height(8.dp))
-                    Text("还没有记忆事实", style = MaterialTheme.typography.titleSmall)
+                    Text("你希望简报记住什么？", style = MaterialTheme.typography.titleSmall)
                     Text(
-                        "晚间简报后会从你的备忘与完成情况里提炼习惯与偏好；\n这里可以停用或改写不想被记住的事。",
+                        "可以主动添加偏好。自动记忆会从近期备忘和完成记录中提炼重复出现的习惯。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -126,7 +152,7 @@ internal fun MemoryTab(
                     Column(Modifier.padding(14.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                when (fact.category) {
+                                if (fact.sourceRefs == "user") "你添加的偏好" else when (fact.category) {
                                     "HABIT" -> "习惯"
                                     "PREFERENCE" -> "偏好"
                                     "RELATION" -> "关系"
@@ -151,8 +177,8 @@ internal fun MemoryTab(
                                 modifier = Modifier.weight(1f),
                             )
                             if (fact.validTo == null && fact.status != "DISMISSED") {
-                                TextButton(onClick = { editing = fact }) { Text("编辑") }
-                                TextButton(onClick = { onDismiss(fact.id) }) { Text("停用") }
+                                LiquidTextButton(onClick = { editing = fact }) { Text("编辑") }
+                                LiquidTextButton(onClick = { onDismiss(fact.id) }) { Text("停用") }
                             }
                         }
                     }
@@ -175,9 +201,9 @@ internal fun MemoryTab(
                 )
             },
             confirmButton = {
-                TextButton(onClick = { onEdit(fact.id, text); editing = null }) { Text("保存") }
+                LiquidTextButton(onClick = { onEdit(fact.id, text); editing = null }) { Text("保存") }
             },
-            dismissButton = { TextButton(onClick = { editing = null }) { Text("取消") } },
+            dismissButton = { LiquidTextButton(onClick = { editing = null }) { Text("取消") } },
         )
     }
 }

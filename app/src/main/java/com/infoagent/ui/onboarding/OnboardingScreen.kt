@@ -1,5 +1,6 @@
 package com.infoagent.ui.onboarding
 
+import com.infoagent.ui.design.LiquidTextButton
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.imePadding
@@ -21,7 +22,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -163,7 +163,7 @@ fun OnboardingScreen(onDone: () -> Unit) {
             }
             Spacer(Modifier.height(Space.md))
             if (step == 1 && !granted) {
-                TextButton(onClick = { granted = NotificationAccess.isGranted(context) }) {
+                LiquidTextButton(onClick = { granted = NotificationAccess.isGranted(context) }) {
                     Text("我已开启，刷新状态")
                 }
                 Text(
@@ -269,7 +269,7 @@ private fun StepApi(
                 visualTransformation = PasswordVisualTransformation(),
                 modifier = Modifier.fillMaxWidth().padding(top = Space.md),
             )
-            TextButton(onClick = { showAdvanced = !showAdvanced }) {
+            LiquidTextButton(onClick = { showAdvanced = !showAdvanced }) {
                 Text(if (showAdvanced) "收起高级选项" else "高级选项（默认 DeepSeek，一般不用改）")
             }
             if (showAdvanced) {

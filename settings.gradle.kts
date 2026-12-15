@@ -24,6 +24,12 @@ dependencyResolutionManagement {
             maven("https://maven.aliyun.com/repository/google")
             maven("https://maven.aliyun.com/repository/public")
         }
+        // The large Robolectric runtime is fetched by Gradle before any tests start.
+        if (System.getenv("GITHUB_ACTIONS") == "true") {
+            maven("https://maven-central.storage-download.googleapis.com/maven2") {
+                content { includeGroup("org.robolectric") }
+            }
+        }
         google()
         mavenCentral()
     }

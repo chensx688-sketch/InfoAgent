@@ -1,6 +1,7 @@
 package com.infoagent.ui.agent
 
 import androidx.compose.animation.AnimatedVisibility
+import com.infoagent.ui.design.liquidFinish
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -133,10 +134,15 @@ fun AgentScreen(
         ) {
             listOf("每日简报", "长期记忆").forEachIndexed { i, label ->
                 val active = tab == i
+                val source = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+                val tint by androidx.compose.animation.animateColorAsState(
+                    if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else Color.Transparent,
+                    label = "segmentTint",
+                )
                 Box(
                     Modifier.weight(1f).clip(com.infoagent.ui.design.Radius.pill)
-                        .background(if (active) MaterialTheme.colorScheme.surfaceContainerLow else Color.Transparent)
-                        .selectable(active, role = androidx.compose.ui.semantics.Role.Tab, onClick = { tab = i })
+                        .liquidFinish(source, tint)
+                        .selectable(active, interactionSource = source, indication = null, role = androidx.compose.ui.semantics.Role.Tab, onClick = { tab = i })
                         .heightIn(min = 44.dp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -146,7 +152,8 @@ fun AgentScreen(
                 }
             }
         }
-        when (tab) {
+        androidx.compose.animation.AnimatedContent(targetState = tab, label = "briefMemory") { selected ->
+        when (selected) {
             0 -> TimelineTab(
                 vm = vm,
                 initialSliceId = pendingSlice,
@@ -158,8 +165,10 @@ fun AgentScreen(
                 message = memoryMessage,
                 onDismiss = vm::dismissFact,
                 onEdit = vm::editFact,
+                onRemember = vm::rememberPreference,
                 onClearMessage = vm::clearMemoryMessage,
             )
+        }
         }
     }
 }

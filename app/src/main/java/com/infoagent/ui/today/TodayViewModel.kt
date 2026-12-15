@@ -1,0 +1,69 @@
+package com.infoagent.ui.today
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.infoagent.data.db.InfoAgentDatabase
+import com.infoagent.data.repo.AgendaItem
+import com.infoagent.data.repo.MemoRepository
+import com.infoagent.data.repo.Receipt
+import com.infoagent.data.repo.RefFocusBuilder
+import com.infoagent.data.repo.TodayAgenda
+import com.infoagent.data.util.DayBoundary
+import com.infoagent.remind.ReminderScheduler
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.*
+
+data class TodayState(val receipts: List<Receipt>, val items: List<AgendaItem>, val now: Long, val failed: Boolean = false)
+
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+class TodayViewModel(app: Application) : AndroidViewModel(app) {
+    private val db = InfoAgentDatabase.get(app)
+    private val messages = db.messageDao()
+    private val repo = MemoRepository(db)
+    private val clock = flow {
+        while (true) {
+            emit(System.currentTimeMillis())
+            delay(30_000)
+        }
+    }
+
+    val state = clock.map { DayBoundary.dayOf(it) }.distinctUntilChanged().flatMapLatest { date ->
+        val range = DayBoundary.dayRange(date)
+        repo.archiveBefore(date)
+        try {
+            ReminderScheduler.syncMissing(getApplication())
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.w("Today", "提醒同步失败", e)
+        }
+        val receipts = combine(
+            messages.observeInbox(range[0], range[1]), messages.observeConversations(), messages.observeFocusPeers(),
+        ) { rows, peers, focus ->
+            TodayAgenda.classify(rows, peers, focus.toSet())
+        }
+        combine(receipts, db.memoDao().agenda(date, range[1]), clock) { rows, memos, now ->
+            TodayState(rows, TodayAgenda.rank(rows, memos, now), now)
+        }
+    }.retryWhen { cause, attempt ->
+        if (cause !is Exception || cause is kotlinx.coroutines.CancellationException) return@retryWhen false
+        emit(TodayState(emptyList(), emptyList(), System.currentTimeMillis(), failed = true))
+        delay((attempt + 1).coerceAtMost(10) * 3000L)
+        true
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    suspend fun original(id: Long) = RefFocusBuilder.load(messages, listOf(id))
+
+    suspend fun setDone(item: AgendaItem, done: Boolean) {
+        when (item) {
+            is AgendaItem.Note -> if (done) messages.markArchived(item.receipt.message.id)
+                else messages.undoArchive(item.receipt.message.id)
+            is AgendaItem.Task -> {
+                repo.toggleDone(item.memo.id, done)
+                ReminderScheduler.sync(getApplication(), item.memo.id)
+            }
+        }
+    }
+}

@@ -12,6 +12,8 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
 import com.infoagent.ui.theme.AlertRed
 import com.infoagent.ui.theme.InfoAgentTheme
@@ -155,5 +157,23 @@ class DesignSystemUiTest {
         compose.onNodeWithText("通知使用权已关闭").assertIsDisplayed()
         compose.onNodeWithText("点右侧去系统设置开启").assertIsDisplayed()
         compose.onNodeWithText("去开启").assertIsDisplayed()
+    }
+
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    @Test fun manualTaskRequiresTextAndTrimsWhitespace() {
+        var result = ""
+        dark {
+            com.infoagent.ui.memos.MemoEditorForm("添加今日待办", "", "", {}, { text, _ -> result = text })
+        }
+        compose.onNodeWithText("提醒时间：未设置").assertIsDisplayed()
+        compose.onNodeWithText("保存").assertIsNotEnabled()
+        compose.onNode(androidx.compose.ui.test.hasSetTextAction()).performTextInput("  带手簿  ")
+        compose.onNodeWithText("保存").performClick()
+        assertEquals("带手簿", result)
+    }
+
+    @Test fun disabledGlassButtonDoesNotRun() {
+        dark { LiquidButton(onClick = { error("disabled") }, enabled = false) { Text("保存中") } }
+        compose.onNodeWithText("保存中").assertIsNotEnabled()
     }
 }
