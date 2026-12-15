@@ -1,5 +1,10 @@
 package com.infoagent.ui.nav
 
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import com.infoagent.ui.design.Motion
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -166,7 +171,16 @@ fun AppNavHost(
                     Box(Modifier.widthIn(max = 760.dp).fillMaxSize()
                         .padding(top = padding.calculateTopPadding(), bottom = if (underDock) 0.dp else bottom)
                         .recordBackdrop(backdrop)) {
-                        NavHost(navController = nav, startDestination = "messages") {
+                        NavHost(
+                            navController = nav,
+                            startDestination = "messages",
+                            // 顶层默认：Tab 是平级关系，只做纯淡入淡出；消失比出现短。
+                            // 不传这四个参数时 navigation-compose 会回落到 700ms 淡入淡出。
+                            enterTransition = { fadeIn(Motion.pageSwitch) },
+                            exitTransition = { fadeOut(Motion.exit) },
+                            popEnterTransition = { fadeIn(Motion.pageSwitch) },
+                            popExitTransition = { fadeOut(Motion.exit) },
+                        ) {
                             composable("messages") { MessagesScreen() }
                             composable("memos") { MemosScreen() }
                             composable("agent") {
@@ -192,7 +206,22 @@ fun AppNavHost(
                                     vm = settingsVm,
                                 )
                             }
-                            composable("settings/{section}") { entry ->
+                            composable(
+                                "settings/{section}",
+                                // 二级页是层级关系，必须有方向：推进去从右侧滑入，返回反向退场。
+                                enterTransition = {
+                                    slideInHorizontally(Motion.pagePushOffset) { it / 8 } + fadeIn(Motion.pagePush)
+                                },
+                                exitTransition = {
+                                    slideOutHorizontally(Motion.pagePushOffset) { -it / 16 } + fadeOut(Motion.exit)
+                                },
+                                popEnterTransition = {
+                                    slideInHorizontally(Motion.pagePushOffset) { -it / 16 } + fadeIn(Motion.pagePush)
+                                },
+                                popExitTransition = {
+                                    slideOutHorizontally(Motion.pagePushOffset) { it / 8 } + fadeOut(Motion.exit)
+                                },
+                            ) { entry ->
                                 SettingsScreen(section = entry.arguments?.getString("section"), vm = settingsVm)
                             }
                         }
@@ -219,3 +248,4 @@ private fun titleOf(route: String, section: String?): String = when {
     }
     else -> "InfoAgent"
 }
+

@@ -1,6 +1,5 @@
 package com.infoagent.ui.agent
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -165,4 +164,5 @@ fun AgentScreen(
 }
 
 /** 设置独立成页（从抽屉直接进入），不再挂在 Agent 的第三个 Tab 下 */
+
 

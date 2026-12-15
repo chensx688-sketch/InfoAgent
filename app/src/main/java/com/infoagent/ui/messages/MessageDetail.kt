@@ -5,6 +5,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -83,6 +84,7 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.ui.graphics.luminance
+import com.infoagent.ui.design.Motion
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.clickable
@@ -205,7 +207,11 @@ internal fun MessageDetail(
                 )
             }
         }
-        AnimatedVisibility(visible = searchOpen, enter = fadeIn() + slideInVertically { -it / 3 }, exit = fadeOut()) {
+        AnimatedVisibility(
+            visible = searchOpen,
+            enter = fadeIn(Motion.enter) + slideInVertically(Motion.enterOffset) { -it / 6 },
+            exit = fadeOut(Motion.exit) + slideOutVertically(Motion.exitOffset) { -it / 6 },
+        ) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -358,8 +364,8 @@ internal fun MessageDetail(
             // 翻到上面去了才浮出「回到最新」，平时不占地方；进出带一点缩放，才不像凭空冒出来
             androidx.compose.animation.AnimatedVisibility(
                 visible = showJumpToLatest,
-                enter = fadeIn() + androidx.compose.animation.scaleIn(initialScale = 0.7f),
-                exit = fadeOut() + androidx.compose.animation.scaleOut(targetScale = 0.7f),
+                enter = fadeIn(Motion.enter) + androidx.compose.animation.scaleIn(Motion.enter, initialScale = 0.94f),
+                exit = fadeOut(Motion.exit) + androidx.compose.animation.scaleOut(Motion.exit, targetScale = 0.94f),
                 modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
             ) {
                 Box(

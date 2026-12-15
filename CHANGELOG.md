@@ -1,3 +1,11 @@
+## 1.10.2 (2026-12-15) — 过渡动画：利落、有方向
+
+- **NavHost 补过渡**：此前没传 `enter/exit/popEnter/popExit`，navigation-compose 回落到 700ms 原地淡入淡出。现顶层 Tab 统一 `fadeIn(160ms)` / `fadeOut(120ms)`（退出快于进入，Tab 是平级不加方向）。
+- **二级页有方向**：`settings/{section}` 单独覆盖为横向滑入（屏宽 1/8）+ 淡入 200ms，返回反向退场（1/16 + 120ms）。
+- **元素进出统一 tween**：四处 `AnimatedVisibility` 从默认 spring（400ms 带回弹）改为 `enter 160ms` / `exit 120ms`；搜索框滑入幅度从 1/3 屏高收到 1/6，并补上滑出；跳到底部按钮缩放 0.7→0.94，不再"弹出来"。
+- **Motion token 补齐**：`PAGE_PUSH_MS / ENTER_MS / EXIT_MS`、`pagePush(Offset)`、`enter/exit(Offset)`、`snap()` 弹簧。
+- 清理 4 个文件的死 import（`AnimatedVisibility` 导入未使用）。
+- 保留：展开 spring(0.8/MediumLow)、按压 spring(0.62/Medium)、坞选中色。
 ## 1.10.1 (2026-12-15) — 自动整理不再生成历史日期的待办
 
 - **扫描加时间窗口**：只整理最近 3 天的消息；更早的消息不送模型，游标照常推进（升级后不会再把两个月前的历史送进模型）。
@@ -549,6 +557,7 @@
 - 阶段 2 进行中：24 表 Room 实体（@ColumnInfo 蛇形列名=§7 DDL）、五大 DAO、MessageFtsStore（应用层 bigram 写入，P0-1）、DedupKeys/DayBoundary、P2-19 资产（time_patterns/memory_synonyms/qq_parse_cases）、JVM+Robolectric 单测基建。
 - 有意延迟（随对应阶段随类声明，避免空类占位）：NotificationListener / Worker / 前台服务等组件声明。
 - 图标暂用 vector drawable（阶段 9 更换正式图标）。
+
 
 
 

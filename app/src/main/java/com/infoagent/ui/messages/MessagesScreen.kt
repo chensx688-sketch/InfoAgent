@@ -5,6 +5,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -73,6 +74,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.infoagent.data.db.WechatMessageEntity
 import com.infoagent.ui.theme.WeChatGreen
+import com.infoagent.ui.design.Motion
 import com.infoagent.ui.util.TimeFormat
 import com.infoagent.ui.util.PollWhileResumed
 import kotlinx.coroutines.launch
@@ -195,8 +197,8 @@ fun MessagesScreen(vm: MessagesViewModel = viewModel()) {
         AnimatedVisibility(
             // 搜索框开着时先让搜索占用视线，筛选条等关掉再出来
             visible = searchOpen.not() && conversations.isNotEmpty() && selectedPeer == null,
-            enter = fadeIn(),
-            exit = fadeOut(),
+            enter = fadeIn(Motion.enter),
+            exit = fadeOut(Motion.exit),
         ) {
             val current = ConvFilter.valueOf(filter)
             Row(
@@ -238,7 +240,11 @@ fun MessagesScreen(vm: MessagesViewModel = viewModel()) {
             }
         }
 
-        AnimatedVisibility(visible = searchOpen, enter = fadeIn() + slideInVertically { -it / 3 }) {
+        AnimatedVisibility(
+            visible = searchOpen,
+            enter = fadeIn(Motion.enter) + slideInVertically(Motion.enterOffset) { -it / 6 },
+            exit = fadeOut(Motion.exit) + slideOutVertically(Motion.exitOffset) { -it / 6 },
+        ) {
             OutlinedTextField(
                 value = query,
                 onValueChange = { q ->
@@ -850,6 +856,7 @@ private fun ImportDialog(onDismiss: () -> Unit, onImport: (String) -> Unit) {
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )
 }
+
 
 
 

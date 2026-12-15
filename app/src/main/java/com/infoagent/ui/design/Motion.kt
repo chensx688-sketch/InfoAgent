@@ -25,6 +25,15 @@ object Motion {
     /** 页面切换：进出都 160ms（原来 220ms，玻璃层多时显得粘手） */
     const val PAGE_SWITCH_MS = 160
 
+    /** 二级页推进/返回：比 Tab 略长，层级变化要看清方向 */
+    const val PAGE_PUSH_MS = 200
+
+    /** 元素进入 */
+    const val ENTER_MS = 160
+
+    /** 元素消失：必须比进入更短（退出快于进入） */
+    const val EXIT_MS = 120
+
     /** 勾选 / 选中类微动效 */
     const val CHECK_MS = 120
 
@@ -34,12 +43,28 @@ object Motion {
     /** 展开 / 收起：0.8 阻尼，有回弹但不抖 */
     const val EXPAND_DAMPING = 0.8f
 
-    // 同一份时长要同时喂给 fade（Float）和 slide（IntOffset），所以两种都备好
+    // 同一份时长要同时喂给 fade（Float）、slide（IntOffset）与 scale（Float），所以都备好
     val pageSwitch: TweenSpec<Float> = tween(PAGE_SWITCH_MS, easing = FastOutSlowInEasing)
     val pageSwitchOffset: TweenSpec<IntOffset> = tween(PAGE_SWITCH_MS, easing = FastOutSlowInEasing)
+
+    /** 二级页推进：页面级动画一律 tween，不用 spring */
+    val pagePush: TweenSpec<Float> = tween(PAGE_PUSH_MS, easing = FastOutSlowInEasing)
+    val pagePushOffset: TweenSpec<IntOffset> = tween(PAGE_PUSH_MS, easing = FastOutSlowInEasing)
+
+    /** 元素进出：消失比出现短 */
+    val enter: TweenSpec<Float> = tween(ENTER_MS, easing = FastOutSlowInEasing)
+    val exit: TweenSpec<Float> = tween(EXIT_MS, easing = FastOutSlowInEasing)
+    val enterOffset: TweenSpec<IntOffset> = tween(ENTER_MS, easing = FastOutSlowInEasing)
+    val exitOffset: TweenSpec<IntOffset> = tween(EXIT_MS, easing = FastOutSlowInEasing)
+
     val check: TweenSpec<Float> = tween(CHECK_MS, easing = FastOutSlowInEasing)
+
     /** 颜色（坞选中、图标变色）走同一份时长，保证和布局同步 */
     val color: TweenSpec<Color> = tween(PAGE_SWITCH_MS, easing = FastOutSlowInEasing)
+
+    /** 弹窗/抽屉/Tab 这类"该停就停"的地方：不弹、不拖 */
+    fun <T> snap(): androidx.compose.animation.core.SpringSpec<T> =
+        spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = Spring.DampingRatioNoBouncy)
 
     /** 展开/收起用这条 spring，避免各处写死的 stiffness 各不相同 */
     fun <T> expand(): androidx.compose.animation.core.SpringSpec<T> =
