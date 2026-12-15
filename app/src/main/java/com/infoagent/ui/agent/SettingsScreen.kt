@@ -538,8 +538,12 @@ private fun SettingsTab(
             deadBatches.forEach { batch ->
                 Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
                     Text(
-                        "批次 #${batch.jobId} · 失败 ${batch.attempts} 次 · 待整理 " +
-                            "${(batch.maxMsgId - batch.fromMsgId).coerceAtLeast(0)} 条",
+                        if (batch.fromMsgId < 0) {
+                            "批次 #${batch.jobId} · 失败 ${batch.attempts} 次 · 截止消息 #${batch.maxMsgId}（旧记录）"
+                        } else {
+                            "批次 #${batch.jobId} · 失败 ${batch.attempts} 次 · " +
+                                "消息 #${batch.fromMsgId + 1}–#${batch.maxMsgId}"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                     )
                     Text(
@@ -547,24 +551,32 @@ private fun SettingsTab(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    TextButton(onClick = {
-                        scope.launch {
-                            val pipeline = com.infoagent.agent.AutoMemoPipeline(
-                                autoMemoDb,
-                                com.infoagent.agent.OpenAiCompatibleClient(),
-                                { null },
-                            )
-                            if (pipeline.retryDead(batch.jobId)) {
-                                com.infoagent.agent.AutoMemoWorker.retryNow(context)
-                                deadBatches = runCatching {
-                                    com.infoagent.agent.AutoMemoPipeline.deadBatchesOf(autoMemoDb)
-                                }.getOrDefault(emptyList())
-                                ioMessage = "已重试该批次，整理完成后会出现在临时事件里"
-                            } else {
-                                ioMessage = "该批次缺少起点信息，无法重试"
+                    if (batch.fromMsgId < 0) {
+                        Text(
+                            "旧版本记录没有批次起点，无法单批重试；新消息会正常整理。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        TextButton(onClick = {
+                            scope.launch {
+                                val pipeline = com.infoagent.agent.AutoMemoPipeline(
+                                    autoMemoDb,
+                                    com.infoagent.agent.OpenAiCompatibleClient(),
+                                    { null },
+                                )
+                                if (pipeline.retryDead(batch.jobId)) {
+                                    com.infoagent.agent.AutoMemoWorker.retryNow(context)
+                                    deadBatches = runCatching {
+                                        com.infoagent.agent.AutoMemoPipeline.deadBatchesOf(autoMemoDb)
+                                    }.getOrDefault(emptyList())
+                                    ioMessage = "已重试该批次，整理完成后会出现在临时事件里"
+                                } else {
+                                    ioMessage = "该批次缺少起点信息，无法重试"
+                                }
                             }
-                        }
-                    }) { Text("重试这一批") }
+                        }) { Text("重试这一批") }
+                    }
                 }
             }
         }
@@ -676,6 +688,8 @@ private fun SettingsTab(
  * 小区群、家长群、广告群一天几百条，会把真正重要的事淹掉。
  * 关掉之后 NotificationListenerService 直接丢弃该会话的通知（不入库、不进 prompt、不花钱）。
  */
+
+
 
 
 

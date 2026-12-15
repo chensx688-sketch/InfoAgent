@@ -55,6 +55,17 @@ class AutoMemoPipeline(
         private const val SCAN_WINDOW_DAYS = 3L
         private val TITLE_PUNCTUATION = Regex("""[\s，。,.!！？?、:："'“”‘’()（）\[\]【】-]""")
 
+        /** 把内部错误码翻成一句人话，避免界面只显示 "io"。 */
+        private fun reasonText(code: String): String = when {
+            code.startsWith("http_401") || code.startsWith("http_403") -> "密钥无效或无权限"
+            code.startsWith("http_429") -> "接口限流"
+            code.startsWith("http_") -> "接口返回 ${code.removePrefix("http_")}"
+            code == "io" -> "网络异常"
+            code == "parse" -> "模型返回格式不对"
+            code == "error" -> "调用失败"
+            code.isBlank() -> "调用失败"
+            else -> code
+        }
         /** 设置页也能只读查询，不需要构造网络客户端。 */
         suspend fun deadBatchesOf(db: InfoAgentDatabase, limit: Int = 20): List<DeadBatch> =
             db.agentDao().jobsByState("FAILED", limit * 3)
@@ -68,7 +79,7 @@ class AutoMemoPipeline(
                         maxMsgId = payload.optLong("maxMsgId", 0L),
                         fromMsgId = payload.optLong("fromMsgId", -1L),
                         attempts = payload.optInt("attempts", 0),
-                        reason = payload.optString("reason").ifBlank { "调用失败" },
+                        reason = reasonText(payload.optString("reason")),
                         updatedAt = job.updatedAt,
                     )
                 }
@@ -352,6 +363,7 @@ class AutoMemoPipeline(
             .getOrNull()
     }
 }
+
 
 
 
