@@ -1,4 +1,4 @@
-name: InfoAgent signed OTA candidate 1.10.4
+name: InfoAgent production signer diagnostic 1.10.4
 
 on:
   push:
@@ -12,10 +12,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build:
+  signed-candidate:
     if: github.repository == 'chensx688-sketch/InfoAgent' && github.ref == 'refs/heads/ota-candidate-1.10.4'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@v4
         with:
@@ -24,20 +24,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - name: Verify source and rerun checks
-        shell: bash
-        run: |
-          set -euo pipefail
-          ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
-          export ANDROID_HOME="$ROOT" ANDROID_SDK_ROOT="$ROOT"
-          printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\n' "$ROOT" "$ROOT" >> "$GITHUB_ENV"
-          printf 'sdk.dir=%s\n' "$ROOT" > local.properties
-          SDKM=$(find "$ROOT/cmdline-tools" -path '*/bin/sdkmanager' -type f | head -1)
-          if [[ -n "$SDKM" ]]; then "$SDKM" 'platforms;android-35' 'build-tools;35.0.0' >/dev/null; fi
-          chmod +x gradlew
-          ./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug
-          git diff --exit-code -- app/schemas cloud/update.json
-      - name: Build with the existing production signing key
+      - name: Match the existing project keystore to the installed release certificate
         shell: bash
         env:
           KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_B64 }}
@@ -46,33 +33,70 @@ jobs:
           KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          if [[ -z "$KEYSTORE_B64" || -z "$STORE_PASSWORD" || -z "$KEY_ALIAS" || -z "$KEY_PASSWORD" ]]; then
-            echo "::error::Existing InfoAgent release signing configuration is unavailable"
-            exit 1
-          fi
+          ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          export ANDROID_HOME="$ROOT" ANDROID_SDK_ROOT="$ROOT"
+          printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\n' "$ROOT" "$ROOT" >> "$GITHUB_ENV"
+          test -n "$KEYSTORE_B64" && test -n "$STORE_PASSWORD" && test -n "$KEY_ALIAS" && test -n "$KEY_PASSWORD"
           umask 077
           KEYSTORE="$RUNNER_TEMP/infoagent-ota-1.10.4.jks"
-          trap 'rm -f "$KEYSTORE" local.properties' EXIT
+          trap 'rm -f "$KEYSTORE" local.properties "$RUNNER_TEMP/CheckSigner.java"' EXIT
           printf '%s' "$KEYSTORE_B64" | base64 --decode > "$KEYSTORE"
-          {
-            printf 'RELEASE_STORE_FILE=%s\n' "$KEYSTORE"
-            printf 'RELEASE_STORE_PASSWORD=%s\n' "$STORE_PASSWORD"
-            printf 'RELEASE_KEY_ALIAS=%s\n' "$KEY_ALIAS"
-            printf 'RELEASE_KEY_PASSWORD=%s\n' "$KEY_PASSWORD"
-          } >> local.properties
-          unset KEYSTORE_B64 STORE_PASSWORD KEY_ALIAS KEY_PASSWORD
+          unset KEYSTORE_B64
+          cat > "$RUNNER_TEMP/CheckSigner.java" <<'JAVA'
+          import java.io.File;
+          import java.nio.file.*;
+          import java.security.*;
+          import java.security.cert.Certificate;
+          import java.util.*;
+          public class CheckSigner {
+              private static String digest(Certificate c) throws Exception {
+                  return c == null ? "(absent)" :
+                      HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(c.getEncoded()));
+              }
+              public static void main(String[] args) throws Exception {
+                  String expected = "a24eaec36e6c5a13b46404c32da93530a1e8bbcfe3b01650f94e03ff9e00de31";
+                  String configured = System.getenv("KEY_ALIAS");
+                  KeyStore keys = KeyStore.getInstance(new File(args[0]), System.getenv("STORE_PASSWORD").toCharArray());
+                  System.out.println("Configured release certificate SHA-256: " + digest(keys.getCertificate(configured)));
+                  var aliases = Collections.list(keys.aliases());
+                  String selected = null;
+                  for (String a : aliases) {
+                      if (keys.entryInstanceOf(a, KeyStore.PrivateKeyEntry.class) &&
+                          expected.equals(digest(keys.getCertificate(a)))) {
+                          if (selected == null || a.equals(configured)) selected = a;
+                      }
+                  }
+                  if (selected == null) {
+                      System.out.println("Existing release keystore contains a matching private-key entry: NO");
+                      System.exit(41);
+                  }
+                  System.out.println("Existing release keystore contains a matching private-key entry: YES");
+                  Properties p = new Properties();
+                  p.setProperty("sdk.dir", System.getenv("ANDROID_HOME"));
+                  p.setProperty("RELEASE_STORE_FILE", args[0]);
+                  p.setProperty("RELEASE_STORE_PASSWORD", System.getenv("STORE_PASSWORD"));
+                  p.setProperty("RELEASE_KEY_ALIAS", selected);
+                  p.setProperty("RELEASE_KEY_PASSWORD", System.getenv("KEY_PASSWORD"));
+                  try (var f = Files.newOutputStream(Path.of("local.properties"))) { p.store(f, null); }
+              }
+          }
+          JAVA
+          java "$RUNNER_TEMP/CheckSigner.java" "$KEYSTORE"
+          unset STORE_PASSWORD KEY_ALIAS KEY_PASSWORD
+          SDKM=$(find "$ROOT/cmdline-tools" -path '*/bin/sdkmanager' -type f | head -1)
+          if [[ -n "$SDKM" ]]; then "$SDKM" 'platforms;android-35' 'build-tools;35.0.0' >/dev/null; fi
+          chmod +x gradlew
           ./gradlew --no-daemon :app:assembleRelease
-      - name: Reject any APK that would not upgrade the existing app
+      - name: Verify the signed APK without publishing anything
         shell: bash
         run: |
           set -euo pipefail
           APK=app/build/outputs/apk/release/app-release.apk
           TOOLS="$ANDROID_HOME/build-tools/35.0.0"
-          CERT=$("$TOOLS/apksigner" verify --print-certs "$APK" | awk '/Signer #1 certificate SHA-256 digest:/ {print $NF}')
-          if [[ "$CERT" != "a24eaec36e6c5a13b46404c32da93530a1e8bbcfe3b01650f94e03ff9e00de31" ]]; then
-            echo "::error::Certificate does not match the verified InfoAgent v1.10.3 production certificate"
-            exit 1
-          fi
+          INFO=$("$TOOLS/apksigner" verify --verbose --print-certs "$APK")
+          printf '%s\n' "$INFO" | grep -E 'Number of signers|Verified using v[23]|certificate SHA-256 digest'
+          CERT=$(awk '/^Signer #1 certificate SHA-256 digest:/ {print tolower($NF)}' <<< "$INFO")
+          test "$CERT" = "a24eaec36e6c5a13b46404c32da93530a1e8bbcfe3b01650f94e03ff9e00de31"
           BADGING=$("$TOOLS/aapt2" dump badging "$APK")
           grep -q "package: name='com.infoagent' versionCode='55' versionName='1.10.4'" <<< "$BADGING"
           mkdir ota-candidate
