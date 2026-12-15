@@ -1,5 +1,7 @@
 package com.infoagent.ui.memos
 
+import androidx.compose.foundation.verticalScroll
+
 import com.infoagent.ui.design.LiquidTextButton
 import com.infoagent.ui.design.LiquidIconButton
 import com.infoagent.ui.design.LiquidButton
@@ -620,39 +622,57 @@ internal fun MemoEditorDialog(
     onDismiss: () -> Unit,
     onConfirm: (String, String) -> Unit,
 ) {
+    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
+        var visible by remember { mutableStateOf(false) }
+        androidx.compose.runtime.LaunchedEffect(Unit) { visible = true }
+        val progress by animateFloatAsState(if (visible) 1f else 0f,
+            spring(dampingRatio = 0.85f, stiffness = 480f), label = "editorEnter")
+        androidx.compose.material3.Surface(
+            modifier = Modifier.fillMaxWidth().graphicsLayer {
+                alpha = progress.coerceIn(0f, 1f)
+                scaleX = 0.94f + 0.06f * progress
+                scaleY = scaleX
+                translationY = (1f - progress) * 18.dp.toPx()
+            },
+            shape = RoundedCornerShape(26.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+        ) {
+            MemoEditorForm(title, text, time, onDismiss, onConfirm)
+        }
+    }
+}
+
+@Composable
+internal fun MemoEditorForm(
+    title: String, text: String, time: String,
+    onDismiss: () -> Unit, onConfirm: (String, String) -> Unit,
+) {
     var textValue by rememberSaveable { mutableStateOf(text) }
     var timeValue by rememberSaveable { mutableStateOf(time) }
-    AlertDialog(
-        modifier = Modifier.fillMaxWidth(),
-        onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = {
-            Column(Modifier.fillMaxWidth()) {
-                OutlinedTextField(
-                    value = textValue,
-                    onValueChange = { textValue = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("内容") },
-                    placeholder = { Text("例如：健身 45 分钟") },
-                    maxLines = 3,
-                )
-                Spacer(Modifier.height(8.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    com.infoagent.ui.util.TimeField(
-                        label = "提醒时间",
-                        value = timeValue,
-                        onChange = { timeValue = it },
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (timeValue.isNotBlank()) {
-                        LiquidTextButton(onClick = { timeValue = "" }) { Text("清除") }
-                    }
-                }
+    Column(Modifier.fillMaxWidth().verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(20.dp)) {
+        Text(title, style = MaterialTheme.typography.titleLarge)
+        Spacer(Modifier.height(16.dp))
+        OutlinedTextField(
+            value = textValue, onValueChange = { textValue = it },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("内容") }, placeholder = { Text("例如，整理测量数据") }, maxLines = 3,
+        )
+        Spacer(Modifier.height(12.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            com.infoagent.ui.util.TimeField(
+                label = "提醒时间", value = timeValue,
+                onChange = { timeValue = it }, modifier = Modifier.weight(1f),
+            )
+            if (timeValue.isNotBlank()) LiquidTextButton(onClick = { timeValue = "" }) { Text("清除") }
+        }
+        Spacer(Modifier.height(16.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = androidx.compose.foundation.layout.Arrangement.End) {
+            LiquidTextButton(onClick = onDismiss) { Text("取消") }
+            LiquidButton(enabled = textValue.isNotBlank(), onClick = { onConfirm(textValue.trim(), timeValue) }) {
+                Text("保存")
             }
-        },
-        confirmButton = { LiquidButton(enabled = textValue.isNotBlank(), onClick = { onConfirm(textValue.trim(), timeValue) }) { Text("保存") } },
-        dismissButton = { LiquidTextButton(onClick = onDismiss) { Text("取消") } },
-    )
+        }
+    }
 }
 
 /** 不带「+」的段标题：长期记忆是 AI 生成的，不该让用户手动加 */

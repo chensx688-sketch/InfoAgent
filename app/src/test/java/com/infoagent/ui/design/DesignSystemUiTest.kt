@@ -163,8 +163,9 @@ class DesignSystemUiTest {
     @Test fun manualTaskRequiresTextAndTrimsWhitespace() {
         var result = ""
         dark {
-            com.infoagent.ui.memos.MemoEditorDialog("添加今日待办", "", "", {}, { text, _ -> result = text })
+            com.infoagent.ui.memos.MemoEditorForm("添加今日待办", "", "", {}, { text, _ -> result = text })
         }
+        compose.onNodeWithText("提醒时间：未设置").assertIsDisplayed()
         compose.onNodeWithText("保存").assertIsNotEnabled()
         compose.onNode(androidx.compose.ui.test.hasSetTextAction()).performTextInput("  带手簿  ")
         compose.onNodeWithText("保存").performClick()
