@@ -15,7 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 
-data class TodayState(val receipts: List<Receipt>, val items: List<AgendaItem>, val now: Long)
+data class TodayState(val receipts: List<Receipt>, val items: List<AgendaItem>, val now: Long, val failed: Boolean = false)
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class TodayViewModel(app: Application) : AndroidViewModel(app) {
@@ -32,13 +32,24 @@ class TodayViewModel(app: Application) : AndroidViewModel(app) {
     val state = clock.map { DayBoundary.dayOf(it) }.distinctUntilChanged().flatMapLatest { date ->
         val range = DayBoundary.dayRange(date)
         repo.archiveBefore(date)
-        ReminderScheduler.syncMissing(getApplication())
+        try {
+            ReminderScheduler.syncMissing(getApplication())
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.w("Today", "提醒同步失败", e)
+        }
         val receipts = messages.observeInbox(range[0]).combine(messages.observeConversations()) { rows, peers ->
             TodayAgenda.classify(rows, peers)
         }
         combine(receipts, db.memoDao().agenda(date, range[1]), clock) { rows, memos, now ->
             TodayState(rows, TodayAgenda.rank(rows, memos, now), now)
         }
+    }.retryWhen { cause, attempt ->
+        if (cause !is Exception || cause is kotlinx.coroutines.CancellationException) return@retryWhen false
+        emit(TodayState(emptyList(), emptyList(), System.currentTimeMillis(), failed = true))
+        delay((attempt + 1).coerceAtMost(10) * 3000L)
+        true
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     suspend fun original(id: Long) = RefFocusBuilder.load(messages, listOf(id))

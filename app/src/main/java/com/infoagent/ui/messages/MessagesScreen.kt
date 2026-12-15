@@ -173,7 +173,7 @@ fun MessagesScreen(vm: MessagesViewModel = viewModel()) {
                     selectedPeer != null -> selectedName
                     searchOpen -> "搜索消息"
                     conversations.isEmpty() -> "收件箱"
-                    else -> "${conversations.size} 个会话"
+                    else -> "会话"
                 },
                 style = MaterialTheme.typography.titleMedium,
                 modifier = Modifier.weight(1f),

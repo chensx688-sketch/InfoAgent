@@ -46,6 +46,12 @@ fun TodayScreen(onMemos: () -> Unit, onCapture: () -> Unit, vm: TodayViewModel =
     val current = state ?: return Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         CircularProgressIndicator()
     }
+    if (current.failed) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text("今日内容读取失败，正在自动重试…")
+        }
+        return
+    }
     var log by rememberSaveable { mutableStateOf(false) }
     var source by rememberSaveable { mutableStateOf<Long?>(null) }
     val agendaScroll = rememberLazyListState()
@@ -140,10 +146,19 @@ fun TodayScreen(onMemos: () -> Unit, onCapture: () -> Unit, vm: TodayViewModel =
                     val lead = item == current.items.first()
                     AgendaRow(item, lead, current.now, onSource = { source = it }, onMemos = onMemos) {
                         scope.launch {
-                            vm.setDone(item, true)
+                            suspend fun save(done: Boolean): Boolean = try {
+                                vm.setDone(item, done)
+                                true
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                snackbar.showSnackbar("更新未完成，请核对事项与提醒状态")
+                                false
+                            }
+                            if (!save(true)) return@launch
                             snackbar.currentSnackbarData?.dismiss()
                             if (snackbar.showSnackbar("已处理", "撤销", duration = SnackbarDuration.Short) == SnackbarResult.ActionPerformed) {
-                                vm.setDone(item, false)
+                                save(false)
                             }
                         }
                     }

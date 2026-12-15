@@ -116,7 +116,7 @@ class BriefingPipeline(
             return@withContext BriefRun(null, 0, error = "今天还没有消息和备忘，先攒点素材吧", permanent = true)
         }
         val inputHash = CanonicalHasher.inputHash(gathered.input)
-        val cacheKey = "brief_v1:$inputHash"
+        val cacheKey = "brief_${Prompts.VERSION}:$inputHash"
 
         val baseStats = BriefStats(
             materialCount = gathered.materialCount,
@@ -587,7 +587,7 @@ class BriefingPipeline(
     /** 只允许引用本次真正发出的编号，同时约束通知、缓存和历史回看。 */
     private fun groundedPayload(raw: String, gathered: Gathered): String {
         val root = runCatching { org.json.JSONObject(SafeParser.extractJson(raw) ?: "") }
-            .getOrNull() ?: SafeParser.repairTruncated(raw)?.let { org.json.JSONObject(it) } ?: return "{}"
+            .getOrNull() ?: SafeParser.repairTruncated(raw)?.let { runCatching { org.json.JSONObject(it) }.getOrNull() } ?: return "{}"
         val ids = gathered.input.messages.map { it.id }.toSet()
         val facts = gathered.input.topFacts.map { it.first }.toSet()
         for (field in listOf("wechat_points", "advice", "topics", "recommendations")) {
@@ -772,13 +772,13 @@ class BriefingPipeline(
         val picked = mutableListOf<WechatMessageEntity>()
         var chars = 0
         for (m in candidates) {
-            val used = perConv[m.peerName] ?: 0
+            val used = perConv[m.appSource + ":" + m.peerId] ?: 0
             if (used >= 6) continue
             val sender = m.sender.ifEmpty { m.peerName }
             val line = "[#${m.id}] {conv=${m.peerName}|sender=$sender|time=${clockText(m.ts)}} " +
                 m.content.replace("\n", " ").take(140)
             if (chars + line.length > 12_000) break
-            perConv[m.peerName] = used + 1
+            perConv[m.appSource + ":" + m.peerId] = used + 1
             picked += m
             chars += line.length + 1
         }

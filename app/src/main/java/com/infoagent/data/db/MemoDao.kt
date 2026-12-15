@@ -66,8 +66,8 @@ interface MemoDao {
     suspend fun missingReminders(now: Long): List<Long>
 
     @Query(
-        "SELECT * FROM memo_item WHERE done = 0 AND " +
-            "(kind = 'DAILY' OR (kind = 'TEMP' AND cycle_date = :today) " +
+        "SELECT * FROM memo_item WHERE (kind = 'DAILY' " +
+            "OR (kind = 'TEMP' AND cycle_date = :today AND assigned_time IS NULL) " +
             "OR (assigned_time IS NOT NULL AND assigned_time < :tomorrow)) ORDER BY sort_order",
     )
     fun agenda(today: String, tomorrow: Long): kotlinx.coroutines.flow.Flow<List<MemoItemEntity>>

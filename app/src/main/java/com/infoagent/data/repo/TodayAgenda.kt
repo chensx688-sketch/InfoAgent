@@ -35,7 +35,7 @@ object TodayAgenda {
 
     fun rank(receipts: List<Receipt>, memos: List<MemoItemEntity>, now: Long): List<AgendaItem> {
         val tasks = memos.filter { it.done == 0L }
-        val represented = tasks.mapNotNull { it.sourceMsgId }.toSet()
+        val represented = memos.mapNotNull { it.sourceMsgId }.toSet()
         val notes = receipts.filter { receipt ->
             receipt.message.id !in represented && receipt.kind in setOf(Attention.Kind.REPLY, Attention.Kind.IMPORTANT)
         }.map { AgendaItem.Note(it) }

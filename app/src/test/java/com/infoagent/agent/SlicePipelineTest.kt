@@ -372,4 +372,32 @@ class SlicePipelineTest {
         assertEquals("FAILED", run.state)
         assertTrue("要把模型原话回显：" + run.error, run.error.orEmpty().contains("好的，我来帮你整理"))
     }
+
+    @Test
+    fun filteredNotificationsDoNotStartAutomaticBrief() = runBlocking {
+        db = InfoAgentDatabase.build(context, "slice-muted-noise.db")
+        val client = FakeClient(payload)
+        for (text in listOf("收到", "扫码领券", "哈哈哈")) {
+            MessageRepository(db).ingest(IncomingMessage("wechat", "群", "群", "人", "IN", "text", text, now - 5000))
+        }
+        assertEquals("SKIPPED", pipeline(client).generateSlice("MORNING").state)
+        assertEquals(0, client.calls)
+        seed()
+        val next = pipeline(client).generateSlice("MANUAL")
+        assertEquals("OK", next.state)
+        assertEquals(1, next.newCount.toInt())
+        assertTrue("三点开会" in client.lastUserPrompt)
+        assertTrue("扫码领券" !in client.lastUserPrompt)
+    }
+
+    @Test
+    fun invalidEvidenceRemovedFromSavedBriefAndUi() = runBlocking {
+        db = InfoAgentDatabase.build(context, "slice-invalid-refs.db")
+        seed()
+        val client = FakeClient(payload.replace("\"15:00\"", "\"15:00\",\"refs\":[999999]"))
+        val result = pipeline(client).generateSlice("MORNING")
+        assertTrue(result.brief?.wechatPoints?.isEmpty() == true)
+        val saved = db.briefSliceDao().byId(result.sliceId)?.payloadJson.orEmpty()
+        assertTrue(saved.isNotBlank() && "999999" !in saved && "下午三点开会" !in saved)
+    }
 }

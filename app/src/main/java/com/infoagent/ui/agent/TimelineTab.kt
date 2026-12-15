@@ -145,13 +145,16 @@ fun TimelineTab(
                     null
                 },
             )
-            Text(
-                "今日剩余 手动 ${usage.manualRemaining} 次 / 自动 ${usage.briefRemaining} 次"
-                    + " · 今日成本 ≈ ${"%.4f".format(usage.todayCost)}",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
-            )
+            var showUsage by rememberSaveable { mutableStateOf(false) }
+            if (date == com.infoagent.data.util.DayBoundary.today()) {
+                Text(
+                    if (showUsage) "手动剩 ${usage.manualRemaining} 次 · 自动剩 ${usage.briefRemaining} 次 · 估算成本 ${"%.4f".format(usage.todayCost)}"
+                    else "查看今日用量 ›",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.clickable { showUsage = !showUsage }.padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+            }
             error?.let {
                 com.infoagent.ui.design.AppErrorBar(
                     message = it,

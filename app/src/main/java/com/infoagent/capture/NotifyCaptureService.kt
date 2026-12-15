@@ -204,7 +204,8 @@ class NotifyCaptureService : NotificationListenerService() {
     private suspend fun ingestFolded(outcome: ParseOutcome.Folded, packageName: String) {
         if (outcome.count <= 0) return
         val db = InfoAgentDatabase.get(applicationContext)
-        MessageRepository(db).ingest(
+        val app = if (packageName == NotificationParser.QQ) "QQ" else "微信"
+        val result = MessageRepository(db).ingest(
             IncomingMessage(
                 appSource = if (packageName == NotificationParser.QQ) "qq" else "wechat",
                 peerId = outcome.peerName,
@@ -212,13 +213,14 @@ class NotifyCaptureService : NotificationListenerService() {
                 sender = outcome.peerName,
                 direction = "IN",
                 msgType = "folded",
-                content = "${outcome.count} 条新消息（需打开微信查看）",
+                content = "${outcome.count} 条新消息（需打开${app}查看）",
                 ts = System.currentTimeMillis(),
                 notificationKey = "folded",
-                isGroup = true,
             ),
         )
-        state(this).edit().putLong(KEY_LAST_INGEST_AT, System.currentTimeMillis()).apply()
+        if (result is com.infoagent.data.repo.IngestResult.Created) {
+            state(this).edit().putLong(KEY_LAST_INGEST_AT, System.currentTimeMillis()).apply()
+        }
     }
 
     /** D07：撤回匹配失败只记系统行，不猜原消息 */
