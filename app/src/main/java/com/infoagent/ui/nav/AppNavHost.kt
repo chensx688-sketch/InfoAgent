@@ -72,6 +72,8 @@ fun AppNavHost(
     request: Long = 0,
 ) {
     val settingsVm: com.infoagent.ui.agent.SettingsViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
+    // 系统关闭动画/省电/无障碍移除动画时，页面切换直接到位
+    val reduceMotion = com.infoagent.ui.design.rememberReduceMotion()
     val nav = rememberNavController()
     val backStack by nav.currentBackStackEntryAsState()
     val route = backStack?.destination?.route.orEmpty()
@@ -174,12 +176,22 @@ fun AppNavHost(
                         NavHost(
                             navController = nav,
                             startDestination = "messages",
-                            // 顶层默认：Tab 是平级关系，只做纯淡入淡出；消失比出现短。
+                            // 顶层默认：Tab 是平级关系，只做纯淡入淡出。
+                            // 页面级交叉淡入必须同长（160/160），否则旧页先消失会露出底层背景；
+                            // 「退出快于进入」只适用于元素级动画。
                             // 不传这四个参数时 navigation-compose 会回落到 700ms 淡入淡出。
-                            enterTransition = { fadeIn(Motion.pageSwitch) },
-                            exitTransition = { fadeOut(Motion.exit) },
-                            popEnterTransition = { fadeIn(Motion.pageSwitch) },
-                            popExitTransition = { fadeOut(Motion.exit) },
+                            enterTransition = {
+                                if (reduceMotion) fadeIn(Motion.snap()) else fadeIn(Motion.pageSwitch)
+                            },
+                            exitTransition = {
+                                if (reduceMotion) fadeOut(Motion.snap()) else fadeOut(Motion.pageSwitch)
+                            },
+                            popEnterTransition = {
+                                if (reduceMotion) fadeIn(Motion.snap()) else fadeIn(Motion.pageSwitch)
+                            },
+                            popExitTransition = {
+                                if (reduceMotion) fadeOut(Motion.snap()) else fadeOut(Motion.pageSwitch)
+                            },
                         ) {
                             composable("messages") { MessagesScreen() }
                             composable("memos") { MemosScreen() }
@@ -209,17 +221,38 @@ fun AppNavHost(
                             composable(
                                 "settings/{section}",
                                 // 二级页是层级关系，必须有方向：推进去从右侧滑入，返回反向退场。
+                                // 退出与进入同为 200ms，避免交叉期露底；reduce 时退化为纯淡入淡出。
                                 enterTransition = {
-                                    slideInHorizontally(Motion.pagePushOffset) { it / 8 } + fadeIn(Motion.pagePush)
+                                    if (reduceMotion) {
+                                        fadeIn(Motion.snap())
+                                    } else {
+                                        slideInHorizontally(Motion.pagePushOffset) { it / 8 } +
+                                            fadeIn(Motion.pagePush)
+                                    }
                                 },
                                 exitTransition = {
-                                    slideOutHorizontally(Motion.pagePushOffset) { -it / 16 } + fadeOut(Motion.exit)
+                                    if (reduceMotion) {
+                                        fadeOut(Motion.snap())
+                                    } else {
+                                        slideOutHorizontally(Motion.pagePushOffset) { -it / 16 } +
+                                            fadeOut(Motion.pagePush)
+                                    }
                                 },
                                 popEnterTransition = {
-                                    slideInHorizontally(Motion.pagePushOffset) { -it / 16 } + fadeIn(Motion.pagePush)
+                                    if (reduceMotion) {
+                                        fadeIn(Motion.snap())
+                                    } else {
+                                        slideInHorizontally(Motion.pagePushOffset) { -it / 16 } +
+                                            fadeIn(Motion.pagePush)
+                                    }
                                 },
                                 popExitTransition = {
-                                    slideOutHorizontally(Motion.pagePushOffset) { it / 8 } + fadeOut(Motion.exit)
+                                    if (reduceMotion) {
+                                        fadeOut(Motion.snap())
+                                    } else {
+                                        slideOutHorizontally(Motion.pagePushOffset) { it / 8 } +
+                                            fadeOut(Motion.pagePush)
+                                    }
                                 },
                             ) { entry ->
                                 SettingsScreen(section = entry.arguments?.getString("section"), vm = settingsVm)
@@ -248,4 +281,5 @@ private fun titleOf(route: String, section: String?): String = when {
     }
     else -> "InfoAgent"
 }
+
 

@@ -1,3 +1,9 @@
+## 1.10.3 (2026-12-15) — 过渡动画收尾
+
+- **页面交叉时长对齐**：Tab 与二级页的退出与进入改为同长（160/160、200/200）。此前退出 120ms 会让旧页提前消失，浅色/玻璃背景上会露出底层闪一下。「退出快于进入」只保留在元素级。
+- **尊重系统「关闭动画」**：新增 `rememberReduceMotion()`（`ValueAnimator.areAnimatorsEnabled`，覆盖开发者选项关动画、省电模式、无障碍移除动画）。开启时页面切换与元素进出退化为即时/纯淡入淡出，二级页不再滑动。
+- **清理**：删除未使用的 `Motion.pageSwitchOffset`；`Motion.snap()` 由此真正生效，不再是死代码。
+- 本节一并包含此前未发布的 1.10.1、1.10.2 内容（见下两节）。
 ## 1.10.2 (2026-12-15) — 过渡动画：利落、有方向
 
 - **NavHost 补过渡**：此前没传 `enter/exit/popEnter/popExit`，navigation-compose 回落到 700ms 原地淡入淡出。现顶层 Tab 统一 `fadeIn(160ms)` / `fadeOut(120ms)`（退出快于进入，Tab 是平级不加方向）。
@@ -557,6 +563,7 @@
 - 阶段 2 进行中：24 表 Room 实体（@ColumnInfo 蛇形列名=§7 DDL）、五大 DAO、MessageFtsStore（应用层 bigram 写入，P0-1）、DedupKeys/DayBoundary、P2-19 资产（time_patterns/memory_synonyms/qq_parse_cases）、JVM+Robolectric 单测基建。
 - 有意延迟（随对应阶段随类声明，避免空类占位）：NotificationListener / Worker / 前台服务等组件声明。
 - 图标暂用 vector drawable（阶段 9 更换正式图标）。
+
 
 
 

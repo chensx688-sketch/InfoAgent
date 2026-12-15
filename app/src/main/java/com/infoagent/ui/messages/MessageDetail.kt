@@ -2,6 +2,8 @@ package com.infoagent.ui.messages
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -107,6 +109,7 @@ internal fun MessageDetail(
     onFlag: (WechatMessageEntity, Long) -> Unit = { _, _ -> },
     onTodo: (WechatMessageEntity) -> Unit = {},
 ) {
+    val reduceMotion = com.infoagent.ui.design.rememberReduceMotion()
     val messages by remember(peerId) { vm.messages(peerId) }.collectAsState(initial = emptyList())
     val color = avatarColor(peerName)
     val listState = rememberLazyListState()
@@ -209,8 +212,18 @@ internal fun MessageDetail(
         }
         AnimatedVisibility(
             visible = searchOpen,
-            enter = fadeIn(Motion.enter) + slideInVertically(Motion.enterOffset) { -it / 6 },
-            exit = fadeOut(Motion.exit) + slideOutVertically(Motion.exitOffset) { -it / 6 },
+            enter = fadeIn(if (reduceMotion) Motion.snap() else Motion.enter) +
+                if (reduceMotion) {
+                    EnterTransition.None
+                } else {
+                    slideInVertically(Motion.enterOffset) { -it / 6 }
+                },
+            exit = fadeOut(if (reduceMotion) Motion.snap() else Motion.exit) +
+                if (reduceMotion) {
+                    ExitTransition.None
+                } else {
+                    slideOutVertically(Motion.exitOffset) { -it / 6 }
+                },
         ) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
@@ -364,8 +377,18 @@ internal fun MessageDetail(
             // 翻到上面去了才浮出「回到最新」，平时不占地方；进出带一点缩放，才不像凭空冒出来
             androidx.compose.animation.AnimatedVisibility(
                 visible = showJumpToLatest,
-                enter = fadeIn(Motion.enter) + androidx.compose.animation.scaleIn(Motion.enter, initialScale = 0.94f),
-                exit = fadeOut(Motion.exit) + androidx.compose.animation.scaleOut(Motion.exit, targetScale = 0.94f),
+                enter = fadeIn(if (reduceMotion) Motion.snap() else Motion.enter) +
+                    if (reduceMotion) {
+                        EnterTransition.None
+                    } else {
+                        androidx.compose.animation.scaleIn(Motion.enter, initialScale = 0.94f)
+                    },
+                exit = fadeOut(if (reduceMotion) Motion.snap() else Motion.exit) +
+                    if (reduceMotion) {
+                        ExitTransition.None
+                    } else {
+                        androidx.compose.animation.scaleOut(Motion.exit, targetScale = 0.94f)
+                    },
                 modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
             ) {
                 Box(
@@ -644,3 +667,5 @@ private fun SheetAction(
         Text(label, color = tint, style = MaterialTheme.typography.bodyMedium)
     }
 }
+
+

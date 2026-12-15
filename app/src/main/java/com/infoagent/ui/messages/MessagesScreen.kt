@@ -2,6 +2,8 @@ package com.infoagent.ui.messages
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -102,6 +104,7 @@ import androidx.compose.runtime.derivedStateOf
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun MessagesScreen(vm: MessagesViewModel = viewModel()) {
+    val reduceMotion = com.infoagent.ui.design.rememberReduceMotion()
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val conversations by vm.conversations.collectAsState(initial = emptyList())
@@ -197,8 +200,8 @@ fun MessagesScreen(vm: MessagesViewModel = viewModel()) {
         AnimatedVisibility(
             // 搜索框开着时先让搜索占用视线，筛选条等关掉再出来
             visible = searchOpen.not() && conversations.isNotEmpty() && selectedPeer == null,
-            enter = fadeIn(Motion.enter),
-            exit = fadeOut(Motion.exit),
+            enter = fadeIn(if (reduceMotion) Motion.snap() else Motion.enter),
+            exit = fadeOut(if (reduceMotion) Motion.snap() else Motion.exit),
         ) {
             val current = ConvFilter.valueOf(filter)
             Row(
@@ -242,8 +245,18 @@ fun MessagesScreen(vm: MessagesViewModel = viewModel()) {
 
         AnimatedVisibility(
             visible = searchOpen,
-            enter = fadeIn(Motion.enter) + slideInVertically(Motion.enterOffset) { -it / 6 },
-            exit = fadeOut(Motion.exit) + slideOutVertically(Motion.exitOffset) { -it / 6 },
+            enter = fadeIn(if (reduceMotion) Motion.snap() else Motion.enter) +
+                if (reduceMotion) {
+                    EnterTransition.None
+                } else {
+                    slideInVertically(Motion.enterOffset) { -it / 6 }
+                },
+            exit = fadeOut(if (reduceMotion) Motion.snap() else Motion.exit) +
+                if (reduceMotion) {
+                    ExitTransition.None
+                } else {
+                    slideOutVertically(Motion.exitOffset) { -it / 6 }
+                },
         ) {
             OutlinedTextField(
                 value = query,
@@ -856,6 +869,8 @@ private fun ImportDialog(onDismiss: () -> Unit, onImport: (String) -> Unit) {
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )
 }
+
+
 
 
 

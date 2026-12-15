@@ -9,6 +9,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -45,7 +46,6 @@ object Motion {
 
     // 同一份时长要同时喂给 fade（Float）、slide（IntOffset）与 scale（Float），所以都备好
     val pageSwitch: TweenSpec<Float> = tween(PAGE_SWITCH_MS, easing = FastOutSlowInEasing)
-    val pageSwitchOffset: TweenSpec<IntOffset> = tween(PAGE_SWITCH_MS, easing = FastOutSlowInEasing)
 
     /** 二级页推进：页面级动画一律 tween，不用 spring */
     val pagePush: TweenSpec<Float> = tween(PAGE_PUSH_MS, easing = FastOutSlowInEasing)
@@ -92,5 +92,18 @@ fun Modifier.pressScale(interaction: InteractionSource, pressedScale: Float = 0.
     return graphicsLayer {
         scaleX = scale
         scaleY = scale
+    }
+}
+
+/**
+ * 系统是否要求减少动画：开发者选项「关闭动画」、省电模式、「移除动画」无障碍开关
+ * 都会让 [android.animation.ValueAnimator.areAnimatorsEnabled] 返回 false。
+ * API 26+ 无条件可用（本项目 minSdk 26）。
+ */
+@Composable
+fun rememberReduceMotion(): Boolean {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    return remember(context) {
+        !android.animation.ValueAnimator.areAnimatorsEnabled()
     }
 }
