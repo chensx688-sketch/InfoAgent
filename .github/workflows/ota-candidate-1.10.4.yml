@@ -1,0 +1,87 @@
+name: InfoAgent signed OTA candidate 1.10.4
+
+on:
+  push:
+    branches: [ota-candidate-1.10.4]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: infoagent-ota-candidate-1-10-4
+  cancel-in-progress: true
+
+jobs:
+  build:
+    if: github.repository == 'chensx688-sketch/InfoAgent' && github.ref == 'refs/heads/ota-candidate-1.10.4'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Verify source and rerun checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          export ANDROID_HOME="$ROOT" ANDROID_SDK_ROOT="$ROOT"
+          printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\n' "$ROOT" "$ROOT" >> "$GITHUB_ENV"
+          printf 'sdk.dir=%s\n' "$ROOT" > local.properties
+          SDKM=$(find "$ROOT/cmdline-tools" -path '*/bin/sdkmanager' -type f | head -1)
+          if [[ -n "$SDKM" ]]; then "$SDKM" 'platforms;android-35' 'build-tools;35.0.0' >/dev/null; fi
+          chmod +x gradlew
+          ./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug
+          git diff --exit-code -- app/schemas cloud/update.json
+      - name: Build with the existing production signing key
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_B64 }}
+          STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$KEYSTORE_B64" || -z "$STORE_PASSWORD" || -z "$KEY_ALIAS" || -z "$KEY_PASSWORD" ]]; then
+            echo "::error::Existing InfoAgent release signing configuration is unavailable"
+            exit 1
+          fi
+          umask 077
+          KEYSTORE="$RUNNER_TEMP/infoagent-ota-1.10.4.jks"
+          trap 'rm -f "$KEYSTORE" local.properties' EXIT
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$KEYSTORE"
+          {
+            printf 'RELEASE_STORE_FILE=%s\n' "$KEYSTORE"
+            printf 'RELEASE_STORE_PASSWORD=%s\n' "$STORE_PASSWORD"
+            printf 'RELEASE_KEY_ALIAS=%s\n' "$KEY_ALIAS"
+            printf 'RELEASE_KEY_PASSWORD=%s\n' "$KEY_PASSWORD"
+          } >> local.properties
+          unset KEYSTORE_B64 STORE_PASSWORD KEY_ALIAS KEY_PASSWORD
+          ./gradlew --no-daemon :app:assembleRelease
+      - name: Reject any APK that would not upgrade the existing app
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK=app/build/outputs/apk/release/app-release.apk
+          TOOLS="$ANDROID_HOME/build-tools/35.0.0"
+          CERT=$("$TOOLS/apksigner" verify --print-certs "$APK" | awk '/Signer #1 certificate SHA-256 digest:/ {print $NF}')
+          if [[ "$CERT" != "a24eaec36e6c5a13b46404c32da93530a1e8bbcfe3b01650f94e03ff9e00de31" ]]; then
+            echo "::error::Certificate does not match the verified InfoAgent v1.10.3 production certificate"
+            exit 1
+          fi
+          BADGING=$("$TOOLS/aapt2" dump badging "$APK")
+          grep -q "package: name='com.infoagent' versionCode='55' versionName='1.10.4'" <<< "$BADGING"
+          mkdir ota-candidate
+          cp "$APK" ota-candidate/app-release.apk
+          (cd ota-candidate && sha256sum app-release.apk > SHA256SUMS)
+          cat ota-candidate/SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: infoagent-1.10.4-signed-candidate
+          path: ota-candidate/
+          if-no-files-found: error
+          retention-days: 2

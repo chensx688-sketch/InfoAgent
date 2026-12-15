@@ -24,11 +24,11 @@ interface MemoryDao {
     suspend fun latestBySubject(subject: String): MemoryFactEntity?
 
     /** 简报注入只取仍然有效的；失效的留着查历史，不再进 prompt */
-    @Query("SELECT * FROM memory_fact WHERE status IN ('ACTIVE','EDITED') AND valid_to IS NULL ORDER BY confidence DESC, last_seen DESC LIMIT :limit")
+    @Query("SELECT * FROM memory_fact WHERE status IN ('ACTIVE','EDITED') AND valid_to IS NULL ORDER BY (source_refs = 'user') DESC, confidence DESC, updated_at DESC, id DESC LIMIT :limit")
     suspend fun topActiveFacts(limit: Int): List<MemoryFactEntity>
 
     /** 记忆页：当前有效 */
-    @Query("SELECT * FROM memory_fact WHERE status IN ('ACTIVE','EDITED') AND valid_to IS NULL ORDER BY confidence DESC, last_seen DESC LIMIT :limit")
+    @Query("SELECT * FROM memory_fact WHERE status IN ('ACTIVE','EDITED') AND valid_to IS NULL ORDER BY (source_refs = 'user') DESC, confidence DESC, updated_at DESC, id DESC LIMIT :limit")
     suspend fun activeFacts(limit: Int): List<MemoryFactEntity>
 
     /** 记忆页：已失效的旧值（折叠展示，可恢复） */

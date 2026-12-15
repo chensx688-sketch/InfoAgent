@@ -12,6 +12,11 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
 import com.infoagent.ui.theme.AlertRed
 import com.infoagent.ui.theme.InfoAgentTheme
@@ -137,6 +142,42 @@ class DesignSystemUiTest {
     }
 
     @Test
+    fun floatingDock_dragCommitsOnlyOnReleaseAndOnlyOnce() {
+        val items = listOf(
+            DockItem("messages", "消息", Icons.Outlined.ChatBubbleOutline),
+            DockItem("memos", "备忘", Icons.Outlined.EditNote),
+            DockItem("agent", "简报", Icons.Outlined.AutoAwesome),
+        )
+        val picked = mutableListOf<String>()
+        dark { FloatingGlassDock(items = items, currentRoute = "messages", onSelect = { picked += it.route }) }
+        val dock = compose.onNodeWithTag("liquid-dock")
+        dock.performTouchInput {
+            down(centerLeft + Offset(width * 0.17f, 0f))
+            moveTo(centerLeft + Offset(width * 0.83f, 0f))
+        }
+        compose.runOnIdle { assertEquals(emptyList<String>(), picked) }
+        dock.performTouchInput { up() }
+        compose.runOnIdle { assertEquals(listOf("agent"), picked) }
+    }
+
+    @Test
+    fun floatingDock_dragOffRailDoesNotSwitchPage() {
+        val items = listOf(
+            DockItem("messages", "消息", Icons.Outlined.ChatBubbleOutline),
+            DockItem("agent", "简报", Icons.Outlined.AutoAwesome),
+        )
+        val picked = mutableListOf<String>()
+        dark { FloatingGlassDock(items = items, currentRoute = "messages", onSelect = { picked += it.route }) }
+        compose.onNodeWithTag("liquid-dock").performTouchInput {
+            down(centerLeft + Offset(width * 0.25f, 0f))
+            moveTo(centerLeft + Offset(width * 0.75f, 0f))
+            moveTo(centerLeft + Offset(width * 0.75f, -height.toFloat()))
+            up()
+        }
+        compose.runOnIdle { assertEquals(emptyList<String>(), picked) }
+    }
+
+    @Test
     fun glowOrb_空态球体可渲染() {
         // breathe=false 时不创建无限动画：测试里不该被一个永不停的动画拖住
         dark {
@@ -155,5 +196,23 @@ class DesignSystemUiTest {
         compose.onNodeWithText("通知使用权已关闭").assertIsDisplayed()
         compose.onNodeWithText("点右侧去系统设置开启").assertIsDisplayed()
         compose.onNodeWithText("去开启").assertIsDisplayed()
+    }
+
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    @Test fun manualTaskRequiresTextAndTrimsWhitespace() {
+        var result = ""
+        dark {
+            com.infoagent.ui.memos.MemoEditorForm("添加今日待办", "", "", {}, { text, _ -> result = text })
+        }
+        compose.onNodeWithText("提醒时间：未设置").assertIsDisplayed()
+        compose.onNodeWithText("保存").assertIsNotEnabled()
+        compose.onNode(androidx.compose.ui.test.hasSetTextAction()).performTextInput("  带手簿  ")
+        compose.onNodeWithText("保存").performClick()
+        assertEquals("带手簿", result)
+    }
+
+    @Test fun disabledGlassButtonDoesNotRun() {
+        dark { LiquidButton(onClick = { error("disabled") }, enabled = false) { Text("保存中") } }
+        compose.onNodeWithText("保存中").assertIsNotEnabled()
     }
 }

@@ -20,6 +20,7 @@ data class IncomingMessage(
     val isGroup: Boolean = false,
     /** 结构化消息的去重盐（如 #0/#1），让同分钟同内容的多条消息各自保留 */
     val dedupSalt: String = "",
+    val source: String = "notification",
 )
 
 sealed interface IngestResult {
@@ -70,7 +71,7 @@ class MessageRepository(private val db: InfoAgentDatabase) {
                 ts = msg.ts,
                 firstTs = msg.ts,
                 lastTs = msg.ts,
-                source = "notification",
+                source = msg.source,
                 appSource = msg.appSource,
                 dedupKey = dedupKey,
             ),

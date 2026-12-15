@@ -73,7 +73,7 @@ fun AppErrorBar(
                 color = MaterialTheme.colorScheme.onErrorContainer,
             )
             if (actionLabel != null && onAction != null) {
-                androidx.compose.material3.TextButton(
+                LiquidTextButton(
                     onClick = onAction,
                     modifier = Modifier.padding(top = Space.xs),
                 ) {

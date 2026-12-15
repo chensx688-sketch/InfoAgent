@@ -1,5 +1,6 @@
 package com.infoagent.ui.agent
 
+import com.infoagent.ui.design.LiquidTextButton
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -18,7 +19,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -97,7 +97,7 @@ fun BriefRichView(
                 title = "谁在说",
                 subtitle = if (treeMode) "会话 ${lens.topics.size} 个" else "${lens.counters.points} 条要点",
                 action = {
-                    TextButton(onClick = { treeMode = !treeMode }, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp)) {
+                    LiquidTextButton(onClick = { treeMode = !treeMode }, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp)) {
                         Text(
                             if (treeMode) "看卡片" else "看关系图",
                             style = MaterialTheme.typography.labelSmall,
@@ -212,10 +212,10 @@ fun BriefRichView(
                         }
                         if (onVote != null) {
                             Row {
-                                TextButton(onClick = { onVote(index, rec.refs, true) }) {
+                                LiquidTextButton(onClick = { onVote(index, rec.refs, true) }) {
                                     Text("👍 准", style = MaterialTheme.typography.labelSmall)
                                 }
-                                TextButton(onClick = { onVote(index, rec.refs, false) }) {
+                                LiquidTextButton(onClick = { onVote(index, rec.refs, false) }) {
                                     Text("👎 不准", style = MaterialTheme.typography.labelSmall)
                                 }
                             }
@@ -725,12 +725,9 @@ private fun TodoRow(line: com.infoagent.ui.agent.viz.TodoLine) {
  */
 @Composable
 private fun RefChip(refs: List<Long>, onOpenRefs: (List<Long>) -> Unit) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .clickable { onOpenRefs(refs) }
-            .padding(horizontal = 6.dp, vertical = 3.dp),
+    com.infoagent.ui.design.LiquidTextButton(
+        onClick = { onOpenRefs(refs) },
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 4.dp),
     ) {
         Text(
             "看原文",

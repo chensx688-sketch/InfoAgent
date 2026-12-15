@@ -47,10 +47,10 @@ fun GlassSurface(
             listOf(Color.White.copy(alpha = 0.90f), Color(0xCBDDEAFF)),
         )
         strong -> Brush.verticalGradient(
-            listOf(Color(0xB2344256), Color(0x90202B39)),
+            listOf(Color(0x9937373B), Color(0x70202024)),
         )
         else -> Brush.verticalGradient(
-            listOf(Color(0xA8324052), Color(0x84202B39)),
+            listOf(Color(0x88343438), Color(0x661D1D21)),
         )
     }
     val borderBrush = Brush.verticalGradient(

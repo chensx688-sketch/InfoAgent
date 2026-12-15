@@ -1,21 +1,28 @@
 package com.infoagent.ui.nav
 
+import com.infoagent.ui.design.LiquidIconButton
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.material.icons.outlined.DarkMode
+import androidx.compose.material.icons.outlined.LightMode
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalContext
 import com.infoagent.ui.design.Motion
-import androidx.compose.animation.core.tween
+import com.infoagent.ui.theme.ThemeMode
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
-import androidx.compose.material.icons.outlined.EditNote
+import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -56,8 +63,8 @@ import com.infoagent.ui.memos.MemosScreen
 import com.infoagent.ui.messages.MessagesScreen
 
 private val tabs = listOf(
+    DockItem("today", "今日", Icons.Outlined.Home),
     DockItem("messages", "消息", Icons.Outlined.ChatBubbleOutline),
-    DockItem("memos", "备忘", Icons.Outlined.EditNote),
     DockItem("agent", "简报", Icons.Outlined.AutoAwesome),
 )
 
@@ -67,20 +74,22 @@ data class DeepLink(val sliceId: Long, val date: String?, val token: Long = Syst
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun AppNavHost(
-    startRoute: String = "messages",
+    startRoute: String = "today",
     deepLink: DeepLink? = null,
     request: Long = 0,
 ) {
     val settingsVm: com.infoagent.ui.agent.SettingsViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
     // 系统关闭动画/省电/无障碍移除动画时，页面切换直接到位
     val reduceMotion = com.infoagent.ui.design.rememberReduceMotion()
+    val context = LocalContext.current
+    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val nav = rememberNavController()
     val backStack by nav.currentBackStackEntryAsState()
     val route = backStack?.destination?.route.orEmpty()
     val isSettings = route.startsWith("settings")
     val layer = rememberGraphicsLayer()
     val backdrop = remember(layer) { DockBackdrop(layer) }.takeIf {
-        android.os.Build.VERSION.SDK_INT >= 31 && !isSettings && !route.startsWith("agent")
+        android.os.Build.VERSION.SDK_INT >= 31 && !isSettings
     }
 
     val handled = androidx.compose.runtime.saveable.rememberSaveable(startRoute) {
@@ -89,9 +98,9 @@ fun AppNavHost(
     LaunchedEffect(startRoute, request) {
         if (handled.longValue == request) return@LaunchedEffect
         handled.longValue = request
-        if (deepLink == null && (startRoute != "messages" || request > 0)) {
+        if (deepLink == null && (startRoute != "today" || request > 0)) {
             nav.navigate(startRoute) {
-                popUpTo("messages") { saveState = true }
+                popUpTo("today") { saveState = true }
                 launchSingleTop = true
                 restoreState = true
             }
@@ -126,22 +135,33 @@ fun AppNavHost(
                         )
                     },
                     navigationIcon = {
-                        if (isSettings) {
-                            IconButton(onClick = { nav.popBackStack() }) {
+                        if (isSettings || route == "memos") {
+                            LiquidIconButton(onClick = { nav.popBackStack() }) {
                                 Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回")
                             }
                         }
                     },
                     actions = {
                         if (!isSettings) {
-                            com.infoagent.ui.design.GlassPill(
+                            LiquidIconButton(
+                                onClick = {
+                                    ThemeMode.set(context, if (dark) ThemeMode.LIGHT else ThemeMode.DARK)
+                                },
+                            ) {
+                                Icon(
+                                    if (dark) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
+                                    contentDescription = if (dark) "切换到浅色" else "切换到深色",
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
+                            LiquidIconButton(
                                 modifier = Modifier.padding(end = 12.dp).size(46.dp),
                                 onClick = { nav.navigate("settings") { launchSingleTop = true } },
                             ) {
                                 Icon(
                                     Icons.Outlined.Settings,
                                     contentDescription = "设置",
-                                    modifier = Modifier.align(Alignment.Center).size(23.dp),
+                                    modifier = Modifier.size(23.dp),
                                     tint = MaterialTheme.colorScheme.onSurface,
                                 )
                             }
@@ -154,9 +174,11 @@ fun AppNavHost(
                     FloatingGlassDock(
                         items = tabs,
                         backdrop = backdrop,
-                        currentRoute = route,
+                        currentRoute = if (route == "memos") "today" else route,
                         onSelect = { tab ->
-                            nav.navigate(tab.route) {
+                            if (route == "memos" && tab.route == "today") {
+                                nav.popBackStack("today", inclusive = false)
+                            } else if (route.substringBefore('?') != tab.route) nav.navigate(tab.route) {
                                 popUpTo(nav.graph.findStartDestination().id) { saveState = true }
                                 launchSingleTop = true
                                 restoreState = true
@@ -166,7 +188,7 @@ fun AppNavHost(
                 }
             },
         ) { padding ->
-            val underDock = !isSettings && !route.startsWith("agent")
+            val underDock = !isSettings
             val bottom = padding.calculateBottomPadding()
             CompositionLocalProvider(LocalDockInset provides if (underDock) bottom else 0.dp) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -174,25 +196,34 @@ fun AppNavHost(
                         .padding(top = padding.calculateTopPadding(), bottom = if (underDock) 0.dp else bottom)
                         .recordBackdrop(backdrop)) {
                         NavHost(
-                            navController = nav,
-                            startDestination = "messages",
-                            // 顶层默认：Tab 是平级关系，只做纯淡入淡出。
-                            // 页面级交叉淡入必须同长（160/160），否则旧页先消失会露出底层背景；
-                            // 「退出快于进入」只适用于元素级动画。
-                            // 不传这四个参数时 navigation-compose 会回落到 700ms 淡入淡出。
+                            navController = nav, startDestination = "today",
+                            // Match the preview's short directional movement without revealing the theme
+                            // background early. Honor the system's request to turn animation off.
                             enterTransition = {
-                                if (reduceMotion) fadeIn(Motion.snap()) else fadeIn(Motion.pageSwitch)
+                                val direction = directionOf(initialState.destination.route, targetState.destination.route)
+                                if (reduceMotion) EnterTransition.None
+                                else fadeIn(tween(245)) + slideInHorizontally(tween(290)) { direction * it / 12 }
                             },
                             exitTransition = {
-                                if (reduceMotion) fadeOut(Motion.snap()) else fadeOut(Motion.pageSwitch)
+                                val direction = directionOf(initialState.destination.route, targetState.destination.route)
+                                if (reduceMotion) ExitTransition.None
+                                else fadeOut(tween(245)) + slideOutHorizontally(tween(290)) { -direction * it / 18 }
                             },
                             popEnterTransition = {
-                                if (reduceMotion) fadeIn(Motion.snap()) else fadeIn(Motion.pageSwitch)
+                                if (reduceMotion) EnterTransition.None
+                                else fadeIn(tween(245)) + slideInHorizontally(tween(290)) { -it / 12 }
                             },
                             popExitTransition = {
-                                if (reduceMotion) fadeOut(Motion.snap()) else fadeOut(Motion.pageSwitch)
+                                if (reduceMotion) ExitTransition.None
+                                else fadeOut(tween(245)) + slideOutHorizontally(tween(290)) { it / 12 }
                             },
                         ) {
+                            composable("today") {
+                                com.infoagent.ui.today.TodayScreen(
+                                    onMemos = { nav.navigate("memos") { launchSingleTop = true } },
+                                    onCapture = { nav.navigate("settings/capture") { launchSingleTop = true } },
+                                )
+                            }
                             composable("messages") { MessagesScreen() }
                             composable("memos") { MemosScreen() }
                             composable("agent") {
@@ -224,7 +255,7 @@ fun AppNavHost(
                                 // 退出与进入同为 200ms，避免交叉期露底；reduce 时退化为纯淡入淡出。
                                 enterTransition = {
                                     if (reduceMotion) {
-                                        fadeIn(Motion.snap())
+                                        EnterTransition.None
                                     } else {
                                         slideInHorizontally(Motion.pagePushOffset) { it / 8 } +
                                             fadeIn(Motion.pagePush)
@@ -232,7 +263,7 @@ fun AppNavHost(
                                 },
                                 exitTransition = {
                                     if (reduceMotion) {
-                                        fadeOut(Motion.snap())
+                                        ExitTransition.None
                                     } else {
                                         slideOutHorizontally(Motion.pagePushOffset) { -it / 16 } +
                                             fadeOut(Motion.pagePush)
@@ -240,7 +271,7 @@ fun AppNavHost(
                                 },
                                 popEnterTransition = {
                                     if (reduceMotion) {
-                                        fadeIn(Motion.snap())
+                                        EnterTransition.None
                                     } else {
                                         slideInHorizontally(Motion.pagePushOffset) { -it / 16 } +
                                             fadeIn(Motion.pagePush)
@@ -248,7 +279,7 @@ fun AppNavHost(
                                 },
                                 popExitTransition = {
                                     if (reduceMotion) {
-                                        fadeOut(Motion.snap())
+                                        ExitTransition.None
                                     } else {
                                         slideOutHorizontally(Motion.pagePushOffset) { it / 8 } +
                                             fadeOut(Motion.pagePush)
@@ -265,14 +296,22 @@ fun AppNavHost(
     }
 }
 
+private fun directionOf(from: String?, to: String?): Int {
+    fun index(route: String?) = tabs.indexOfFirst { it.route == route?.substringBefore('?') }
+    val target = index(to)
+    return if (target >= 0 && index(from) > target) -1 else 1
+}
+
 private fun titleOf(route: String, section: String?): String = when {
+    route == "today" -> "今日"
     route.startsWith("messages") -> "消息"
     route.startsWith("memos") -> "备忘"
-    route.startsWith("agent") -> "智能助理"
+    route.startsWith("agent") -> "简报与记忆"
     route == "settings" -> "设置"
     route.startsWith("settings/") -> when (section) {
         "model" -> "模型与接口"
-        "capture" -> "采集"
+        "enrich" -> "天气与搜索"
+        "capture" -> "消息采集"
         "brief" -> "简报"
         "cloud" -> "云端更新"
         "data" -> "数据"

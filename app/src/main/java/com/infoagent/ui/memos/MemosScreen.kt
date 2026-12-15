@@ -1,5 +1,10 @@
 package com.infoagent.ui.memos
 
+import androidx.compose.foundation.verticalScroll
+
+import com.infoagent.ui.design.LiquidTextButton
+import com.infoagent.ui.design.LiquidIconButton
+import com.infoagent.ui.design.LiquidButton
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -40,13 +45,11 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -414,15 +417,13 @@ private fun SectionHeader(title: String, subtitle: String, onAdd: () -> Unit) {
             Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             Text(subtitle, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        IconButton(onClick = onAdd) {
-            GlassPill(shape = RoundedCornerShape(14.dp), strong = true) {
-                Icon(
+        LiquidIconButton(onClick = onAdd) {
+            Icon(
                     Icons.Outlined.Add,
                     contentDescription = "添加",
                     tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(6.dp).size(20.dp),
-                )
-            }
+                modifier = Modifier.size(22.dp),
+            )
         }
     }
 }
@@ -561,7 +562,7 @@ private fun MemoRow(
                 )
             }
             Box {
-                IconButton(onClick = { menu = true }) { Text("⋮", style = MaterialTheme.typography.titleMedium) }
+                LiquidIconButton(onClick = { menu = true }) { Text("⋮", style = MaterialTheme.typography.titleMedium) }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     if (item.sourceMsgId != null) {
                         DropdownMenuItem(text = { Text("查看原消息") }, onClick = { menu = false; onSource() })
@@ -614,45 +615,64 @@ private fun SourceChip(app: String, conv: String, onSource: () -> Unit) {
 }
 
 @Composable
-private fun MemoEditorDialog(
+internal fun MemoEditorDialog(
     title: String,
     text: String,
     time: String,
     onDismiss: () -> Unit,
     onConfirm: (String, String) -> Unit,
 ) {
-    var textValue by remember { mutableStateOf(text) }
-    var timeValue by remember { mutableStateOf(time) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = {
-            Column {
-                OutlinedTextField(
-                    value = textValue,
-                    onValueChange = { textValue = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("内容") },
-                    placeholder = { Text("例如：健身 45 分钟") },
-                    maxLines = 3,
-                )
-                Spacer(Modifier.height(8.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    com.infoagent.ui.util.TimeField(
-                        label = "提醒时间",
-                        value = timeValue,
-                        onChange = { timeValue = it },
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (timeValue.isNotBlank()) {
-                        TextButton(onClick = { timeValue = "" }) { Text("清除") }
-                    }
-                }
+    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
+        var visible by remember { mutableStateOf(false) }
+        androidx.compose.runtime.LaunchedEffect(Unit) { visible = true }
+        val progress by animateFloatAsState(if (visible) 1f else 0f,
+            spring(dampingRatio = 0.85f, stiffness = 480f), label = "editorEnter")
+        androidx.compose.material3.Surface(
+            modifier = Modifier.fillMaxWidth().graphicsLayer {
+                alpha = progress.coerceIn(0f, 1f)
+                scaleX = 0.94f + 0.06f * progress
+                scaleY = scaleX
+                translationY = (1f - progress) * 18.dp.toPx()
+            },
+            shape = RoundedCornerShape(26.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+        ) {
+            MemoEditorForm(title, text, time, onDismiss, onConfirm)
+        }
+    }
+}
+
+@Composable
+internal fun MemoEditorForm(
+    title: String, text: String, time: String,
+    onDismiss: () -> Unit, onConfirm: (String, String) -> Unit,
+) {
+    var textValue by rememberSaveable { mutableStateOf(text) }
+    var timeValue by rememberSaveable { mutableStateOf(time) }
+    Column(Modifier.fillMaxWidth().verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(20.dp)) {
+        Text(title, style = MaterialTheme.typography.titleLarge)
+        Spacer(Modifier.height(16.dp))
+        OutlinedTextField(
+            value = textValue, onValueChange = { textValue = it },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("内容") }, placeholder = { Text("例如，整理测量数据") }, maxLines = 3,
+        )
+        Spacer(Modifier.height(12.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            com.infoagent.ui.util.TimeField(
+                label = "提醒时间", value = timeValue,
+                onChange = { timeValue = it }, modifier = Modifier.weight(1f),
+            )
+            if (timeValue.isNotBlank()) LiquidTextButton(onClick = { timeValue = "" }) { Text("清除") }
+        }
+        Spacer(Modifier.height(16.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = androidx.compose.foundation.layout.Arrangement.End) {
+            LiquidTextButton(onClick = onDismiss) { Text("取消") }
+            LiquidButton(enabled = textValue.isNotBlank(), onClick = { onConfirm(textValue.trim(), timeValue) }) {
+                Text("保存")
             }
-        },
-        confirmButton = { TextButton(onClick = { onConfirm(textValue, timeValue) }) { Text("保存") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
-    )
+        }
+    }
 }
 
 /** 不带「+」的段标题：长期记忆是 AI 生成的，不该让用户手动加 */
@@ -722,7 +742,7 @@ private fun MemoryRow(
             )
         }
         Box {
-            IconButton(onClick = { menu = true }, modifier = Modifier.size(28.dp)) {
+            LiquidIconButton(onClick = { menu = true }, modifier = Modifier.size(28.dp)) {
                 Text("⋯", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
