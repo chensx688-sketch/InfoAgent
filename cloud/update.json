@@ -1,15 +1,15 @@
 {
-  "versionCode": 50,
-  "versionName": "1.9.0",
-  "apkUrl": "https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.9.0/app-release.apk",
+  "versionCode": 51,
+  "versionName": "1.10.0",
+  "apkUrl": "https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.0/app-release.apk",
   "apkUrls": [
-    "https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.9.0/app-release.apk",
-    "https://ghfast.top/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.9.0/app-release.apk",
-    "https://gh-proxy.com/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.9.0/app-release.apk",
-    "https://ghproxy.net/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.9.0/app-release.apk"
+    "https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.0/app-release.apk",
+    "https://ghfast.top/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.0/app-release.apk",
+    "https://gh-proxy.com/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.0/app-release.apk",
+    "https://ghproxy.net/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.0/app-release.apk"
   ],
-  "sha256": "0bb608d3fb84fe7641a8b93f4af6eea4aaffc52740b35b2dc54457156ac4564a",
-  "notes": "1.9.0：窗口主题/浅色文字、自动整理过滤静音与噪声并排提醒、引导页玻璃重做、浅色玻璃修补。原证书签名，可覆盖 1.81。",
+  "sha256": "499376503b0d68f8d49a4d5a823e71546f970354c56e9f8d313c071f77d49860",
+  "notes": "1.10.0：自动整理改用进度表（DB v14，修复重复整理）、密钥绑定服务地址、设置页模型连接自检、简报读取失败可见、提醒按最新状态同步、界面收口。原证书签名，可覆盖 1.9.0。",
   "minSdk": 26,
   "keyChange": false
 }
