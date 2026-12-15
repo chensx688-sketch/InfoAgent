@@ -50,6 +50,16 @@ interface MessageDao {
     @Query("UPDATE wechat_message SET archived = 1 WHERE id = :id")
     suspend fun markArchived(id: Long)
 
+    @Query("UPDATE wechat_message SET archived = 0 WHERE id = :id")
+    suspend fun undoArchive(id: Long)
+
+    @Query(
+        "SELECT m.* FROM wechat_message m WHERE m.ts >= :since AND m.ts < :until " +
+            "AND NOT EXISTS (SELECT 1 FROM conversation c WHERE c.peer_id = m.peer_id AND c.muted = 1) " +
+            "ORDER BY m.ts DESC, m.id DESC",
+    )
+    fun observeInbox(since: Long, until: Long): Flow<List<WechatMessageEntity>>
+
     /**
      * 会话消息分页：**取最新 N 条**（limit 从 300 递增到 3000），再按时间升序返回。
      * 旧实现是 `ORDER BY ts ASC LIMIT :limit`——拿到的是最旧的 N 条，
@@ -234,6 +244,12 @@ interface MessageDao {
 
     @Query("SELECT value FROM watch_rule WHERE rule_type = 'PEER' AND action = 'FOCUS'")
     suspend fun focusPeers(): List<String>
+
+    @Query("SELECT value FROM watch_rule WHERE rule_type = 'PEER' AND action = 'FOCUS'")
+    fun observeFocusPeers(): Flow<List<String>>
+
+    @Query("SELECT peer_id FROM conversation WHERE is_group = 1")
+    suspend fun groupPeerIds(): List<String>
 
     /** R5：关注会话真正落库（此前 watch_rule 只有读没有写） */
     @Insert

@@ -3,7 +3,6 @@ package com.infoagent.agent
 import android.database.sqlite.SQLiteException
 import androidx.room.withTransaction
 import com.infoagent.agent.model.AutoMemoItem
-import com.infoagent.capture.NoiseFilter
 import com.infoagent.data.db.AgentTraceEntity
 import com.infoagent.data.db.AutoMemoJobEntity
 import com.infoagent.data.db.InfoAgentDatabase
@@ -292,7 +291,7 @@ class AutoMemoPipeline(
         while (cursor < end) {
             val page = db.messageDao().autoMemoCandidates(cursor, end, sinceTs, PAGE_SIZE)
             for (message in page) {
-                if (NoiseFilter.isNoise(message.peerName, message.content)) continue
+                if (!com.infoagent.capture.Attention.canSummarize(message)) continue
                 candidates.add(message)
                 // 到达上限后不能跳到页尾，余下的有效消息还未发送。
                 if (candidates.size == limit) return Batch(candidates, message.id, start)
@@ -329,7 +328,7 @@ class AutoMemoPipeline(
                 continue
             }
             val sources = item.sourceMsgIds.distinct().mapNotNull { byId[it] }
-            val sourceMsg = sources.firstOrNull()
+            val sourceMsg = sources.firstOrNull() ?: continue
             val memoId = db.memoDao().insert(
                 MemoItemEntity(
                     kind = "TEMP",
@@ -338,9 +337,9 @@ class AutoMemoPipeline(
                     cycleDate = today,
                     assignedTime = due,
                     origin = "AI",
-                    sourceApp = sourceMsg?.appSource,
-                    sourceConv = sourceMsg?.peerName,
-                    sourceMsgId = sourceMsg?.id,
+                    sourceApp = sourceMsg.appSource,
+                    sourceConv = sourceMsg.peerName,
+                    sourceMsgId = sourceMsg.id,
                     createdAt = clock(),
                     updatedAt = clock(),
                 ),

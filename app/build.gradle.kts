@@ -35,8 +35,8 @@ android {
         applicationId = "com.infoagent"
         minSdk = 26
         targetSdk = 35
-        versionCode = 54
-        versionName = "1.10.3"
+        versionCode = 55
+        versionName = "1.10.4"
         vectorDrawables { useSupportLibrary = true }
     }
 
@@ -46,6 +46,10 @@ android {
             // D5：不返回默认值，避免「框架调用没接线」被静默掩盖
             isReturnDefaultValues = false
             all { test ->
+                // CI runners share IPs and repo1 can rate-limit instrumented Android jars.
+                if (System.getenv("GITHUB_ACTIONS") == "true") {
+                    test.systemProperty("robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2")
+                }
                 // Windows 本地开发机的一个已知坑（CI 的 Linux 不受影响）：
                 // Robolectric 的 native SQLite 会在 finalizer 里对已释放的连接再 close 一次，
                 // 触发 EXCEPTION_ACCESS_VIOLATION，直接崩掉测试 JVM（Java 侧 catch 不到）。

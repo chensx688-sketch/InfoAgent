@@ -1,5 +1,9 @@
 package com.infoagent.ui.agent
 
+import com.infoagent.ui.design.LiquidTextButton
+import com.infoagent.ui.design.LiquidButton
+import com.infoagent.ui.design.LiquidOutlinedButton
+import com.infoagent.ui.design.LiquidFilterChip
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -9,14 +13,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -161,7 +161,7 @@ internal fun CloudSettingsSection(context: android.content.Context) {
         modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
     )
     Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        TextButton(enabled = !busy, onClick = {
+        LiquidTextButton(enabled = !busy, onClick = {
             settings.setUpdaterToken(updaterToken)
             hint = if (updaterToken.isBlank()) "已清空更新令牌（仓库私有后无法更新）" else "更新令牌已保存"
         }) { Text("保存令牌") }
@@ -181,12 +181,12 @@ internal fun CloudSettingsSection(context: android.content.Context) {
     )
 
     Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-        Button(enabled = !busy, onClick = {
+        LiquidButton(enabled = !busy, onClick = {
             persist()
             hint = "已保存"
         }) { Text("保存") }
         Spacer(Modifier.width(10.dp))
-        OutlinedButton(enabled = !busy, onClick = {
+        LiquidOutlinedButton(enabled = !busy, onClick = {
             persist()
             scope.launch {
                 busy = true
@@ -235,7 +235,7 @@ internal fun CloudSettingsSection(context: android.content.Context) {
     available?.let { info ->
         // 已经下好且校验过（切页/重启后回来）→ 直接装，不必重下 13MB
         pending?.let { file ->
-            Button(
+            LiquidButton(
                 enabled = !busy,
                 onClick = {
                     when (val r = updater.install(file)) {
@@ -250,7 +250,7 @@ internal fun CloudSettingsSection(context: android.content.Context) {
                 modifier = Modifier.padding(top = 8.dp),
             ) { Text("安装已下载的 ${info.versionName}") }
         }
-        Button(
+        LiquidButton(
             enabled = !busy,
             onClick = {
                 scope.launch {
@@ -302,7 +302,7 @@ internal fun CloudSettingsSection(context: android.content.Context) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 2.dp),
             )
-            OutlinedButton(
+            LiquidOutlinedButton(
                 enabled = !busy,
                 onClick = { updater.openReleasePage(info.apkUrls.first()) },
                 modifier = Modifier.padding(top = 6.dp),
@@ -327,9 +327,9 @@ internal fun CloudSettingsSection(context: android.content.Context) {
     )
 
     Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilterChip(selected = mode == ReportMode.NONE, onClick = { mode = ReportMode.NONE }, label = { Text("关闭") })
-        FilterChip(selected = mode == ReportMode.WEBHOOK, onClick = { mode = ReportMode.WEBHOOK }, label = { Text("Webhook") })
-        FilterChip(selected = mode == ReportMode.GIST, onClick = { mode = ReportMode.GIST }, label = { Text("Gist") })
+        LiquidFilterChip(selected = mode == ReportMode.NONE, onClick = { mode = ReportMode.NONE }, label = { Text("关闭") })
+        LiquidFilterChip(selected = mode == ReportMode.WEBHOOK, onClick = { mode = ReportMode.WEBHOOK }, label = { Text("Webhook") })
+        LiquidFilterChip(selected = mode == ReportMode.GIST, onClick = { mode = ReportMode.GIST }, label = { Text("Gist") })
     }
 
     if (mode == ReportMode.WEBHOOK) {
@@ -361,7 +361,7 @@ internal fun CloudSettingsSection(context: android.content.Context) {
             modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
         )
         Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Button(enabled = !busy, onClick = {
+            LiquidButton(enabled = !busy, onClick = {
                 persist()
                 scope.launch {
                     busy = true

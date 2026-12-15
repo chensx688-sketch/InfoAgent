@@ -1,5 +1,8 @@
 package com.infoagent.ui.agent
 
+import com.infoagent.ui.design.LiquidTextButton
+import com.infoagent.ui.design.LiquidIconButton
+import com.infoagent.ui.design.LiquidButton
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -29,13 +32,10 @@ import androidx.compose.material.icons.filled.ArrowForward
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
-import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -145,13 +145,16 @@ fun TimelineTab(
                     null
                 },
             )
-            Text(
-                "今日剩余 手动 ${usage.manualRemaining} 次 / 自动 ${usage.briefRemaining} 次"
-                    + " · 今日成本 ≈ ${"%.4f".format(usage.todayCost)}",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
-            )
+            var showUsage by rememberSaveable { mutableStateOf(false) }
+            if (date == com.infoagent.data.util.DayBoundary.today()) {
+                Text(
+                    if (showUsage) "手动剩 ${usage.manualRemaining} 次 · 自动剩 ${usage.briefRemaining} 次 · 估算成本 ${"%.4f".format(usage.todayCost)}"
+                    else "查看今日用量 ›",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.clickable { showUsage = !showUsage }.padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+            }
             error?.let {
                 com.infoagent.ui.design.AppErrorBar(
                     message = it,
@@ -191,7 +194,7 @@ fun TimelineTab(
                     state = listState,
                     modifier = Modifier.weight(1f),
                     // 底部留出悬浮条的高度，最后一条不会被挡
-                    contentPadding = PaddingValues(start = 12.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
+                    contentPadding = PaddingValues(start = 12.dp, end = 16.dp, top = 8.dp, bottom = com.infoagent.ui.design.LocalDockInset.current + 12.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     if (generating) {
@@ -378,7 +381,7 @@ private fun SliceRow(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error,
                     )
-                    TextButton(onClick = onRetry, modifier = Modifier.padding(start = 0.dp)) { Text("重试") }
+                    LiquidTextButton(onClick = onRetry, modifier = Modifier.padding(start = 0.dp)) { Text("重试") }
                 }
                 if (ok && brief != null) {
                     // 新版可视化：树状图（谁在说）→ 时间带（什么时候）→ 曲线图（节奏）→ 行动
@@ -397,7 +400,7 @@ private fun SliceRow(
                         color = MaterialTheme.colorScheme.error,
                     )
                     // P3-8④：解析失败但 state=OK 时也要能重试
-                    TextButton(onClick = onRetry, modifier = Modifier.padding(start = 0.dp)) { Text("重试") }
+                    LiquidTextButton(onClick = onRetry, modifier = Modifier.padding(start = 0.dp)) { Text("重试") }
                 }
             }
         }
@@ -413,21 +416,11 @@ private fun AppendBar(
     onAppend: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val interaction = remember { MutableInteractionSource() }
-    Surface(
-        modifier = modifier
-            .padding(horizontal = 24.dp, vertical = 8.dp)
-            .fillMaxWidth()
-            .pressScale(interaction)
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                enabled = !generating,
-                onClick = onAppend,
-            ),
-        shape = com.infoagent.ui.design.Radius.pill,
-        color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.96f),
-        shadowElevation = 4.dp,
+    com.infoagent.ui.design.LiquidButton(
+        modifier = modifier.padding(horizontal = 24.dp, vertical = 8.dp).fillMaxWidth(),
+        contentPadding = PaddingValues(0.dp),
+        enabled = !generating,
+        onClick = onAppend,
     ) {
         Row(
             Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
@@ -489,7 +482,7 @@ private fun DateHeader(
         Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconButton(onClick = onPrev) { Icon(Icons.Filled.ArrowBack, contentDescription = "前一天") }
+        LiquidIconButton(onClick = onPrev) { Icon(Icons.Filled.ArrowBack, contentDescription = "前一天") }
         Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
                 "$label · ${date.substring(5).replace("-", "月")}日",
@@ -503,7 +496,7 @@ private fun DateHeader(
                 Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        IconButton(
+        LiquidIconButton(
             onClick = onNext,
             enabled = date < today,
         ) { Icon(Icons.Filled.ArrowForward, contentDescription = "后一天") }
@@ -519,7 +512,7 @@ private fun EmptyDay(isToday: Boolean, autoTimes: String, onAppend: () -> Unit) 
         modifier = Modifier.fillMaxSize(),
         action = if (isToday) {
             {
-                Button(onClick = onAppend) {
+                LiquidButton(onClick = onAppend) {
                     Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("生成简报")
@@ -599,9 +592,9 @@ private fun FreshnessStrip(
                 )
             }
             if (!freshness.listenerOn) {
-                TextButton(onClick = onGrant) { Text("去开启", style = MaterialTheme.typography.labelSmall) }
+                LiquidTextButton(onClick = onGrant) { Text("去开启", style = MaterialTheme.typography.labelSmall) }
             } else if (!freshness.connected) {
-                TextButton(onClick = onReconnect) { Text("重新连接", style = MaterialTheme.typography.labelSmall) }
+                LiquidTextButton(onClick = onReconnect) { Text("重新连接", style = MaterialTheme.typography.labelSmall) }
             }
         }
     }

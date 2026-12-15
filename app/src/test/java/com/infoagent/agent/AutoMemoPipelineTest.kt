@@ -425,6 +425,15 @@ class AutoMemoPipelineTest {
             db.memoDao().byId(upcoming)?.assignedTime,
         )
     }
+
+    @Test fun missingOrForeignSourcesNeverCreateTasks() = runBlocking {
+        db = InfoAgentDatabase.build(context, "automemo-no-evidence.db")
+        seedTwoMessages()
+        val client = FakeClient("""{"items":[{"title":"无来源","source_msg_ids":[]},{"title":"错误来源","source_msg_ids":[99999]}]}""")
+        pipeline(client).run()
+        assertEquals(1, client.calls)
+        assertTrue(db.memoDao().list("2026-11-04", "TEMP").isEmpty())
+    }
 }
 
 
