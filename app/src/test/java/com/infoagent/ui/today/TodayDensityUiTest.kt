@@ -9,6 +9,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.Density
 import com.infoagent.InfoAgentAppUi
 import com.infoagent.data.db.ConversationEntity
@@ -36,9 +37,13 @@ class TodayDensityUiTest {
         val day = DayBoundary.today()
         val now = System.currentTimeMillis()
         val important = "实训地点改到二号楼 302，记得带尺子。"
+        val evidence = "QQ synthetic source: submit the fieldwork notebook"
         runBlocking {
+            val anchor = db.messageDao().insert(WechatMessageEntity(peerId = "fixture-qq", peerName = "QQ fixture",
+                direction = "IN", msgType = "text", content = evidence, appSource = "qq", ts = now,
+                firstTs = now, lastTs = now, dedupKey = "fixture-qq-original"))
             db.memoDao().insert(MemoItemEntity(kind = "TEMP", cycleDate = day, text = "提交实训测量手簿",
-                sortOrder = 0, assignedTime = now, sourceApp = "qq", sourceMsgId = 100L,
+                sortOrder = 0, assignedTime = now, sourceApp = "qq", sourceMsgId = anchor,
                 origin = "AI", createdAt = now, updatedAt = now))
             repeat(8) { i ->
                 db.memoDao().insert(MemoItemEntity(kind = "TEMP", cycleDate = day, text = "稍后待办 $i",
@@ -66,5 +71,8 @@ class TodayDensityUiTest {
         compose.onNodeWithContentDescription("添加待办").assertIsDisplayed()
         compose.onNodeWithText("AI 整理 · QQ · 查看原话").assertIsDisplayed()
         compose.onNodeWithText(important).assertIsDisplayed()
+        compose.onNodeWithText("AI 整理 · QQ · 查看原话").performClick()
+        compose.waitUntil(15_000) { compose.onAllNodes(hasText(evidence)).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText(evidence).assertIsDisplayed()
     }
 }
