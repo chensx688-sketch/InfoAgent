@@ -137,4 +137,42 @@ class BriefDurablePlanStoreTest {
             db.close()
         }
     }
+
+    @Test fun healthDistinguishesPendingUnclaimedEmptyAndFailedWithoutMutatingPlans() = runBlocking {
+        val db = InfoAgentDatabase.build(context, "durable-brief-health.db")
+        try {
+            assertEquals(listOf(storeHealth("NOT_REGISTERED"), storeHealth("NOT_REGISTERED"), storeHealth("NOT_REGISTERED")),
+                store.health(db, original, start).slots.map { it.phase })
+            val slot = store.reconcile(db, { start }, { original }).first()
+            val expected = slot.expectedAt
+            assertEquals(expected, store.health(db, original, start).nextPlanAt)
+            suspend fun evening(now: Long) = store.health(db, original, now).slots.single { it.slot.window == "EVENING" }
+            assertEquals(storeHealth("PLANNED"), evening(start).phase)
+            val dueNow = expected + 1000
+            assertEquals(storeHealth("DUE_UNCLAIMED"), evening(dueNow).phase)
+            val claim = requireNotNull(store.claim(db, slot.id, "EVENING", requireNotNull(slot.reason), "health-worker", { dueNow }, { original }))
+            assertEquals(storeHealth("RUNNING_UNCONFIRMED"), evening(dueNow).phase)
+            assertTrue(store.updateClaim(db, claim, "NO_CONTENT", null, "没有新消息，保留待办供今日页查看", { dueNow }, { original }))
+            assertEquals(storeHealth("NO_CONTENT"), evening(dueNow).phase)
+            assertEquals(dueNow, evening(dueNow).completedAt)
+            val morningAt = ZonedDateTime.parse("2026-11-04T10:00:00+08:00").toInstant().toEpochMilli()
+            db.scheduleDao().insertScheduledRun(ScheduledRunEntity(
+                kind = "BRIEF_MORNING", expectedAt = morningAt, state = "MISSED",
+                reason = "今日调用额度已用完", updatedAt = dueNow, firedAt = dueNow,
+            ))
+            assertEquals(storeHealth("BUDGET"), store.health(db, original, dueNow).slots.first().phase)
+            assertEquals("NO_CONTENT", db.scheduleDao().scheduledRun(slot.id)?.state)
+        } finally {
+            db.close()
+        }
+    }
+
+    private fun storeHealth(value: String) = BriefDurablePlanStore.HealthPhase.valueOf(value)
+
+    @Test fun onlyExplicitSuccessfulEmptyIsNotAScheduleFailure() {
+        assertEquals("NO_CONTENT", briefTerminalWithoutOutput("SKIPPED", "没有新消息，保留待办供今日页查看"))
+        assertEquals("NO_CONTENT", briefTerminalWithoutOutput("SKIPPED", "本段收到 4 条，没有筛出需要处理或关注的消息"))
+        assertEquals("MISSED", briefTerminalWithoutOutput("SKIPPED", "还没有配置 API（设置里填写接口地址与 Key）"))
+        assertEquals("MISSED", briefTerminalWithoutOutput("FAILED", "没有新消息，保留待办供今日页查看"))
+    }
 }

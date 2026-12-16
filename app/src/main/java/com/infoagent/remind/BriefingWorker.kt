@@ -57,8 +57,8 @@ class BriefingWorker(context: Context, params: WorkerParameters) : CoroutineWork
         val ticket = inputData.getString(PLAN_TICKET)
         if (exactId == null) {
             // Existing periodic work is a registry wake, never a historical ticket.
-            if (!catchUp && BriefingScheduler.SLOTS.any { it.window == window }) BriefingScheduler.wake(applicationContext)
-            return Result.success()
+            if (catchUp || BriefingScheduler.SLOTS.none { it.window == window }) return Result.success()
+            return if (BriefingScheduler.wakeAndWait(applicationContext)) Result.success() else Result.retry()
         }
         // Legacy recovery requests do not carry a ticket. Never infer their original slot.
         if (ticket == null) return Result.success()
@@ -72,7 +72,7 @@ class BriefingWorker(context: Context, params: WorkerParameters) : CoroutineWork
         if (row.expectedAt > now) return if (runAttemptCount + 1 < MAX_ATTEMPTS) Result.retry() else Result.success()
 
         // Maintain following slots even when this request turns out stale or another worker wins.
-        BriefingScheduler.wake(applicationContext)
+        BriefingScheduler.wakeAndWait(applicationContext)
         val owner = "brief-" + java.util.UUID.randomUUID()
         return AgentLockGuard.withLock(db, owner, AgentLockGuard.BRIEF) {
             try {
@@ -164,13 +164,21 @@ class BriefingWorker(context: Context, params: WorkerParameters) : CoroutineWork
         if (run.sliceId > 0 && shouldRetry(run.state, run.permanent, runAttemptCount, client.ambiguousOutcome)) {
             if (finish(BriefDurablePlanStore.RETRY, run.sliceId, null)) return Result.retry()
         }
-        finish("MISSED", run.sliceId.takeIf { it > 0 }, run.error)
+        finish(briefTerminalWithoutOutput(run.state, run.error), run.sliceId.takeIf { it > 0 }, run.error)
         return Result.success()
     }
 
     private fun clockText(ts: Long, zone: ZoneId): String =
         ZonedDateTime.ofInstant(Instant.ofEpochMilli(ts), zone).toLocalTime().toString().take(5)
 }
+
+/** Empty, successfully evaluated inputs are not a scheduling failure. */
+internal fun briefTerminalWithoutOutput(state: String, reason: String?): String =
+    if (state == "SKIPPED" && isNoBriefContentReason(reason)) "NO_CONTENT" else "MISSED"
+
+internal fun isNoBriefContentReason(reason: String?): Boolean =
+    reason == "没有新消息，保留待办供今日页查看" ||
+        reason?.matches(Regex("""本段收到 \d+ 条，没有筛出需要处理或关注的消息""")) == true
 
 internal class ObsoleteBriefTicket : CancellationException("scheduled brief no longer current")
 

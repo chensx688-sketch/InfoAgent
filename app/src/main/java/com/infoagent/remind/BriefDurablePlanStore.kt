@@ -23,6 +23,57 @@ internal object BriefDurablePlanStore {
         internal val attemptToken: String, internal val retryToken: String,
     )
 
+    /** Health is a read-only projection of Room evidence, not a guarantee of OS execution. */
+    enum class HealthPhase {
+        NOT_REGISTERED, PLANNED, DUE_UNCLAIMED, RUNNING_UNCONFIRMED, RETRY,
+        GENERATED, GENERATED_LATE, NO_CONTENT, MODEL_CONFIG, BUDGET, FAILED, AMBIGUOUS,
+    }
+
+    data class SlotHealth(
+        val slot: BriefingScheduler.Slot, val expectedAt: Long?, val completedAt: Long?, val phase: HealthPhase,
+    )
+
+    data class Health(val nextPlanAt: Long?, val slots: List<SlotHealth>)
+
+    suspend fun health(db: InfoAgentDatabase, snapshot: Snapshot, now: Long): Health = db.withTransaction {
+        val dao = db.scheduleDao()
+        val prefix = planPrefix(snapshot)
+        val ownerPrefix = "claimed:${prefix.removePrefix("plan:")}"
+        val date = Instant.ofEpochMilli(now).atZone(snapshot.zone).toLocalDate()
+        val next = dao.durableBriefPlans().firstOrNull { row ->
+            row.expectedAt > now && row.reason?.startsWith(prefix) == true &&
+                dao.exactBriefSlotRows(requireNotNull(row.kind), row.expectedAt).singleOrNull()?.id == row.id
+        }
+        Health(next?.expectedAt, snapshot.slots.map { slot ->
+            val at = date.atTime(slot.hour, slot.minute).atZone(snapshot.zone).toInstant().toEpochMilli()
+            val matches = dao.exactBriefSlotRows("BRIEF_${slot.window}", at)
+            val row = matches.singleOrNull()
+            val phase = when {
+                matches.size > 1 -> HealthPhase.AMBIGUOUS
+                row == null -> HealthPhase.NOT_REGISTERED
+                row.state == PLANNED && row.reason?.startsWith(prefix) == true ->
+                    if (at > now) HealthPhase.PLANNED else HealthPhase.DUE_UNCLAIMED
+                row.state == RUNNING && row.reason?.startsWith(ownerPrefix) == true ->
+                    HealthPhase.RUNNING_UNCONFIRMED
+                row.state == RETRY && row.reason?.startsWith(ownerPrefix) == true -> HealthPhase.RETRY
+                row.state == "FIRED" -> HealthPhase.GENERATED
+                row.state == "DEGRADED" -> HealthPhase.GENERATED_LATE
+                row.state == "NO_CONTENT" || (row.state == "MISSED" && isNoBriefContentReason(row.reason)) ->
+                    HealthPhase.NO_CONTENT
+                row.state == "MISSED" && row.reason?.let {
+                    "配置 API" in it || "API Key" in it || "凭证" in it
+                } == true -> HealthPhase.MODEL_CONFIG
+                row.state == "MISSED" && row.reason?.let {
+                    "额度" in it || "预算" in it
+                } == true -> HealthPhase.BUDGET
+                row.state == "MISSED" -> HealthPhase.FAILED
+                row.state == RETIRED || row.state == EXPIRED || row.state == PLANNED -> HealthPhase.NOT_REGISTERED
+                else -> HealthPhase.AMBIGUOUS
+            }
+            SlotHealth(slot, row?.expectedAt, row?.firedAt, phase)
+        })
+    }
+
     /**
      * Read config and time after entering Room. Register only future slots and return current-generation
      * unclaimed plans (including recoverable due rows). Legacy/owned rows are not offered as recovery.
@@ -136,7 +187,7 @@ internal object BriefDurablePlanStore {
         state: String, sliceId: Long?, terminalReason: String?,
         nowProvider: () -> Long, snapshotProvider: () -> Snapshot,
     ): Boolean = db.withTransaction {
-        require(state in setOf(RETRY, "FIRED", "DEGRADED", "MISSED"))
+        require(state in setOf(RETRY, "FIRED", "DEGRADED", "MISSED", "NO_CONTENT"))
         val now = nowProvider()
         if (planPrefix(snapshotProvider()) != planPrefix(claim.snapshot)) return@withTransaction false
         val row = db.scheduleDao().scheduledRun(claim.row.id) ?: return@withTransaction false

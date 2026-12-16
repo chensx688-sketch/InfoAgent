@@ -8,6 +8,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.workDataOf
+import androidx.work.await
 import com.infoagent.data.db.InfoAgentDatabase
 import java.time.Duration
 import java.time.Instant
@@ -75,42 +76,50 @@ object BriefingScheduler {
 
     internal fun wake(context: Context, ensurePeriodic: Boolean = false) {
         val app = context.applicationContext
-        coordinator.launch {
-            scheduleLock.withLock {
-                val manager = try {
-                    WorkManager.getInstance(app)
-                } catch (e: Exception) {
-                    Log.w("BriefingScheduler", "WorkManager 不可用", e)
-                    return@withLock
+        coordinator.launch { wakeAndWait(app, ensurePeriodic) }
+    }
+
+    /** Workers and broadcasts must keep their OS-owned execution alive until the handoff is persisted. */
+    internal suspend fun wakeAndWait(context: Context, ensurePeriodic: Boolean = false): Boolean {
+        val app = context.applicationContext
+        return scheduleLock.withLock {
+            val manager = try {
+                WorkManager.getInstance(app)
+            } catch (e: Exception) {
+                Log.w("BriefingScheduler", "WorkManager 不可用", e)
+                return@withLock false
+            }
+            var ticksOk = true
+            if (ensurePeriodic) try {
+                installTicks(app, manager)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                ticksOk = false
+                Log.w("BriefingScheduler", "恢复简报周期检查失败", e)
+            }
+            try {
+                dispatchDurable(InfoAgentDatabase.get(app), System::currentTimeMillis, { snapshot(app) }) { plan ->
+                    val request = OneTimeWorkRequestBuilder<BriefingWorker>()
+                        .setInitialDelay(plan.delayMs, TimeUnit.MILLISECONDS)
+                        .setInputData(workDataOf(
+                            "window" to plan.window, "catchup" to plan.recovery,
+                            BriefingWorker.SCHEDULED_ID to plan.id, BriefingWorker.PLAN_TICKET to plan.ticket,
+                        )).build()
+                    manager.enqueueUniqueWork(plan.uniqueName, ExistingWorkPolicy.KEEP, request).await()
                 }
-                if (ensurePeriodic) try {
-                    installTicks(app, manager)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    Log.w("BriefingScheduler", "恢复简报周期检查失败", e)
-                }
-                try {
-                    dispatchDurable(InfoAgentDatabase.get(app), System::currentTimeMillis, { snapshot(app) }) { plan ->
-                        val request = OneTimeWorkRequestBuilder<BriefingWorker>()
-                            .setInitialDelay(plan.delayMs, TimeUnit.MILLISECONDS)
-                            .setInputData(workDataOf(
-                                "window" to plan.window, "catchup" to plan.recovery,
-                                BriefingWorker.SCHEDULED_ID to plan.id, BriefingWorker.PLAN_TICKET to plan.ticket,
-                            )).build()
-                        manager.enqueueUniqueWork(plan.uniqueName, ExistingWorkPolicy.KEEP, request)
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    // The Room plans persist even if WorkManager submission failed.
-                    Log.w("BriefingScheduler", "恢复简报档期失败", e)
-                }
+                ticksOk
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Room rows survive a rejected handoff and can be reconciled later.
+                Log.w("BriefingScheduler", "恢复简报档期失败", e)
+                false
             }
         }
     }
 
-    private fun installTicks(context: Context, manager: WorkManager) {
+    private suspend fun installTicks(context: Context, manager: WorkManager) {
         val snapshot = snapshot(context)
         val now = Instant.ofEpochMilli(System.currentTimeMillis()).atZone(snapshot.zone)
         val fingerprint = snapshot.slots.joinToString("|") { it.window + ":" + it.hour + ":" + it.minute } +
@@ -124,7 +133,7 @@ object BriefingScheduler {
                 .setInitialDelay(delay, TimeUnit.MILLISECONDS)
                 .setInputData(workDataOf("window" to slot.window))
                 .build()
-            manager.enqueueUniquePeriodicWork("briefing_" + slot.window, policy, request)
+            manager.enqueueUniquePeriodicWork("briefing_" + slot.window, policy, request).await()
         }
         if (changed) prefs.edit().putString("fingerprint", fingerprint).apply()
     }
