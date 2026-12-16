@@ -6,6 +6,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.infoagent.data.db.ConversationEntity
 import com.infoagent.data.db.InfoAgentDatabase
 import com.infoagent.data.db.MemoItemEntity
+import com.infoagent.data.db.WatchRuleEntity
 import com.infoagent.data.db.WechatMessageEntity
 import com.infoagent.data.repo.IncomingMessage
 import com.infoagent.data.repo.MessageRepository
@@ -649,5 +650,25 @@ class AutoMemoPipelineTest {
         assertEquals(unknown, db.agentDao().autoMemoProgress())
         assertEquals(setOf(forged, unknown), db.messageDao().byIds(listOf(forged, unknown)).map { it.id }.toSet())
         assertTrue(db.memoDao().list("2026-11-04", "TEMP").isEmpty())
+    }
+
+    @Test
+    fun ignoredChatsAreOmittedBeforeSendingAndNewIgnorePreventsSavingTheProposal() = runBlocking {
+        db = InfoAgentDatabase.build(context, "automemo-ignore-evidence.db")
+        suspend fun ignore(peer: String) = db.messageDao().insertWatchRule(
+            WatchRuleEntity(ruleType = "PEER", value = peer, action = "IGNORE", createdAt = fixtureNow),
+        )
+        val before = message("ignore-old", "麻烦你确认旧实训报告", "忽略联系人")
+        val during = message("ignore-late", "请把实训表发给我", "稍后忽略联系人")
+        val allowed = message("ordinary", "记得把测量报告发给我", "保留联系人")
+        ignore("忽略联系人")
+        val client = FakeClient("""{"items":[{"title":"发送实训表","source_msg_ids":[$during]},
+            {"title":"发送测量报告","source_msg_ids":[$allowed]}]}""")
+        client.beforeReply = { ignore("稍后忽略联系人") }
+        assertTrue(pipeline(client).run() is AutoMemoPipeline.Outcome.Created)
+        assertTrue("[#$before]" !in client.prompts.single())
+        assertTrue("[#$during]" in client.prompts.single())
+        assertEquals("发送测量报告", db.memoDao().list("2026-11-04", "TEMP").single().text)
+        assertEquals(3, db.messageDao().byIds(listOf(before, during, allowed)).size)
     }
 }

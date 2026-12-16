@@ -107,7 +107,9 @@ class AutoMemoPipeline(
     private suspend fun runLocked(batchLimit: Int): Outcome = withContext(Dispatchers.Default) {
         val config = configProvider() ?: return@withContext Outcome.Skipped("未配置 API")
         val batch = pendingBatch(batchLimit) ?: return@withContext Outcome.Nothing
-        val messages = batch.messages
+        // Re-check ignore after selecting; a request already sent cannot be recalled.
+        val ignoredBeforePrompt = db.messageDao().ignoredPeerIds().toSet()
+        val messages = batch.messages.filterNot { it.peerId in ignoredBeforePrompt }
         val batchMaxId = batch.throughId
         val batchFromId = batch.fromId
         if (messages.isEmpty()) {
@@ -342,9 +344,10 @@ class AutoMemoPipeline(
         val conversations = messages.map { it.peerId }.distinct().associateWith {
             db.messageDao().conversation(it)
         }
+        val ignoredNow = db.messageDao().ignoredPeerIds().toSet()
         val byId = messages.filter { sent ->
             val current = live[sent.id]
-            current != null && current.peerId == sent.peerId && current.appSource == sent.appSource &&
+            current != null && current.peerId !in ignoredNow && current.peerId == sent.peerId && current.appSource == sent.appSource &&
                 current.content == sent.content && current.ts == sent.ts && current.sender == sent.sender &&
                 current.source == sent.source && current.direction == sent.direction && current.msgType == sent.msgType &&
                 isEligibleOwner(current, conversations[sent.peerId])

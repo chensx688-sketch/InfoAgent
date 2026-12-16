@@ -616,6 +616,7 @@ class SlicePipelineTest {
         memo("改过分类但仍未确认的 AI 草稿", "AI", "STAGE")
         memo("用户手写的待办", "MANUAL")
         memo("用户确认过的待办", "AI_CONFIRMED")
+        val localCopy = requireNotNull(com.infoagent.data.repo.MemoRepository(db).addFromMessage(message, "2026-11-04"))
         seed()
         val client = FakeClient("不是 JSON")
         val pipe = pipeline(client)
@@ -637,6 +638,8 @@ class SlicePipelineTest {
         assertTrue("没有任何原话的旧 AI 草稿" !in client.lastUserPrompt)
         assertTrue("用户手写的待办" in client.lastUserPrompt)
         assertTrue("用户确认过的待办" in client.lastUserPrompt)
+        assertTrue("小王，请你把实训表交给老师" !in client.lastUserPrompt)
+        assertEquals(message, db.memoDao().byId(localCopy)?.sourceMsgId)
     }
 
     @Test fun automaticIncrementPreservesOnlyIdsFromPriorGeneratedProse() = runBlocking {

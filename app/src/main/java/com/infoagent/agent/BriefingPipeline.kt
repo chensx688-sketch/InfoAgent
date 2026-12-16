@@ -748,7 +748,12 @@ class BriefingPipeline(
             msg.peerId !in scope.muted && msg.peerId !in scope.ignored && scope.evaluate(msg).autoMemoEligible
         }.mapTo(hashSetOf()) { it.id }
         return memos.filter { memo ->
-            memo.origin != "AI" || sources[memo.id]?.let { it.isNotEmpty() && accepted.containsAll(it) } == true
+            when (memo.origin) {
+                "MANUAL" -> memo.sourceMsgId == null && memo.sourceConv.isNullOrBlank()
+                "AI_CONFIRMED" -> true
+                "AI" -> sources[memo.id]?.let { it.isNotEmpty() && accepted.containsAll(it) } == true
+                else -> false
+            }
         }
     }
 
@@ -925,7 +930,7 @@ class BriefingPipeline(
         val all = db.messageDao().messagesBetween(range[0], range[1])
             .filterNot { it.peerId in scope.muted || it.peerId in scope.ignored }
         val selected = all.filter { scope.evaluate(it).scheduledEligible }
-        val priorityIds = selected.filter { scope.evaluate(it).priorityEligible }.mapTo(hashSetOf()) { it.id }
+        val priorityIds = selected.filter { scope.evaluate(it).autoMemoEligible }.mapTo(hashSetOf()) { it.id }
         val picked = promptLines(selected, scope.focus, scope.priority, priorityIds)
         BriefStats(
             materialCount = picked.count,

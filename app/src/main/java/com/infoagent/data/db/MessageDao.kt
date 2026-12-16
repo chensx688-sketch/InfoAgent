@@ -131,7 +131,7 @@ interface MessageDao {
     suspend fun maxMessageId(): Long?
 
     /**
-     * 按主键分页，先排除静音、撤回和系统消息。没有会话记录的导入消息仍可参与整理。
+     * 按主键分页，先排除静音、忽略、撤回和系统消息；实际外发还须通过本地相关性规则。
      *
      * [sinceTs] 是时间下限：升级/首次运行游标为 0 时，不能把两个月前的历史消息送进模型——
      * 模型会按旧消息里的「明天」生成早已过期的待办。超出窗口的消息只跳过，游标照常推进。
@@ -143,6 +143,7 @@ interface MessageDao {
           AND m.ts >= :sinceTs
           AND m.recalled = 0 AND m.msg_type NOT IN ('folded', 'system')
           AND NOT EXISTS (SELECT 1 FROM conversation c WHERE c.peer_id = m.peer_id AND c.muted = 1)
+          AND NOT EXISTS (SELECT 1 FROM watch_rule r WHERE r.rule_type = 'PEER' AND r.action = 'IGNORE' AND r.value = m.peer_id)
         ORDER BY m.id LIMIT :limit
         """,
     )

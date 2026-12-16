@@ -42,11 +42,12 @@ class MemoryPipeline(
             db.memoDao().list(today, "DAILY") +
             db.memoDao().list(today, "TEMP") +
             db.memoDao().listKind("STAGE"))
-            .filter { isAffirmedMemoOrigin(it.origin) }
+            .filter { isAffirmedMemoOrigin(it.origin) &&
+                (it.origin != "MANUAL" || it.sourceMsgId == null && it.sourceConv.isNullOrBlank()) }
             .distinctBy { it.id }
         val archived = (0..6).flatMap { offset ->
             db.memoDao().archiveOf(DayBoundary.shift(today, -offset.toLong()))
-                .filter { isAffirmedMemoOrigin(it.origin) }
+                .filter { isAffirmedMemoOrigin(it.origin) && (it.origin != "MANUAL" || it.sourceConv.isNullOrBlank()) }
         }
         // B3：用真实的卡片级反馈（brief_feedback），不再把 useCase 名当成"反馈"喂给模型
         val feedbackLines = db.agentDao().recentBriefFeedback(20).map { f ->

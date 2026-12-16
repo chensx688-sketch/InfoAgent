@@ -242,6 +242,10 @@ class MemoryPipelineTest {
         val confirmedArchive = archive("AI_CONFIRMED", "confirmed-history-marker")
         val rejectedArchive = archive("AI", "unconfirmed-private-history-marker")
         archive(null, "legacy-unknown-history-marker")
+        dao.insert(MemoItemEntity(kind = "TEMP", text = "copied-local-message-marker", origin = "MANUAL",
+            sortOrder = 5, cycleDate = date, sourceMsgId = 42, sourceConv = "合成私聊", createdAt = 1, updatedAt = 1))
+        dao.insertArchive(MemoArchiveEntity(archivedDate = "2026-11-03", text = "copied-local-archive-marker",
+            origin = "MANUAL", sourceConv = "合成私聊"))
 
         val client = FakeClient(
             """{"facts":[
@@ -255,11 +259,12 @@ class MemoryPipelineTest {
             "archive:$manualArchive manual-history-marker", "archive:$confirmedArchive confirmed-history-marker"
         ).forEach { assertTrue(it, prompt.contains(it)) }
         listOf("unconfirmed-private-current-marker", "unverified-share-marker",
-            "unconfirmed-private-history-marker", "legacy-unknown-history-marker"
+            "unconfirmed-private-history-marker", "legacy-unknown-history-marker",
+            "copied-local-message-marker", "copied-local-archive-marker"
         ).forEach { assertTrue(it, !prompt.contains(it)) }
         assertEquals("memo:$manual,archive:$confirmedArchive", db.memoryDao().allFacts().single().sourceRefs)
-        assertEquals(2, dao.list(date, "TEMP").size)
-        assertEquals(4, dao.archiveOf("2026-11-03").size)
+        assertEquals(3, dao.list(date, "TEMP").size)
+        assertEquals(5, dao.archiveOf("2026-11-03").size)
     }
 
     @Test
