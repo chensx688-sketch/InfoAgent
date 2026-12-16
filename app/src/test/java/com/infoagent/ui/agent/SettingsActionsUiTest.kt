@@ -34,7 +34,7 @@ class SettingsActionsUiTest {
             val physicalDensity = LocalDensity.current.density
             CompositionLocalProvider(LocalDensity provides Density(physicalDensity, fontScale = 1.35f)) {
                 InfoAgentTheme(darkTheme = narrow.value) {
-                    Box(Modifier.width(if (narrow.value) 148.dp else 350.dp)) {
+                    Box(Modifier.width(if (narrow.value) 104.dp else 350.dp)) {
                         SettingsActions {
                             LiquidButton(onClick = { tap = "export" }) { androidx.compose.material3.Text("导出备份") }
                             LiquidOutlinedButton(onClick = { tap = "import" }) { androidx.compose.material3.Text("导入恢复") }
@@ -49,7 +49,7 @@ class SettingsActionsUiTest {
         secondary.assertHeightIsAtLeast(48.dp)
         val firstNarrow = primary.fetchSemanticsNode().boundsInRoot
         val secondNarrow = secondary.fetchSemanticsNode().boundsInRoot
-        assertTrue(secondNarrow.top > firstNarrow.bottom)
+        assertTrue("first=$firstNarrow second=$secondNarrow", secondNarrow.top > firstNarrow.bottom)
         secondary.performClick()
         assertEquals("import", tap)
         compose.runOnIdle { narrow.value = false }
