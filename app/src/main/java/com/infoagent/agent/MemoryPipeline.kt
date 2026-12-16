@@ -41,9 +41,12 @@ class MemoryPipeline(
         val memos = (db.memoDao().unarchivedDailyBefore(today) +
             db.memoDao().list(today, "DAILY") +
             db.memoDao().list(today, "TEMP") +
-            db.memoDao().listKind("STAGE")).distinctBy { it.id }
+            db.memoDao().listKind("STAGE"))
+            .filter { isAffirmedMemoOrigin(it.origin) }
+            .distinctBy { it.id }
         val archived = (0..6).flatMap { offset ->
             db.memoDao().archiveOf(DayBoundary.shift(today, -offset.toLong()))
+                .filter { isAffirmedMemoOrigin(it.origin) }
         }
         // B3：用真实的卡片级反馈（brief_feedback），不再把 useCase 名当成"反馈"喂给模型
         val feedbackLines = db.agentDao().recentBriefFeedback(20).map { f ->
@@ -93,6 +96,11 @@ class MemoryPipeline(
             }
         }
     }
+
+    // A stored proposal or an archive missing provenance isn't permission to send its text.
+    // SHARE has no producer with an explicit user-approval contract in this app.
+    private fun isAffirmedMemoOrigin(origin: String?): Boolean =
+        origin == "MANUAL" || origin == "AI_CONFIRMED"
 
     private enum class MergeResult { CREATED, UPDATED, SKIPPED }
 

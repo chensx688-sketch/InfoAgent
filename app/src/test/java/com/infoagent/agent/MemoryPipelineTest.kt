@@ -3,6 +3,7 @@ package com.infoagent.agent
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.infoagent.data.db.InfoAgentDatabase
+import com.infoagent.data.db.MemoArchiveEntity
 import com.infoagent.data.db.MemoItemEntity
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -25,8 +26,10 @@ class MemoryPipelineTest {
 
     private class FakeClient(var payload: String) : AgentClient {
         var calls = 0
+        var lastPrompt: List<ChatMessage> = emptyList()
         override suspend fun complete(config: ApiConfig, messages: List<ChatMessage>, onDelta: ((String) -> Unit)?): ChatResult {
             calls++
+            lastPrompt = messages
             return ChatResult(payload, 120, 60)
         }
 
@@ -216,5 +219,59 @@ class MemoryPipelineTest {
         val client = FakeClient("""{"facts":[{"category":"HABIT","subject":"开会","fact_text":"每周五开会","refs":["memo:9999"]}]}""")
         pipeline(client).run()
         assertEquals(0, db.memoryDao().topActiveFacts(10).size)
+    }
+
+    @Test
+    fun extractionSendsOnlyAffirmedMemosAndArchivesAndRejectsFakeRefs() = runBlocking {
+        db = InfoAgentDatabase.build(context, "mem-affirmed-input.db")
+        val dao = db.memoDao()
+        val date = "2026-11-04"
+        suspend fun current(origin: String, text: String, kind: String = "TEMP") = dao.insert(
+            MemoItemEntity(kind = kind, text = text, origin = origin, sortOrder = 1,
+                cycleDate = date, createdAt = 1, updatedAt = 1),
+        )
+        suspend fun archive(origin: String?, text: String): Long {
+            dao.insertArchive(MemoArchiveEntity(archivedDate = "2026-11-03", text = text, origin = origin))
+            return dao.archiveOf("2026-11-03").single { it.text == text }.id
+        }
+        val manual = current("MANUAL", "manual-approved-marker", kind = "DAILY")
+        val confirmed = current("AI_CONFIRMED", "confirmed-approved-marker", kind = "STAGE")
+        val proposal = current("AI", "unconfirmed-private-current-marker")
+        current("SHARE", "unverified-share-marker")
+        val manualArchive = archive("MANUAL", "manual-history-marker")
+        val confirmedArchive = archive("AI_CONFIRMED", "confirmed-history-marker")
+        val rejectedArchive = archive("AI", "unconfirmed-private-history-marker")
+        archive(null, "legacy-unknown-history-marker")
+
+        val client = FakeClient(
+            """{"facts":[
+                {"category":"HABIT","subject":"跑步","fact_text":"每周跑步","refs":["memo:$manual","archive:$confirmedArchive"]},
+                {"category":"HABIT","subject":"秘密","fact_text":"不应新增的记忆","refs":["memo:$proposal","archive:$rejectedArchive"]}
+            ]}""",
+        )
+        assertEquals(MemoryPipeline.Outcome.Created(1, 0), pipeline(client).run())
+        val prompt = client.lastPrompt.joinToString("\n") { it.content }
+        listOf("memo:$manual manual-approved-marker", "memo:$confirmed confirmed-approved-marker",
+            "archive:$manualArchive manual-history-marker", "archive:$confirmedArchive confirmed-history-marker"
+        ).forEach { assertTrue(it, prompt.contains(it)) }
+        listOf("unconfirmed-private-current-marker", "unverified-share-marker",
+            "unconfirmed-private-history-marker", "legacy-unknown-history-marker"
+        ).forEach { assertTrue(it, !prompt.contains(it)) }
+        assertEquals("memo:$manual,archive:$confirmedArchive", db.memoryDao().allFacts().single().sourceRefs)
+        assertEquals(2, dao.list(date, "TEMP").size)
+        assertEquals(4, dao.archiveOf("2026-11-03").size)
+    }
+
+    @Test
+    fun pendingAiAndMissingArchiveOriginsAloneNeverCallTheModel() = runBlocking {
+        db = InfoAgentDatabase.build(context, "mem-unauthorized-only.db")
+        val dao = db.memoDao()
+        dao.insert(MemoItemEntity(kind = "DAILY", text = "private-current", sortOrder = 1,
+            cycleDate = "2026-11-04", origin = "AI", createdAt = 1, updatedAt = 1))
+        dao.insertArchive(MemoArchiveEntity(archivedDate = "2026-11-03", origin = null, text = "private-history"))
+        val client = FakeClient("""{"facts":[]}""")
+        assertEquals(MemoryPipeline.Outcome.Nothing, pipeline(client).run())
+        assertEquals(0, client.calls)
+        assertEquals("private-history", dao.archiveOf("2026-11-03").single().text)
     }
 }
