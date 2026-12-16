@@ -74,6 +74,7 @@ import com.infoagent.ui.memos.MemosScreen
 import com.infoagent.ui.messages.MessagesScreen
 import com.infoagent.ui.theme.ThemeMode
 import com.infoagent.ui.today.TodayScreen
+import kotlinx.coroutines.flow.first
 
 private val tabs = listOf(
     DockItem("today", "今日", Icons.Outlined.Home),
@@ -120,8 +121,14 @@ fun AppNavHost(startRoute: String = "today", deepLink: DeepLink? = null, request
     val handled = rememberSaveable { mutableLongStateOf(Long.MIN_VALUE) }
     LaunchedEffect(startRoute, request) {
         if (handled.longValue == request) return@LaunchedEffect
+        if (deepLink != null || (startRoute == "today" && request == 0L)) {
+            handled.longValue = request
+            return@LaunchedEffect
+        }
+        // The Scaffold's nested NavHost may not have installed the graph when a notification
+        // starts the activity. Wait for its real initial entry, not an arbitrary frame/delay.
+        if (nav.currentBackStackEntry == null) nav.currentBackStackEntryFlow.first()
         handled.longValue = request
-        if (deepLink != null || (startRoute == "today" && request == 0L)) return@LaunchedEffect
         workspaceTabIndex(startRoute)?.let {
             chooseRoot(it)
             return@LaunchedEffect
@@ -136,6 +143,7 @@ fun AppNavHost(startRoute: String = "today", deepLink: DeepLink? = null, request
     }
     LaunchedEffect(deepLink?.token) {
         val link = deepLink ?: return@LaunchedEffect
+        if (nav.currentBackStackEntry == null) nav.currentBackStackEntryFlow.first()
         val date = link.date?.takeIf(DayBoundary::isValid).orEmpty()
         selected = 0
         nav.navigate("agent?sliceId=" + link.sliceId + "&date=" + date) {
