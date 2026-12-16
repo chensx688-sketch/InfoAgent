@@ -40,7 +40,7 @@ object ChatRows {
      * 2. 换天 → 日期分隔；同一天但距上一簇 >5 分钟 → 时间分隔；
      * 3. 第一簇永远带日期分隔（不然不知道是哪天的）。
      */
-    fun build(messages: List<WechatMessageEntity>, isGroup: Boolean): List<ChatRow> {
+    fun build(messages: List<WechatMessageEntity>, isGroup: Boolean, showInboundSpeaker: Boolean = false): List<ChatRow> {
         if (messages.isEmpty()) return emptyList()
         val ascending = messages.sortedWith(compareBy({ it.ts }, { it.id }))
 
@@ -50,7 +50,7 @@ object ChatRows {
             val prev = current?.lastOrNull()
             val sameCluster = prev != null &&
                 prev.direction == m.direction &&
-                (!isGroup || m.direction == "OUT" || (MessageTranscript.knownSender(m) != null && prev.sender == m.sender)) &&
+                (!(isGroup || showInboundSpeaker) || m.direction == "OUT" || (MessageTranscript.knownSender(m) != null && prev.sender == m.sender)) &&
                 m.ts - prev.ts <= CLUSTER_GAP_MS
             if (sameCluster && current != null) current.add(m) else clusters.add(mutableListOf(m))
         }
@@ -79,7 +79,7 @@ object ChatRows {
                         message = message,
                         pos = pos,
                         // 名字只在群的「别人说话」簇首显示：自己的消息和单聊都不需要
-                        showSender = isGroup && i == 0 &&
+                        showSender = (isGroup || showInboundSpeaker) && i == 0 &&
                             message.direction != "OUT",
                     ),
                 )

@@ -222,11 +222,7 @@ class MessagesViewModel(app: Application) : AndroidViewModel(app) {
     fun setGroup(peerId: String, group: Boolean) = viewModelScope.launch {
         runCatching {
             db.messageDao().setConversationGroup(peerId, if (group) 1L else 0L)
-            // 纠正为单聊时清掉历史 sender，否则下一批消息的前缀又会把它判成群
-            if (!group) {
-                val name = db.messageDao().conversation(peerId)?.name?.takeIf { it.isNotBlank() } ?: peerId
-                db.messageDao().resetSenders(peerId, name)
-            }
+            // A conversation type preference must not rewrite captured authors.
         }
     }
 

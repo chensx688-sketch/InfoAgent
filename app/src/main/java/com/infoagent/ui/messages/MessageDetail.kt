@@ -149,7 +149,7 @@ internal fun MessageDetail(
     }
 
     // 分组规则在 ChatRows 里（有测试）；这里只负责把「时间升序的行」反过来喂给 reverseLayout
-    val rows = remember(displayMessages, effectiveGroup) { ChatRows.build(displayMessages, effectiveGroup).asReversed() }
+    val rows = remember(displayMessages, effectiveGroup) { ChatRows.build(displayMessages, effectiveGroup, showInboundSpeaker = true).asReversed() }
     // 消息 id → 行下标（用于把命中项滚到眼前；reverseLayout 下下标是反的，直接用这份映射）
     val rowIndexOf = remember(rows) {
         rows.mapIndexedNotNull { index, row -> (row as? ChatRow.Msg)?.let { it.message.id to index } }.toMap()
