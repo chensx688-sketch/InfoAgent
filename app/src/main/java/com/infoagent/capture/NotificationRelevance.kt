@@ -39,6 +39,11 @@ object NotificationRelevance {
         """(?:请(?:你|问)?|麻烦(?:你)?|劳烦(?:你)?|能否|能不能|能帮我|你能|你可以|方便(?:的话)?|拜托(?:你)?|需要你|等你|帮我|记得|务必|收到请|可否|请帮忙)[\s\S]{0,18}(?:确认|回复|答复|回我|发|提交|上交|带|填写|核对|签|参加|到|交|拿|领|还|处理|改|报|提供|递交|补|来|看|return|send|confirm)|(?:麻烦(?:你)?|请你).{0,18}(?:一下|一份)|(?:发我一份|发给我|等你回复|给我发)""",
         RegexOption.IGNORE_CASE,
     )
+    // A bare, dated command to reply to the sender is still a direct ask. Anchor both
+    // ends so narration, third-party assignments and quoted text do not gain eligibility.
+    private val exactReplyToSender = Regex(
+        """^(?:今天|明天|后天)\s*(?:上午|下午|晚上|中午|凌晨)?\s*(?:[0-9]{1,2}[:：][0-5]\d|(?:[0-9]{1,2}|[一二两三四五六七八九十]{1,3})点(?:半|[0-5]?\d分)?)\s*(?:之前|以前|前)[，,\s]*(?:回我确认|回复我确认)[。！!]*$""",
+    )
     private val directQuestion = Regex(
         """(?:几点|什么时候|哪天|是否|能否|怎么|哪[里个]|何时).{0,12}(?:提交|上交|补交|到|来|见|发|确认|交|领|开会|实训|集合|考试|报名|签收|签字|缴费|取|完成)|(?:这份|上次|你上次|刚才|那份|测量|资料|表格|报告|草图|作业).{0,22}(?:收到|看过|处理好|确认|交|填|完成)(?:了)?[吗么呢？?]""",
     )
@@ -88,7 +93,7 @@ object NotificationRelevance {
             return Kind.LOCAL_ONLY
         }
         return when {
-            actionAsk -> Kind.DIRECT_ASK
+            actionAsk || exactReplyToSender.matches(body) -> Kind.DIRECT_ASK
             substantiveUpdate -> Kind.DIRECT_UPDATE
             else -> Kind.LOCAL_ONLY
         }

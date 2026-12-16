@@ -57,6 +57,7 @@ class AutoMemoPipeline(
         private const val PAGE_SIZE = 64
         /** 只整理最近 3 天的消息：更早的「明天」早已过期，生成出来只会污染临时事件 */
         private const val SCAN_WINDOW_DAYS = 3L
+        private const val CROSS_MIDNIGHT_ANCHOR_MAX_MS = 24L * 60 * 60 * 1000
         private val TITLE_PUNCTUATION = Regex("""[\s，。,.!！？?、:："'“”‘’()（）\[\]【】-]""")
 
         /** 把内部错误码翻成一句人话，避免界面只显示 "io"。 */
@@ -421,11 +422,20 @@ class AutoMemoPipeline(
             AutoMemoDueEvidence.isUncertain(text)
         ) return null
         // A pasted transcript's synthetic import timestamp is never a chronology anchor.
-        val sameDay = message.source == "notification" &&
-            java.time.Instant.ofEpochMilli(message.ts).atZone(zone).toLocalDate() ==
-            java.time.Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+        val today = java.time.Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+        val recordedDay = java.time.Instant.ofEpochMilli(message.ts).atZone(zone).toLocalDate()
+        val isNotification = message.source == "notification"
+        val sameDay = isNotification && recordedDay == today
+        val recentCrossMidnight = isNotification && recordedDay == today.minusDays(1) &&
+            now - message.ts < CROSS_MIDNIGHT_ANCHOR_MAX_MS
         val displayed = text.take(160)
-        val dates = AutoMemoDueEvidence.instants(displayed, message.ts, zone, allowRelative = sameDay)
+        val dates = AutoMemoDueEvidence.instants(displayed, message.ts, zone, allowRelative = sameDay || recentCrossMidnight)
+        if (recentCrossMidnight && dates.any { java.time.Instant.ofEpochMilli(it).atZone(zone).toLocalDate() != today }) {
+            // Carry over only an exact relative deadline that still falls today, not a new
+            // future reminder from yesterday. Independent explicit dates keep their previous policy.
+            val explicitDates = AutoMemoDueEvidence.instants(displayed, message.ts, zone, allowRelative = false)
+            if (dates != explicitDates) return null
+        }
         // Don't interpret a trailing old date that the model never saw as an untimed current action.
         if (text.length > displayed.length && AutoMemoDueEvidence.mentionsTime(text.drop(displayed.length - 16))) return null
         if (dates.isNotEmpty()) return TimingEvidence(dates).takeIf { dates.size == 1 && dates.single() > now }

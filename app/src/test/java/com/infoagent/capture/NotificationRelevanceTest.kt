@@ -36,6 +36,16 @@ class NotificationRelevanceTest {
         assertEquals(NotificationRelevance.Kind.LOCAL_ONLY, NotificationRelevance.evaluate(direct.copy(peerName = "宿舍聊天群"), false))
     }
 
+    @Test fun exactBareReplyDeadlineAppliesOnlyToADirectCommandInAPrivateChat() {
+        val text = "明天晚上八点前回我确认"
+        assertEquals(NotificationRelevance.Kind.DIRECT_ASK, NotificationRelevance.evaluate(message(text), false))
+        assertEquals(NotificationRelevance.Kind.LOCAL_ONLY, NotificationRelevance.evaluate(message(text), true))
+        for (quoted in listOf("我让李同学$text", "「$text」", "转发：$text", "$text，是发给小王的")) {
+            assertEquals(quoted, NotificationRelevance.Kind.LOCAL_ONLY,
+                NotificationRelevance.evaluate(message(quoted), false))
+        }
+    }
+
     @Test fun evenALeadingGroupAddressHintCanBeTypedByASenderAndStaysLocal() {
         val addressed = message("[有人@我] 麻烦你今晚九点前确认实训表").copy(appSource = "qq")
         val kind = NotificationRelevance.evaluate(addressed, true)

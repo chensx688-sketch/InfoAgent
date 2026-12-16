@@ -131,27 +131,35 @@ class AutoMemoTemporalReleaseTest {
         }
     }
 
-    private suspend fun rejectBoth(body: String, title: String, modelTime: String) {
+    private suspend fun rejectBoth(body: String, eligibleVariant: String, title: String, modelTime: String) {
         val (_, rejected) = arrive(body, "2026-12-16T10:00:00", "需排除的合成会话")
+        val (_, eligible) = arrive(eligibleVariant, "2026-12-16T10:01:00", "本来是明确请托的合成会话")
+        assertTrue("This variation must reach the timing guard, not merely fail the owner filter",
+            NotificationRelevance.evaluate(eligible, group = false).autoMemoEligible)
         val (_, good) = arrive("请把实验记录发给我", "2026-12-16T18:00:00", "触发假模型的会话")
         val fake = FakeModel(fakeItem("$title（指定时间）", rejected.id, modelTime),
-            fakeItem(title, rejected.id, null))
+            fakeItem(title, rejected.id, null), fakeItem("$title（请托指定）", eligible.id, modelTime),
+            fakeItem("$title（请托无时间）", eligible.id, null))
         assertEquals(AutoMemoPipeline.Outcome.Nothing, automation(fake).run())
         val prompt = fake.requests.single().last().content
         assertTrue("[#${good.id}]" in prompt)
         assertFalse("[#${rejected.id}]" in prompt)
         assertFalse(body in prompt)
+        assertFalse("[#${eligible.id}]" in prompt)
         assertTrue(database.memoDao().listKind("TEMP").isEmpty())
         assertTrue(todayTasks().isEmpty())
+        val actual = listOf(rejected, eligible, good)
+        val receipt = TodayAgenda.classify(actual, actual.mapNotNull { database.messageDao().conversation(it.peerId) })
+        assertTrue(TodayAgenda.rank(receipt, emptyList(), now).none { it is AgendaItem.Note && it.receipt.message.id == rejected.id })
         assertNoReminder()
     }
 
     @Test fun expiredExactSameDayCannotBeRevivedByEitherExactDueOrNull() = runBlocking {
-        rejectBoth("今天下午三点前交材料", "提交材料", "2026-12-16T15:00:00+08:00")
+        rejectBoth("今天下午三点前交材料", "请你把材料在今天下午三点前交给我", "提交材料", "2026-12-16T15:00:00+08:00")
     }
 
     @Test fun approximateTonightCannotBeRevivedByEitherGuessedDueOrNull() = runBlocking {
-        rejectBoth("今晚八点左右寄合同", "寄合同", "2026-12-16T20:00:00+08:00")
+        rejectBoth("今晚八点左右寄合同", "请今晚八点左右把合同发给我", "寄合同", "2026-12-16T20:00:00+08:00")
     }
 
     @Test fun sameDayUntimedLandsOnceWithExactSourceAndNoReminderAfterReplayAndReopen() = runBlocking {
@@ -181,11 +189,13 @@ class AutoMemoTemporalReleaseTest {
     @Test fun exactTomorrowJustBeforeMidnightUsesTheSourceDateAndRejectsRollover() = runBlocking {
         val (_, captured) = arrive("明天晚上八点前回我确认", "2026-12-15T23:58:00", "临近零点收到的合成会话")
         val (_, tooOld) = arrive("明天晚上八点前回我确认", "2026-12-15T18:59:00", "已超过一天的合成会话")
+        val (_, beyondToday) = arrive("后天晚上八点前回我确认", "2026-12-15T23:50:00", "期限不是当天的合成会话")
         // Wrong date first: title dedup cannot disguise acceptance of the incorrect date.
         val fake = FakeModel(
             fakeItem("回复确认", captured.id, "2026-12-17T20:00:00+08:00"),
             fakeItem("确认但没有截止", captured.id, null),
             fakeItem("确认更早通知", tooOld.id, "2026-12-16T20:00:00+08:00"),
+            fakeItem("确认后天通知", beyondToday.id, "2026-12-17T20:00:00+08:00"),
             fakeItem("回复确认", captured.id, "2026-12-16T20:00:00+08:00"),
         )
         val result = automation(fake).run()
@@ -194,6 +204,7 @@ class AutoMemoTemporalReleaseTest {
         assertTrue("2026-12-16T19:00+08:00" in prompt.first().content)
         assertTrue("[#${captured.id}] 通知记录 2026-12-15T23:58+08:00" in prompt.last().content)
         assertFalse("[#${tooOld.id}]" in prompt.last().content)
+        assertFalse("[#${beyondToday.id}]" in prompt.last().content)
         val memo = database.memoDao().listKind("TEMP").single()
         assertEquals("回复确认", memo.text)
         assertEquals(at("2026-12-16T20:00:00"), memo.assignedTime)
