@@ -62,6 +62,7 @@ import com.infoagent.ui.design.WorkspaceMessage
 import com.infoagent.ui.design.WorkspaceSectionHeading
 import com.infoagent.ui.design.WorkspaceToolbarAction
 import com.infoagent.ui.design.Motion
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -110,6 +111,13 @@ fun TimelineTab(
 
     val daySlices = remember(date, slices) { slices.filter { it.bizDate == date } }
     val isToday = date == com.infoagent.data.util.DayBoundary.today()
+    val memoFlow = remember(date, isToday) {
+        if (isToday) vm.openBriefMemos(date)
+        else kotlinx.coroutines.flow.flowOf(emptyList<com.infoagent.data.db.MemoItemEntity>())
+    }
+    val currentMemos by memoFlow.collectAsState(initial = null)
+    var memoFeedback by remember(date) { mutableStateOf<String?>(null) }
+    val memoActionScope = androidx.compose.runtime.rememberCoroutineScope()
     val lead = TimelineSummary.latestSuccessful(daySlices)
     var expandedId by rememberSaveable(date) { mutableStateOf<Long?>(null) }
     var pendingTarget by remember { mutableStateOf<Long?>(null) }
@@ -248,7 +256,12 @@ fun TimelineTab(
                 last = index == daySlices.lastIndex,
                 metrics = metrics,
                 nowMinutes = nowMinutes,
-                onVote = { voteIndex, refs, up -> vm.voteRecommendation(voteIndex, refs, up, slice.id) },
+                onVote = slice.payloadJson?.takeIf { isToday }?.let { payload ->
+                    val sendVote: suspend (Int, Boolean) -> String = { voteIndex, up ->
+                        vm.voteRecommendation(slice.id, payload, voteIndex, up)
+                    }
+                    sendVote
+                },
                 onToggle = {
                     expandedId = if (expanded) null else slice.id
                     if (!expanded) vm.markRead(slice.id)
@@ -257,6 +270,19 @@ fun TimelineTab(
                 retryEnabled = !generating,
                 onOpenSettings = onOpenSettings,
                 onOpenRefs = onOpenRefs,
+                liveMemos = currentMemos.takeIf { isToday },
+                memoFeedback = memoFeedback,
+                onCompleteMemo = if (isToday) { id, createdAt ->
+                    memoActionScope.launch {
+                        memoFeedback = try {
+                            if (vm.completeBriefMemo(id, date, createdAt)) "已完成这项待办" else "待办状态已变化"
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            "无法核对待办状态，请到备忘查看"
+                        }
+                    }
+                } else null,
             )
         }
         if (isToday) {
@@ -316,12 +342,15 @@ private fun SliceRow(
     last: Boolean,
     metrics: com.infoagent.data.repo.DayMetrics?,
     nowMinutes: Int?,
-    onVote: (Int, List<Long>, Boolean) -> Unit,
+    onVote: (suspend (Int, Boolean) -> String)?,
     onToggle: () -> Unit,
     onRetry: () -> Unit,
     retryEnabled: Boolean,
     onOpenSettings: () -> Unit,
     onOpenRefs: ((List<Long>) -> Unit)? = null,
+    liveMemos: List<com.infoagent.data.db.MemoItemEntity>? = null,
+    memoFeedback: String? = null,
+    onCompleteMemo: ((Long, Long) -> Unit)? = null,
 ) {
     val failed = slice.state == "FAILED"
     val skipped = slice.state == "SKIPPED"
@@ -414,6 +443,9 @@ private fun SliceRow(
                         nowMinutes = nowMinutes,
                         onVote = onVote,
                         onOpenRefs = onOpenRefs,
+                        liveMemos = liveMemos,
+                        memoFeedback = memoFeedback,
+                        onCompleteMemo = onCompleteMemo,
                     )
                 }
                 if (ok && loadingDetails) com.infoagent.ui.design.AppSkeleton(lines = 2, label = "正在读取简报…")

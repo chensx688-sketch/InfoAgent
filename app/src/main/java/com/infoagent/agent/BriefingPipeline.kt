@@ -303,7 +303,10 @@ class BriefingPipeline(
         val bizDate = original?.bizDate ?: scheduledBizDate ?: dateProvider()
         val prev = db.briefSliceDao().latestOk(bizDate)
         val coveredMaxId = db.briefSliceDao().maxCoveredId(bizDate) ?: 0L
-        val from = original?.fromTs ?: prev?.toTs ?: startOfDay(bizDate)
+        val bounds = boundsProvider()
+        val from = original?.fromTs ?: prev?.toTs ?: if (coveredMaxId == 0L) {
+            firstSliceFrom(bizDate, bounds)
+        } else startOfDay(bizDate)
         val to = original?.toTs ?: (historicalUpperBoundTs?.let { minOf(now, it) } ?: now)
         val rangeText = "${clockText(from)}–${clockText(to)}"
 
@@ -437,7 +440,7 @@ class BriefingPipeline(
                 bizDate = bizDate,
                 now = now,
                 config = config,
-                bounds = boundsProvider(),
+                bounds = bounds,
                 rangeOverride = longArrayOf(from, to),
                 messagesOverride = fresh,
             )
@@ -690,6 +693,22 @@ class BriefingPipeline(
             else ->
                 "模型没按 JSON 回答：$reason。它开头写的是「${head}…」，原文已缓存。"
         }
+    }
+
+    /**
+     * First new slice owns the interval after yesterday's advertised close. Legacy
+     * slices store a scan window, not the exact set of messages sent: don't re-send
+     * a prior-day attempted interval or reconstruct its coverage from MAX(id).
+     */
+    private suspend fun firstSliceFrom(bizDate: String, bounds: WindowBounds): Long {
+        if (!DayBoundary.isValid(bizDate)) return startOfDay(bizDate)
+        val midnight = startOfDay(bizDate)
+        val planned = range("MORNING", bizDate, midnight, bounds)[0]
+        val priorAttemptEnd = db.briefSliceDao()
+            .lastAttemptThrough(DayBoundary.shift(bizDate, -1), midnight, planned) ?: return planned
+        // messagesBetween uses inclusive BETWEEN; the old endpoint already belongs
+        // to that prior attempt. Never move past today's midnight here.
+        return if (priorAttemptEnd >= midnight) midnight else priorAttemptEnd + 1L
     }
 
     /** 当天 00:00（业务日界） */
@@ -995,15 +1014,19 @@ class BriefingPipeline(
             bizDate: String,
             now: Long,
             bounds: WindowBounds = WindowBounds(),
+            zone: java.time.ZoneId = DayBoundary.zone,
         ): LongArray {
-            val startOfToday = DayBoundary.dayRange(bizDate)[0]
-            val day = 86_400_000L
-            fun at(minutes: Int): Long = startOfToday + minutes * 60_000L
+            val date = java.time.LocalDate.parse(bizDate)
+            val startOfToday = date.atStartOfDay(zone).toInstant().toEpochMilli()
+            val startOfTomorrow = date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+            fun at(minutes: Int, localDate: java.time.LocalDate = date): Long =
+                localDate.atTime(java.time.LocalTime.MIDNIGHT.plusMinutes(minutes.toLong()))
+                    .atZone(zone).toInstant().toEpochMilli()
             return when (window) {
-                "MORNING" -> longArrayOf(at(bounds.eveningEnd) - day, at(bounds.morningEnd))
+                "MORNING" -> longArrayOf(at(bounds.eveningEnd, date.minusDays(1)), at(bounds.morningEnd))
                 "AFTERNOON" -> longArrayOf(at(bounds.morningEnd), at(bounds.afternoonEnd))
                 "EVENING" -> longArrayOf(at(bounds.afternoonEnd), at(bounds.eveningEnd))
-                else -> longArrayOf(startOfToday, minOf(now, startOfToday + day))
+                else -> longArrayOf(startOfToday, minOf(now, startOfTomorrow))
             }
         }
     }

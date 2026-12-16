@@ -21,11 +21,18 @@ class NotificationFactory(
 
     private val db = InfoAgentDatabase.get(context)
 
-    private fun pendingIntent(open: String, extraId: Long? = null, bizDate: String? = null): PendingIntent {
+    private fun pendingIntent(
+        open: String, extraId: Long? = null, bizDate: String? = null, memoTarget: String? = null,
+    ): PendingIntent {
         val intent = Intent(context, MainActivity::class.java).apply {
             putExtra("open", open)
             extraId?.let { putExtra("entity_id", it) }
             bizDate?.let { putExtra("biz_date", it) }
+            if (memoTarget != null && extraId != null) {
+                putExtra("memo_target", memoTarget)
+                // Same numeric IDs in the memo and reminder tables must not overwrite each other's PendingIntent.
+                data = android.net.Uri.parse("infoagent://memo/$memoTarget/$extraId")
+            }
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
         return PendingIntent.getActivity(
@@ -79,7 +86,7 @@ class NotificationFactory(
             .setContentTitle("⏰ $whenText")
             .setContentText(title)
             .setAutoCancel(true)
-            .setContentIntent(pendingIntent("memo", reminderId))
+            .setContentIntent(pendingIntent("memo", reminderId, memoTarget = "reminder"))
             .setPriority(Notification.PRIORITY_HIGH)
             .setCategory(Notification.CATEGORY_REMINDER)
         return id to builder
@@ -92,7 +99,7 @@ class NotificationFactory(
             .setContentTitle("AI 整理出 $count 条待办")
             .setContentText("来源：$sourceConv")
             .setAutoCancel(true)
-            .setContentIntent(pendingIntent("memo", memoId))
+            .setContentIntent(pendingIntent("memo", memoId, memoTarget = "item"))
             .setPriority(Notification.PRIORITY_LOW)
         return id to builder
     }

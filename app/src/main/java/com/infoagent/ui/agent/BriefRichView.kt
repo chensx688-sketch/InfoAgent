@@ -26,6 +26,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,9 +73,12 @@ fun BriefRichView(
     modifier: Modifier = Modifier,
     metrics: DayMetrics? = null,
     nowMinutes: Int? = null,
-    onVote: ((Int, List<Long>, Boolean) -> Unit)? = null,
+    onVote: (suspend (Int, Boolean) -> String)? = null,
     /** 点「看原文」跳到那条消息（null=不支持跳转，例如 Preview） */
     onOpenRefs: ((List<Long>) -> Unit)? = null,
+    liveMemos: List<com.infoagent.data.db.MemoItemEntity>? = null,
+    memoFeedback: String? = null,
+    onCompleteMemo: ((Long, Long) -> Unit)? = null,
 ) {
     val lens: BriefLens = BriefLenser.build(brief, metrics)
     var treeMode by remember { mutableStateOf(false) }
@@ -180,16 +185,38 @@ fun BriefRichView(
         SectionCard(
             index = "④",
             title = "我要做什么",
-            subtitle = if (lens.counters.todos > 0) "${lens.counters.todos} 项待办" else "没有待办",
+            subtitle = liveMemos?.let { "本机未完成 ${it.size} 项" } ?: "生成时记录",
         ) {
-            if (lens.counters.done + lens.counters.todos == 0) {
-                Text(
-                    "今天还没有建立备忘",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            if (liveMemos != null && onCompleteMemo != null) {
+                if (liveMemos.isEmpty()) {
+                    Text("今天没有未完成的待办", style = MaterialTheme.typography.bodySmall)
+                }
+                liveMemos.take(10).forEach { memo ->
+                    androidx.compose.runtime.key(memo.id) {
+                        Column {
+                            TodoRow(com.infoagent.ui.agent.viz.TodoLine(
+                                text = memo.text,
+                                time = memo.assignedTime?.let(com.infoagent.ui.util.TimeFormat::clock),
+                                origin = memo.kind,
+                            ))
+                            com.infoagent.ui.design.LiquidTextButton(onClick = { onCompleteMemo(memo.id, memo.createdAt) }) {
+                                Text("完成这项")
+                            }
+                        }
+                    }
+                }
+                memoFeedback?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                if (lens.todos.isNotEmpty()) {
+                    var showSnapshot by remember(brief) { mutableStateOf(false) }
+                    com.infoagent.ui.design.LiquidTextButton(onClick = { showSnapshot = !showSnapshot }) {
+                        Text(if (showSnapshot) "收起生成时记录" else "查看生成时记录")
+                    }
+                    if (showSnapshot) lens.todos.take(10).forEach { TodoRow(it) }
+                }
+            } else {
+                if (lens.todos.isEmpty()) Text("生成时没有列出待办", style = MaterialTheme.typography.bodySmall)
+                lens.todos.take(10).forEach { TodoRow(it) }
             }
-            lens.todos.take(10).forEach { TodoRow(it) }
             if (lens.notes.tomorrow.isNotEmpty()) {
                 Spacer(Modifier.height(6.dp))
                 Text("明天", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
@@ -215,15 +242,26 @@ fun BriefRichView(
                             )
                         }
                         if (onVote != null) {
+                            val scope = rememberCoroutineScope()
+                            var saving by remember(brief, index) { mutableStateOf(false) }
+                            var feedback by remember(brief, index) { mutableStateOf<String?>(null) }
+                            fun submit(up: Boolean) {
+                                if (saving) return
+                                saving = true
+                                scope.launch {
+                                    try { feedback = onVote(index, up) } finally { saving = false }
+                                }
+                            }
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                LiquidTextButton(modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp), onClick = { onVote(index, rec.refs, true) }) {
+                                LiquidTextButton(enabled = !saving, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp), onClick = { submit(true) }) {
                                     Text("👍 准", style = MaterialTheme.typography.labelSmall)
                                 }
-                                LiquidTextButton(modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp), onClick = { onVote(index, rec.refs, false) }) {
+                                LiquidTextButton(enabled = !saving, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp), onClick = { submit(false) }) {
                                     Text("👎 不准", style = MaterialTheme.typography.labelSmall)
                                 }
                             }
+                            feedback?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                         }
                     }
                 }
@@ -657,12 +695,7 @@ private fun MetaPill(text: String) {
 @Composable
 private fun TodoRow(line: com.infoagent.ui.agent.viz.TodoLine) {
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 2.dp)) {
-        Box(
-            Modifier
-                .size(13.dp)
-                .clip(RoundedCornerShape(4.dp))
-                .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)),
-        )
+        Text("·", color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.width(8.dp))
         Text(
             line.text,

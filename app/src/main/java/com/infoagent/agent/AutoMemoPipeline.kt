@@ -35,6 +35,7 @@ class AutoMemoPipeline(
     private val configProvider: suspend () -> ApiConfig?,
     private val clock: () -> Long = System::currentTimeMillis,
     private val dateProvider: () -> String = { DayBoundary.today() },
+    private val isPaused: () -> Boolean = { false },
 ) {
 
     sealed interface Outcome {
@@ -94,6 +95,7 @@ class AutoMemoPipeline(
 
     // 后台任务和定时简报都从这里进入，选消息、检查额度和提交结果共用一把锁。
     suspend fun run(batchLimit: Int = MAX_BATCH_SIZE): Outcome {
+        if (isPaused()) return Outcome.Skipped(AutoMemoPause.Reason)
         if (batchLimit <= 0) return Outcome.Nothing
         return try {
             AgentLockGuard.withLock(db, "automemo-" + UUID.randomUUID(), AgentLockGuard.AUTOMEMO) {
@@ -106,11 +108,13 @@ class AutoMemoPipeline(
     }
 
     private suspend fun runLocked(batchLimit: Int): Outcome = withContext(Dispatchers.Default) {
+        if (isPaused()) return@withContext Outcome.Skipped(AutoMemoPause.Reason)
         val config = configProvider() ?: return@withContext Outcome.Skipped("未配置 API")
         val batch = pendingBatch(batchLimit) ?: return@withContext Outcome.Nothing
         // Re-check ignore after selecting; a request already sent cannot be recalled.
         val ignoredBeforePrompt = db.messageDao().ignoredPeerIds().toSet()
         val messages = batch.messages.filterNot { it.peerId in ignoredBeforePrompt }
+        if (isPaused()) return@withContext Outcome.Skipped(AutoMemoPause.Reason)
         val batchMaxId = batch.throughId
         val batchFromId = batch.fromId
         if (messages.isEmpty()) {
@@ -178,6 +182,13 @@ class AutoMemoPipeline(
         )
 
         val started = clock()
+        if (isPaused()) {
+            if (existingJob == null) {
+                db.agentDao().updateJob(jobId, "PAUSED",
+                    JSONObject().put("reason", AutoMemoPause.Reason).toString(), clock())
+            }
+            return@withContext Outcome.Skipped(AutoMemoPause.Reason)
+        }
         val result = try {
             client.complete(config, prompt)
         } catch (e: CancellationException) {
@@ -244,7 +255,7 @@ class AutoMemoPipeline(
     private data class Batch(
         val messages: List<WechatMessageEntity>,
         val throughId: Long,
-        /** 本批扫描起点（不含）；死信重试要把游标退回到这里 */
+        /** 本批扫描起点（不含）；仅供诊断，不是曾发送消息的清单 */
         val fromId: Long,
     )
 
@@ -277,24 +288,6 @@ class AutoMemoPipeline(
             }
             .sortedByDescending { it.updatedAt }
             .take(limit)
-
-    enum class DeadRetry { QUEUED, BUSY, UNAVAILABLE }
-
-    /** Reset persisted retry state only under the same lease as selecting/committing a batch. */
-    suspend fun retryDead(jobId: Long): DeadRetry =
-        AgentLockGuard.withLock(db, "automemo-retry-" + UUID.randomUUID(), AgentLockGuard.AUTOMEMO) {
-            db.withTransaction {
-                val job = db.agentDao().jobById(jobId) ?: return@withTransaction DeadRetry.UNAVAILABLE
-                val payload = runCatching { JSONObject(job.resultJson.orEmpty()) }.getOrNull()
-                    ?: return@withTransaction DeadRetry.UNAVAILABLE
-                if (!payload.optBoolean("dead")) return@withTransaction DeadRetry.UNAVAILABLE
-                val from = payload.optLong("fromMsgId", -1L)
-                if (from < 0) return@withTransaction DeadRetry.UNAVAILABLE
-                db.agentDao().rewindAutoMemoProgress(from)
-                db.agentDao().resetJobForRetry(jobId, clock())
-                DeadRetry.QUEUED
-            }
-        } ?: DeadRetry.BUSY
 
     private suspend fun pendingBatch(limit: Int): Batch? {
         val start = db.agentDao().autoMemoProgress() ?: 0L

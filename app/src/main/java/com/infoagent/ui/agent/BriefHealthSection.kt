@@ -22,7 +22,6 @@ import com.infoagent.remind.BriefDurablePlanStore
 import com.infoagent.remind.BriefDurablePlanStore.HealthPhase
 import com.infoagent.remind.BriefingScheduler
 import com.infoagent.remind.NotificationChannels
-import com.infoagent.remind.ReminderScheduler
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -115,6 +114,7 @@ internal fun BriefHealthCard(
     expanded: Boolean,
     onToggle: () -> Unit,
     onRefresh: () -> Unit,
+    onOpenSection: ((String) -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     Surface(
@@ -150,7 +150,7 @@ internal fun BriefHealthCard(
                     it.memoAlert?.let { memo -> Text(memo.label, style = MaterialTheme.typography.bodySmall) }
                     it.memoExactAllowed?.let { exact ->
                         Text(
-                            if (exact) "备忘精确提醒：系统允许" else "备忘精确提醒：未授权，提醒可能延后",
+                            exactReminderLabel(exact),
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
@@ -171,11 +171,24 @@ internal fun BriefHealthCard(
                             "需要配置时，返回设置首页打开「模型」。"
                         health?.capture == BriefCaptureSetting.NotConnected || health?.capture == BriefCaptureSetting.Denied ->
                             "要检查采集连接，返回设置首页打开「消息采集」。"
-                        health?.memoExactAllowed == false -> "可在本页下方「备忘提醒」查看系统权限。"
+                        health?.memoExactAllowed == false || health?.memoAlert == MemoAlertSetting.Disabled ||
+                            health?.memoAlert == MemoAlertSetting.ChannelBlocked -> "可在「通知与提醒」查看和管理系统权限。"
                         else -> "改过时间后，先点本页「保存并重排」，再刷新核对记录。"
                     },
                     style = MaterialTheme.typography.bodySmall,
                 )
+                onOpenSection?.let { open ->
+                    when {
+                        health?.recent?.any { it.phase == BriefHealthPhase.SetupNeeded } == true ->
+                            LiquidTextButton(onClick = { open("model") }) { Text("打开模型设置") }
+                        health?.capture == BriefCaptureSetting.NotConnected || health?.capture == BriefCaptureSetting.Denied ->
+                            LiquidTextButton(onClick = { open("capture") }) { Text("打开消息采集") }
+                        health?.memoExactAllowed == false || health?.memoAlert == MemoAlertSetting.Disabled ||
+                            health?.memoAlert == MemoAlertSetting.ChannelBlocked ->
+                            LiquidTextButton(onClick = { open("permissions") }) { Text("打开通知与提醒") }
+                        else -> Unit
+                    }
+                }
                 LiquidTextButton(onClick = onRefresh) { Text("刷新状态") }
             }
         }
@@ -196,7 +209,7 @@ private fun BriefHealthRecord(entry: BriefHealthEntry) {
 }
 
 @Composable
-internal fun ScheduledBriefHealthSection(context: Context, configurationChanged: Int) {
+internal fun ScheduledBriefHealthSection(context: Context, configurationChanged: Int, onOpenSection: ((String) -> Unit)? = null) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     var refresh by remember { mutableIntStateOf(0) }
     var health by remember { mutableStateOf<BriefHealthUi?>(null) }
@@ -206,7 +219,7 @@ internal fun ScheduledBriefHealthSection(context: Context, configurationChanged:
             health = readBriefHealth(context)
         }
     }
-    BriefHealthCard(health, expanded, { expanded = !expanded }, { ++refresh })
+    BriefHealthCard(health, expanded, { expanded = !expanded }, { ++refresh }, onOpenSection)
 }
 
 private suspend fun readBriefHealth(context: Context): BriefHealthUi {
@@ -214,7 +227,6 @@ private suspend fun readBriefHealth(context: Context): BriefHealthUi {
     val allowed = NotificationManagerCompat.from(context).areNotificationsEnabled()
     val manager = context.getSystemService(NotificationManager::class.java)
     val channel = manager?.getNotificationChannel(NotificationChannels.BRIEFING)
-    val memoChannel = manager?.getNotificationChannel(NotificationChannels.KEY_TIME)
     val alert = when {
         !allowed -> BriefAlertSetting.Disabled
         channel == null -> BriefAlertSetting.Unknown
@@ -227,16 +239,11 @@ private suspend fun readBriefHealth(context: Context): BriefHealthUi {
         else -> BriefCaptureSetting.NotConnected
     }
     val restricted = if (Build.VERSION.SDK_INT >= 28) context.getSystemService(ActivityManager::class.java)?.isBackgroundRestricted else null
-    val memoAlert = when {
-        !allowed -> MemoAlertSetting.Disabled
-        memoChannel == null -> MemoAlertSetting.Unknown
-        memoChannel.importance == NotificationManager.IMPORTANCE_NONE -> MemoAlertSetting.ChannelBlocked
-        else -> MemoAlertSetting.Permitted
-    }
+    val memo = readReminderPermissions(context)
     val basic = BriefHealthUi(
         alert = alert,
-        memoAlert = memoAlert,
-        memoExactAllowed = ReminderScheduler.hasExactAlarmPermission(context),
+        memoAlert = memo.channel.memoAlertSetting(),
+        memoExactAllowed = memo.exact,
         capture = capture,
         backgroundRestricted = restricted,
     )

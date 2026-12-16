@@ -83,8 +83,14 @@ object NotificationParser {
     fun isLabelWord(word: String): Boolean = word.trim() in LABELS
 
     private val SYSTEM_HINTS = listOf(
-        "你已成为", "邀请你", "修改群名", "加入了群聊", "退出了群聊",
+        "你已成为", "修改群名", "加入了群聊", "退出了群聊",
         "被移出", "你有一条新消息", "对方正在输入",
+    )
+
+    // Restrict the exclusion to an entire group-join template, not a conversational substring.
+    // A quoted inviter prefix is narrowly supported; an unquoted natural sentence can stay local.
+    private val systemInvitation = Regex(
+        """^(?:(?:"[^"\r\n]{1,40}"|“[^”\r\n]{1,40}”|「[^」\r\n]{1,40}」)\s*)?邀请你加入了?(?:群聊|群组)[。！!]*$""",
     )
 
     /** 微信群通知的「[18条]」前缀：微信只对群聊加，作为群聊证据 */
@@ -145,7 +151,7 @@ object NotificationParser {
             return ParseOutcome.Withdraw(peerName = peerName, sender = who, isGroup = looksGroup)
         }
 
-        if (SYSTEM_HINTS.any { body.contains(it) }) return ParseOutcome.Ignored
+        if (systemInvitation.matches(body) || SYSTEM_HINTS.any { body.contains(it) }) return ParseOutcome.Ignored
 
         val isQQ = raw.packageName == QQ
         val notificationKey = buildString {
@@ -155,7 +161,7 @@ object NotificationParser {
 
         val rows = parseTextRows(rawLines, peerName, group, wechat)
         val messages = rows.mapNotNull { (nickname, content) ->
-            if (content.isEmpty() || content == peerName) return@mapNotNull null
+            if (content.isEmpty() || content == peerName || systemInvitation.matches(content)) return@mapNotNull null
             val ambiguous = raw.explicitGroupConversation != false &&
                 content.lineSequence().any { possibleNickname(it, peerName) != null }
             val sender = nickname ?: if (group || ambiguous) MessageSanitizer.UNKNOWN_SENDER else peerName
@@ -251,7 +257,7 @@ object NotificationParser {
             // 折叠摘要、撤回、系统提示不进入正文（与文本路径同规则）
             if (FOLDED.containsMatchIn(text) && text.length <= 20) return@mapNotNull null
             if (WITHDRAW.containsMatchIn(text)) return@mapNotNull null
-            if (SYSTEM_HINTS.any { text.contains(it) }) return@mapNotNull null
+            if (systemInvitation.matches(text) || SYSTEM_HINTS.any { text.contains(it) }) return@mapNotNull null
 
             val sender = m.sender?.trim()?.takeIf { it.isNotBlank() }
                 ?: if (raw.explicitGroupConversation != false) MessageSanitizer.UNKNOWN_SENDER else peerName

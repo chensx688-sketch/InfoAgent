@@ -127,7 +127,8 @@ class BriefingWorker(context: Context, params: WorkerParameters) : CoroutineWork
         )
         if (autoPrepare(catchUp, runAttemptCount, expectedAt, clock())) {
             try {
-                AutoMemoPipeline(db, client, { settings.config() }).run()
+                AutoMemoPipeline(db, client, { settings.config() },
+                    isPaused = { com.infoagent.agent.AutoMemoPause.isPaused(applicationContext) }).run()
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {

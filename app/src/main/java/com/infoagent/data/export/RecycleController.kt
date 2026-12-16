@@ -29,19 +29,49 @@ class RecycleController(private val db: InfoAgentDatabase) {
         )
     }
 
-    suspend fun restore(recycleId: Long): Boolean = db.withTransaction {
-        val rec = db.memoryDao().recycle(recycleId) ?: return@withTransaction false
+    sealed interface RestoreResult {
+        data class Restored(val memoId: Long? = null, val reminderSyncFailed: Boolean = false) : RestoreResult
+        data object Unavailable : RestoreResult
+        data object Conflict : RestoreResult
+        data object Failed : RestoreResult
+    }
+
+    suspend fun restore(recycleId: Long): Boolean = restoreResult(recycleId) is RestoreResult.Restored
+
+    suspend fun restoreResult(recycleId: Long, now: Long = System.currentTimeMillis()): RestoreResult = try {
+        restoreTransaction(recycleId, now)
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        RestoreResult.Failed
+    }
+
+    /** Reminder synchronization runs only after the memo restore has committed. */
+    suspend fun restoreAndSync(recycleId: Long, syncMemo: suspend (Long) -> Unit): RestoreResult {
+        val result = restoreResult(recycleId)
+        if (result !is RestoreResult.Restored || result.memoId == null) return result
+        return try {
+            syncMemo(result.memoId)
+            result
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            result.copy(reminderSyncFailed = true)
+        }
+    }
+
+    private suspend fun restoreTransaction(recycleId: Long, now: Long): RestoreResult = db.withTransaction {
+        val rec = db.memoryDao().recycle(recycleId)?.takeIf { it.expireAt > now } ?: return@withTransaction RestoreResult.Unavailable
         val root = JSONObject(rec.payload)
         val table = root.optString("table")
-        val row = root.optJSONObject("row_json") ?: return@withTransaction false
+        val row = root.optJSONObject("row_json") ?: return@withTransaction RestoreResult.Failed
         val sqldb = db.openHelper.writableDatabase
 
-        suspend fun restoreMessage(): Boolean {
+        suspend fun restoreMessage(): RestoreResult {
             val dedup = row.optString("dedup_key")
             // Legacy snapshots can recover text only: they did not store original IDs or links.
             val originalId = if (row.has("id")) row.getLong("id").also { require(it > 0L) } else 0L
-            if (originalId != 0L && db.messageDao().findById(originalId) != null) return false
-            if (dedup.isNotEmpty() && db.messageDao().existsByDedupKey(dedup)) return false
+            if (originalId != 0L && db.messageDao().findById(originalId) != null) return RestoreResult.Conflict
             val entity = WechatMessageEntity(
                 id = originalId,
                 peerId = row.optString("peer_id"),
@@ -69,13 +99,14 @@ class RecycleController(private val db: InfoAgentDatabase) {
                 archived = row.optLong("archived"),
                 flagged = row.optLong("flagged"),
             )
+            if (db.messageDao().existsByDedupKey(entity.dedupKey)) return RestoreResult.Conflict
             val records = row.optJSONArray("attachments")
-            if (originalId != 0L && records == null) return false
+            if (originalId != 0L && records == null) return RestoreResult.Failed
             val attachments = (0 until (records?.length() ?: 0)).map { records!!.getJSONObject(it) }
             val ids = attachments.map { it.getLong("id") }
-            if (ids.any { it <= 0L } || ids.distinct().size != ids.size) return false
+            if (ids.any { it <= 0L } || ids.distinct().size != ids.size) return RestoreResult.Failed
             for (attachmentId in ids) {
-                if (sqldb.query("SELECT 1 FROM attach_item WHERE id=?", arrayOf(attachmentId)).use { it.moveToFirst() }) return false
+                if (sqldb.query("SELECT 1 FROM attach_item WHERE id=?", arrayOf(attachmentId)).use { it.moveToFirst() }) return RestoreResult.Conflict
             }
             val id = db.messageDao().insert(entity)
             for (item in attachments) {
@@ -86,12 +117,13 @@ class RecycleController(private val db: InfoAgentDatabase) {
                 )
             }
             db.ftsStore.writeRow(sqldb, id, entity.content, entity.sender, entity.peerName)
-            return true
+            return RestoreResult.Restored()
         }
 
-        val ok = when (table) {
+        val result = when (table) {
             "memo_item" -> {
-                if (db.memoDao().byId(row.getLong("id")) != null) return@withTransaction false
+                val memoId = row.getLong("id").also { require(it > 0L) }
+                if (db.memoDao().byId(memoId) != null) return@withTransaction RestoreResult.Conflict
                 sqldb.execSQL(
                     "INSERT INTO memo_item(id,kind,text,sort_order,done,cycle_date,assigned_time,origin,source_app,source_conv,source_msg_id,repeat_rule_id,calendar_event_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     arrayOf(
@@ -107,11 +139,11 @@ class RecycleController(private val db: InfoAgentDatabase) {
                         row.optLong("created_at"), row.optLong("updated_at"),
                     ),
                 )
-                true
+                RestoreResult.Restored(memoId)
             }
             "wechat_message" -> restoreMessage()
             "conversation" -> {
-                if (db.messageDao().conversation(row.getString("peer_id")) != null) return@withTransaction false
+                if (db.messageDao().conversation(row.getString("peer_id")) != null) return@withTransaction RestoreResult.Conflict
                 sqldb.execSQL(
                     "INSERT INTO conversation(peer_id,name,is_group,last_ts,priority,muted,pinned) VALUES(?,?,?,?,?,?,?)",
                     arrayOf(
@@ -119,22 +151,22 @@ class RecycleController(private val db: InfoAgentDatabase) {
                         row.optLong("priority"), row.optLong("muted"), row.optLong("pinned"),
                     ),
                 )
-                true
+                RestoreResult.Restored()
             }
             "watch_rule" -> {
                 if (sqldb.query("SELECT 1 FROM watch_rule WHERE id=?", arrayOf(row.getLong("id"))).use { it.moveToFirst() }) {
-                    return@withTransaction false
+                    return@withTransaction RestoreResult.Conflict
                 }
                 sqldb.execSQL(
                     "INSERT INTO watch_rule(id,rule_type,value,action,created_at) VALUES(?,?,?,?,?)",
                     arrayOf(row.optLong("id"), row.optString("rule_type"), row.optString("value"), row.optString("action"), row.optLong("created_at")),
                 )
-                true
+                RestoreResult.Restored()
             }
-            else -> false
+            else -> RestoreResult.Failed
         }
-        if (ok) db.memoryDao().deleteRecycle(recycleId)
-        ok
+        if (result is RestoreResult.Restored) db.memoryDao().deleteRecycle(recycleId)
+        result
     }
 
     suspend fun purgeExpired(now: Long = System.currentTimeMillis()) = db.memoryDao().purgeExpiredRecycle(now)

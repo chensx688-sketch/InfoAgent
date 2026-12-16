@@ -98,7 +98,7 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
     val daily by vm.daily.collectAsState(initial = emptyList())
     val stage by vm.stage.collectAsState(initial = emptyList())
     val temp by vm.temp.collectAsState(initial = emptyList())
-    val crossDayDatedTemp by vm.crossDayDatedTemp.collectAsState(initial = emptyList())
+    val crossDayOpenTemp by vm.crossDayOpenTemp.collectAsState(initial = emptyList())
     val facts by vm.facts.collectAsState(initial = emptyList())
     var showExpired by rememberSaveable { mutableStateOf(false) }
     // P4：已完成的默认折叠——一屏里最该看的是「还没做的」
@@ -158,7 +158,7 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp)) {
                     MemoOverview(
                         pending = daily.count { it.done == 0L } + stage.count { it.done == 0L } +
-                            temp.count { it.done == 0L } + crossDayDatedTemp.size,
+                            temp.count { it.done == 0L } + crossDayOpenTemp.size,
                         onAdd = { openEditor(if (visibleKind == "ALL") "TEMP" else visibleKind) },
                     )
                     Spacer(Modifier.height(6.dp))
@@ -199,7 +199,7 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
                         onUpgrade = null,
                         onSource = { sourceItem = item },
                         timeLabel = vm.timeText(item.assignedTime),
-                        onConfirmReminder = if (canOfferAiReminder(item, System.currentTimeMillis())) { { vm.confirmAiReminder(item.id) } } else null,
+                        onConfirmReminder = if (canRequestAiReminder(item, System.currentTimeMillis())) { { vm.confirmAiReminder(item.id) } } else null,
                         onDragStep = { delta ->
                             pending.getOrNull(index + delta)?.let { vm.move(item.id, delta, it.id) }
                         },
@@ -254,7 +254,7 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
                         onUpgrade = null,
                         onSource = { sourceItem = item },
                         timeLabel = vm.timeText(item.assignedTime),
-                        onConfirmReminder = if (canOfferAiReminder(item, System.currentTimeMillis())) { { vm.confirmAiReminder(item.id) } } else null,
+                        onConfirmReminder = if (canRequestAiReminder(item, System.currentTimeMillis())) { { vm.confirmAiReminder(item.id) } } else null,
                         onDragStep = { delta ->
                             pending.getOrNull(index + delta)?.let { vm.move(item.id, delta, it.id) }
                         },
@@ -310,7 +310,7 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
                         onPromoteToStage = { vm.promoteToStage(item.id) },
                         onSource = { sourceItem = item },
                         timeLabel = vm.timeText(item.assignedTime),
-                        onConfirmReminder = if (canOfferAiReminder(item, System.currentTimeMillis())) { { vm.confirmAiReminder(item.id) } } else null,
+                        onConfirmReminder = if (canRequestAiReminder(item, System.currentTimeMillis())) { { vm.confirmAiReminder(item.id) } } else null,
                         onDragStep = { delta ->
                             pending.getOrNull(index + delta)?.let { vm.move(item.id, delta, it.id) }
                         },
@@ -338,11 +338,11 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
                     }
                 }
             }
-            if (crossDayDatedTemp.isNotEmpty()) {
+            if (crossDayOpenTemp.isNotEmpty()) {
                 item(key = "cross-day-temp-header") {
-                    SectionHeaderPlain("跨日待办", "之前记下、仍未完成的有日期待办")
+                    SectionHeaderPlain("跨日待办", "之前记下、仍未完成的待办")
                 }
-                items(crossDayDatedTemp, key = { "cross-day-${it.id}" }) { item ->
+                items(crossDayOpenTemp, key = { "cross-day-${it.id}" }) { item ->
                     MemoRow(
                         item = item,
                         onToggle = { vm.toggle(item.id, it) },
@@ -353,7 +353,7 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
                         onUpgrade = null,
                         onSource = { sourceItem = item },
                         timeLabel = vm.datedTimeText(item.assignedTime),
-                        onConfirmReminder = if (canOfferAiReminder(item, System.currentTimeMillis())) {
+                        onConfirmReminder = if (canRequestAiReminder(item, System.currentTimeMillis())) {
                             { vm.confirmAiReminder(item.id) }
                         } else null,
                         onDragStep = {},
@@ -537,7 +537,7 @@ internal fun MemoRow(
     onSource: () -> Unit,
     timeLabel: String,
     onDragStep: (Int) -> Unit,
-    onConfirmReminder: (suspend () -> Boolean)? = null,
+    onConfirmReminder: (suspend () -> com.infoagent.remind.ReminderReceipt)? = null,
 ) {
     var menu by remember(item.id) { mutableStateOf(false) }
     var confirmDelete by remember(item.id) { mutableStateOf(false) }
@@ -556,6 +556,9 @@ internal fun MemoRow(
     val actionScope = androidx.compose.runtime.rememberCoroutineScope()
     val actionContext = androidx.compose.ui.platform.LocalContext.current
     var confirmingReminder by remember(item.id) { mutableStateOf(false) }
+    var reminderReceipt by remember(item.id, item.assignedTime) {
+        mutableStateOf<com.infoagent.remind.ReminderReceipt?>(null)
+    }
     val textColor by animateColorAsState(
         targetValue = if (done) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
         label = "textColor",
@@ -610,23 +613,45 @@ internal fun MemoRow(
                         if (!confirmingReminder) {
                             confirmingReminder = true
                             actionScope.launch {
-                                val activated = try {
+                                val receipt = try {
                                     onConfirmReminder()
                                 } catch (e: kotlinx.coroutines.CancellationException) {
                                     throw e
                                 } catch (_: Exception) {
-                                    false
+                                    null
                                 } finally {
                                     confirmingReminder = false
                                 }
-                                android.widget.Toast.makeText(
-                                    actionContext,
-                                    if (activated) "已设提醒" else "未能设置提醒，请检查截止时间或重新打开备忘",
+                                reminderReceipt = receipt
+                                if (receipt == null) android.widget.Toast.makeText(
+                                    actionContext, "无法确认提醒状态，请重新打开备忘后重试",
                                     android.widget.Toast.LENGTH_SHORT,
                                 ).show()
                             }
                         }
-                    }) { Text("确认设置提醒") }
+                    }) { Text(if (item.origin == "AI_CONFIRMED") "重试安排提醒" else "确认设置提醒") }
+                }
+                reminderReceipt?.let { receipt ->
+                    Text(receipt.feedback, style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 6.dp))
+                    val blocked = receipt.channel
+                    if (blocked == com.infoagent.remind.ReminderChannel.APP_BLOCKED ||
+                        blocked == com.infoagent.remind.ReminderChannel.CHANNEL_BLOCKED) {
+                        LiquidTextButton(onClick = {
+                            val channel = blocked == com.infoagent.remind.ReminderChannel.CHANNEL_BLOCKED
+                            val intent = android.content.Intent(
+                                if (channel) android.provider.Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS
+                                else android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS
+                            ).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, actionContext.packageName)
+                            if (channel) intent.putExtra(android.provider.Settings.EXTRA_CHANNEL_ID,
+                                com.infoagent.remind.NotificationChannels.KEY_TIME)
+                            runCatching { actionContext.startActivity(intent) }.onFailure {
+                                android.widget.Toast.makeText(actionContext, "请前往系统设置检查通知权限",
+                                    android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        }) { Text("打开通知设置") }
+                    }
                 }
             }
             // 拖动手柄：向上/向下越过阈值即换位
@@ -760,6 +785,9 @@ internal fun MemoEditorDialog(
     onConfirm: (String, String) -> Unit,
     aiDeadline: Boolean = false,
     dateLabel: String? = null,
+    showTime: Boolean = true,
+    busy: Boolean = false,
+    feedback: String? = null,
 ) {
     LocalMemoEditorHost.current(onDismiss) {
         var visible by remember { mutableStateOf(false) }
@@ -769,6 +797,9 @@ internal fun MemoEditorDialog(
         MemoEditorForm(
             title, text, time, onDismiss, onConfirm, aiDeadline,
             dateLabel = dateLabel,
+            showTime = showTime,
+            busy = busy,
+            feedback = feedback,
             modifier = Modifier.graphicsLayer {
                 alpha = progress.coerceIn(0f, 1f)
                 scaleX = 0.94f + 0.06f * progress
@@ -786,27 +817,35 @@ internal fun MemoEditorForm(
     aiDeadline: Boolean = false,
     modifier: Modifier = Modifier,
     dateLabel: String? = null,
+    showTime: Boolean = true,
+    busy: Boolean = false,
+    feedback: String? = null,
 ) {
-    var textValue by rememberSaveable(text) { mutableStateOf(text) }
+    // A pasted/edited message draft can be large; do not put it in Android saved-instance state.
+    val textState = if (showTime) rememberSaveable(text) { mutableStateOf(text) }
+        else remember(text) { mutableStateOf(text) }
+    var textValue by textState
     var timeValue by rememberSaveable(time) { mutableStateOf(time) }
     WorkspaceForm(
         title = title,
-        actionLabel = "保存",
+        actionLabel = if (busy) "保存中…" else "保存",
+        busy = busy,
         canSubmit = textValue.isNotBlank(),
         onCancel = onDismiss,
-        onSubmit = { onConfirm(textValue.trim(), timeValue) },
+        onSubmit = { onConfirm(textValue.trim(), if (showTime) timeValue else "") },
         modifier = modifier,
     ) {
         WorkspaceDraftField(
             value = textValue, onValueChange = { textValue = it },
             label = "内容", placeholder = "例如，周五前交实训报告",
             modifier = Modifier.testTag("memo-draft"),
+            enabled = !busy,
         )
-        if (!dateLabel.isNullOrBlank() && timeValue.isNotBlank()) {
+        if (showTime && !dateLabel.isNullOrBlank() && timeValue.isNotBlank()) {
             Text("日期 · $dateLabel", color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.labelMedium)
         }
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
+        if (showTime) BoxWithConstraints(Modifier.fillMaxWidth()) {
             val stack = maxWidth / LocalDensity.current.fontScale < 256.dp
             val label = if (aiDeadline) "截止时间（不自动提醒）" else "提醒时间"
             if (stack) {
@@ -821,7 +860,9 @@ internal fun MemoEditorForm(
                 }
             }
         }
+        feedback?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
         Text(when {
+            !showTime -> "保存会关联这条原消息，不会设置提醒。"
             aiDeadline -> "保存只会更改截止时间。需要通知，在备忘里点「确认设置提醒」。"
             timeValue.isBlank() -> "只保存待办，不会设置提醒。"
             else -> "提醒使用你选的时间；已过去的时间不会触发。"

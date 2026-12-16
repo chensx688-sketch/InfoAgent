@@ -45,37 +45,34 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun updateDraft(
-        baseUrl: String? = null,
-        model: String? = null,
-        endpoint: String? = null,
-        temperature: Double? = null,
-        maxTokens: Int? = null,
-    ) {
-        _draft.value = _draft.value.copy(
-            baseUrl = baseUrl ?: _draft.value.baseUrl,
-            model = model ?: _draft.value.model,
-            endpoint = endpoint ?: _draft.value.endpoint,
-            temperature = temperature ?: _draft.value.temperature,
-            maxTokens = maxTokens ?: _draft.value.maxTokens,
-        )
-    }
+    private val _saving = MutableStateFlow(false)
+    val saving: StateFlow<Boolean> = _saving.asStateFlow()
 
-    fun saveSettings(apiKey: String) {
+    fun saveSettings(address: String, model: String, path: String,
+                     temperature: Double, tokens: Int, apiKey: String) {
+        if (_loading.value || !_saving.compareAndSet(false, true)) return
+        _toast.value = null
         viewModelScope.launch {
-            val d = _draft.value
-            val err = try {
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    settings.saveApi(d.baseUrl, d.endpoint, d.model, d.temperature, d.maxTokens, apiKey)
+            try {
+                val err = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    settings.saveApi(address, path, model, temperature, tokens, apiKey)
                 }
+                if (err == null) {
+                    // Publish only the settings that the repository has accepted and normalized.
+                    _draft.value = AgentSettingsDraft(
+                        baseUrl = address.trim().trimEnd('/'),
+                        endpoint = path.trim().ifBlank { "/chat/completions" },
+                        model = model.trim(), temperature = temperature, maxTokens = tokens,
+                        apiKeyPresent = true,
+                    )
+                }
+                _toast.value = err ?: "已保存"
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (_: Exception) {
-                "设置保存失败，请检查本机存储后重试"
-            }
-            _toast.value = err ?: "已保存"
-            if (err == null) {
-                _draft.value = _draft.value.copy(apiKeyPresent = !settings.apiKey().isNullOrBlank())
+                _toast.value = "设置保存失败，请检查本机存储后重试"
+            } finally {
+                _saving.value = false
             }
         }
     }

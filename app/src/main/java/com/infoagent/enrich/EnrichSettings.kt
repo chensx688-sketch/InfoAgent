@@ -8,6 +8,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.withLock
 
 private val Context.enrichDataStore by preferencesDataStore(name = "info_agent_enrich")
 
@@ -36,6 +37,8 @@ class EnrichSettings(private val context: Context) {
     }
 
     private companion object {
+        val lock = kotlinx.coroutines.sync.Mutex()
+        const val SECURE_SEARCH_ORIGIN = "search_key_origin"
         const val SECURE_SEARCH = "search_key"
         const val DEFAULT_SEARCH = "https://api.tavily.com/search"
     }
@@ -43,10 +46,13 @@ class EnrichSettings(private val context: Context) {
 
     private fun searchKey(): String = runCatching { secure.getString(SECURE_SEARCH, "") }.getOrNull().orEmpty()
 
-    suspend fun load(): EnrichConfig {
+    suspend fun load(): EnrichConfig = lock.withLock { loadLocked() }
+
+    private suspend fun loadLocked(): EnrichConfig {
         val p = store.data.first()
         return EnrichConfig(
             searchKey = searchKey(),
+            searchKeyOrigin = runCatching { secure.getString(SECURE_SEARCH_ORIGIN, null) }.getOrNull(),
             searchEndpoint = p[Keys.SEARCH_ENDPOINT]?.trim().orEmpty().ifBlank { DEFAULT_SEARCH },
         )
     }
@@ -54,14 +60,17 @@ class EnrichSettings(private val context: Context) {
     suspend fun save(
         searchKey: String?,
         searchEndpoint: String,
-    ) {
-        if (!searchKey.isNullOrBlank()) secure.edit().putString(SECURE_SEARCH, searchKey.trim()).apply()
-        store.edit { p ->
-            p[Keys.SEARCH_ENDPOINT] = searchEndpoint.trim()
-        }
+    ): Boolean = lock.withLock {
+        val bound = SearchCredentialPolicy.bind(loadLocked(), searchEndpoint, searchKey) ?: return@withLock false
+        if (!searchKey.isNullOrBlank() &&
+            !secure.edit().putString(SECURE_SEARCH, bound.searchKey)
+                .putString(SECURE_SEARCH_ORIGIN, bound.searchKeyOrigin).commit()) return@withLock false
+        // If endpoint persistence fails, the saved origin still fences any outgoing request.
+        store.edit { it[Keys.SEARCH_ENDPOINT] = bound.searchEndpoint }
+        true
     }
 
-    suspend fun clearSearchKey() {
-        secure.edit().remove(SECURE_SEARCH).apply()
+    suspend fun clearSearchKey(): Boolean = lock.withLock {
+        secure.edit().remove(SECURE_SEARCH).remove(SECURE_SEARCH_ORIGIN).commit()
     }
 }

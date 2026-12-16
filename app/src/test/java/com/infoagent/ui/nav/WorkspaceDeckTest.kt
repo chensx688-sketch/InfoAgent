@@ -5,6 +5,18 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class WorkspaceDeckTest {
+    @Test fun fractionalPageTranslationNeverExposesAColumnBetweenPanes() {
+        val knownGap = 1.01250005f
+        for (width in listOf(1, 360, 411, 720, 1080, 1220, 1440)) {
+            for (position in listOf(knownGap) + (0..1600).map { it / 800f }) {
+                for (index in 0..1) {
+                    assertEquals("width=$width position=$position index=$index", width,
+                        workspaceOffsetPx(index + 1, position, width) - workspaceOffsetPx(index, position, width))
+                }
+            }
+        }
+    }
+
     @Test fun pointerMovesEveryNativePanelByOneContinuousCoordinate() {
         assertEquals(-400, workspaceOffsetPx(0, 0.4f, 1000))
         assertEquals(600, workspaceOffsetPx(1, 0.4f, 1000))

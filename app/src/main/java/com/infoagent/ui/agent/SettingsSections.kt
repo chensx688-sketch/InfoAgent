@@ -76,19 +76,25 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.infoagent.capture.CaptureScopeGuard
 import com.infoagent.agent.BriefRun
 import com.infoagent.agent.model.Brief
 import com.infoagent.agent.model.TimelineItem
 import com.infoagent.data.db.MemoryFactEntity
 import com.infoagent.ui.util.TimeFormat
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 @Composable
 internal fun CaptureScopeSection(context: android.content.Context) {
     val db = remember { com.infoagent.data.db.InfoAgentDatabase.get(context.applicationContext) }
+    val guard = remember(db) { CaptureScopeGuard(db) }
     val conversations by db.messageDao().observeConversations()
         .collectAsState(initial = emptyList())
     var expanded by remember { mutableStateOf(false) }
+    var scopeNotice by remember { mutableStateOf<String?>(null) }
+    var scopeBusy by remember { mutableStateOf(false) }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val active = conversations.filter { it.muted != 1L }
     val mutedCount = conversations.size - active.size
@@ -114,7 +120,18 @@ internal fun CaptureScopeSection(context: android.content.Context) {
     }
     if (!expanded) return
 
-    conversations.take(60).forEach { conv ->
+    val visible = conversations.take(60)
+    val peerIds = visible.map { it.peerId }
+    val evidenceFlow = remember(guard, peerIds) {
+        guard.observe(peerIds).map { Result.success(it) }.catch { emit(Result.failure(it)) }
+    }
+    val evidence by evidenceFlow.collectAsState(initial = null)
+    scopeNotice?.let {
+        Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    visible.forEach { conv ->
+        val sources = evidence?.getOrNull()?.get(conv.peerId).orEmpty()
+        val singleSource = sources.singleOrNull()
         val on = conv.muted != 1L
         Row(
             Modifier.fillMaxWidth().padding(vertical = 4.dp),
@@ -129,7 +146,13 @@ internal fun CaptureScopeSection(context: android.content.Context) {
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                 )
                 Text(
-                    (if (conv.isGroup == 1L) "群聊" else "个人"),
+                    when {
+                        evidence == null -> "正在核对通知来源"
+                        evidence?.isFailure == true -> "通知来源读取失败，保留现有设置"
+                        sources.size > 1 -> "微信和 QQ 有同名记录，保留现有设置，不可在这里切换"
+                        singleSource == null -> "没有可确认的通知来源，保留现有设置"
+                        else -> "仅有 ${singleSource.label} 通知记录 · 旧规则按会话名称"
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -137,9 +160,25 @@ internal fun CaptureScopeSection(context: android.content.Context) {
             LiquidSwitch(
                 label = "采集 ${conv.name} 的通知",
                 checked = on,
+                enabled = singleSource != null && !scopeBusy,
                 onCheckedChange = { checked ->
-                    scope.launch {
-                        db.messageDao().setConversationMuted(conv.peerId, if (checked) 0L else 1L)
+                    val source = singleSource
+                    if (source != null && !scopeBusy) {
+                        scopeBusy = true
+                        scopeNotice = null
+                        scope.launch {
+                            try {
+                                if (guard.change(conv.peerId, source, muted = !checked) != CaptureScopeGuard.Mutation.APPLIED) {
+                                    scopeNotice = "通知来源已变化，未更改采集设置。"
+                                }
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                scopeNotice = "无法更改采集设置，原设置保留。"
+                            } finally {
+                                scopeBusy = false
+                            }
+                        }
                     }
                 },
             )
@@ -170,7 +209,8 @@ internal fun EnrichSettingsSection(context: android.content.Context) {
 
     androidx.compose.runtime.LaunchedEffect(Unit) {
         val cfg = settings.load()
-        hasSavedKey = cfg.searchKey.isNotBlank()
+        hasSavedKey = cfg.searchEnabled
+        if (cfg.searchKey.isNotBlank() && !hasSavedKey) result = "旧搜索 Key 未确认服务地址，请重新填写后保存。"
         endpoint = cfg.searchEndpoint
         loaded = true
     }
@@ -195,13 +235,33 @@ internal fun EnrichSettingsSection(context: android.content.Context) {
             scope.launch {
                 busy = true
                 try {
-                    settings.save(keyEntry, endpoint)
+                    val stored = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        settings.save(keyEntry, endpoint)
+                    }
+                    if (!stored) {
+                        result = "请输入有效的 HTTPS 地址，切换服务需重填搜索 Key。"
+                        return@launch
+                    }
                     hasSavedKey = settings.load().searchEnabled
                     keyEntry = ""
                     result = "已保存"
-                } finally { busy = false }
+                } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (_: Exception) { result = "无法保存搜索配置，请重试。" }
+                finally { busy = false }
             }
         }) { Text("保存配置") }
+        LiquidOutlinedButton(enabled = loaded && !busy, onClick = {
+            scope.launch {
+                busy = true
+                try {
+                    val cleared = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { settings.clearSearchKey() }
+                    if (cleared) { hasSavedKey = false; keyEntry = "" }
+                    result = if (cleared) "搜索 Key 已清除" else "无法清除搜索 Key，请重试。"
+                } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (_: Exception) { result = "无法清除搜索 Key，请重试。" }
+                finally { busy = false }
+            }
+        }) { Text("清除搜索 Key") }
         LiquidButton(enabled = loaded && !busy && query.isNotBlank() && (hasSavedKey || keyEntry.isNotBlank()),
             onClick = {
                 focusManager.clearFocus()
@@ -212,8 +272,11 @@ internal fun EnrichSettingsSection(context: android.content.Context) {
                     busy = true
                     try {
                         val saved = settings.load()
-                        val config = saved.copy(searchKey = requestKey.trim().ifBlank { saved.searchKey },
-                            searchEndpoint = requestEndpoint.trim())
+                        val config = com.infoagent.enrich.SearchCredentialPolicy.bind(saved, requestEndpoint, requestKey)
+                        if (config == null) {
+                            result = "请输入有效的 HTTPS 地址，切换服务需重填搜索 Key。"
+                            return@launch
+                        }
                         val outcome = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                             com.infoagent.enrich.SearchClient().searchDetailed(config, requested)
                         }

@@ -3,6 +3,7 @@ package com.infoagent.ui.messages
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.room.withTransaction
 import com.infoagent.capture.ImportParser
 import com.infoagent.capture.NotificationAccess
 import com.infoagent.data.db.InfoAgentDatabase
@@ -245,8 +246,9 @@ class MessagesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun messages(peerId: String, appSource: String?, origin: String?, anchor: Long?): Flow<List<WechatMessageEntity>> =
-        if (anchor != null && (appSource !in setOf("wechat", "qq") || origin != "notification")) {
-            db.messageDao().observeExactMessage(anchor)
+        if (anchor != null) {
+            if (appSource == null || origin == null) kotlinx.coroutines.flow.flowOf(emptyList())
+            else db.messageDao().observeAnchorWindow(anchor, peerId, appSource, origin)
         } else if (appSource.isNullOrBlank() || origin.isNullOrBlank()) kotlinx.coroutines.flow.flowOf(emptyList()) else
         pageSizes.map { it[peerId] ?: PAGE_SIZE }
             .distinctUntilChanged()
@@ -294,34 +296,57 @@ class MessagesViewModel(app: Application) : AndroidViewModel(app) {
         runCatching { db.messageDao().setConversationPinned(peerId, if (pinned) 0L else 1L) }
     }
 
-    /**
-     * 复制某一天的全部对话为纯文本（粘贴到别处用）。
-     *
-     * 直接从已经加载到界面的消息里取，不再查库：屏幕上看到的就是复制出来的，
-     * 不会出现「分段加载只复制了 300 条」这种不一致。
-     */
-    fun copyDayText(
-        messages: List<WechatMessageEntity>,
-        day: String,
-        peerName: String,
-    ): String = MessageTranscript.dayText(messages, day, peerName)
+    internal data class DayCopy(val text: String, val count: Int, val verifiedScope: Boolean, val limited: Boolean)
+
+    /** Same trusted app + peer + real notification only; pasted snippets never expand to adjacent records. */
+    internal suspend fun copyDayText(
+        loaded: List<WechatMessageEntity>, day: String, peerId: String,
+        appSource: String?, origin: String?, peerName: String,
+    ): DayCopy {
+        val scopeVerified = origin == "notification" && appSource in setOf("wechat", "qq") && DayBoundary.isValid(day)
+        val (count, messages) = if (scopeVerified) {
+            val source = requireNotNull(appSource)
+            val range = DayBoundary.dayRange(day)
+            db.withTransaction {
+                val dao = db.messageDao()
+                dao.countTranscriptDay(peerId, source, range[0], range[1]) to
+                    dao.transcriptDay(peerId, source, range[0], range[1], 1500)
+            }
+        } else {
+            val visible = loaded.filter { it.recalled == 0L && DayBoundary.dayOf(it.ts) == day }
+            visible.size to visible
+        }
+        val body = MessageTranscript.dayText(messages, day, peerName)
+        val limited = messages.size < count || body.length > MessageTranscript.MAX_CHARS
+        val text = if (body.isNotEmpty() && (limited || !scopeVerified)) {
+            val description = if (limited) "本次仅复制前段，未复制整天；本机共有 $count 条。" else "仅复制当前已显示的消息。"
+            description + "\n" + body
+        } else body
+        return DayCopy(text, count, scopeVerified, limited)
+    }
 
     /** 快捷反应：⭐重要 / 📌稍后看（flagged = 1/2），再点一次取消 */
     fun setFlag(message: WechatMessageEntity, flag: Long) = viewModelScope.launch {
-        val next = if (message.flagged == flag) 0L else flag
-        db.messageDao().updateFlagged(message.id, next)
+        db.messageDao().toggleMark(message.id, flag)
     }
 
-    fun turnIntoTodo(message: WechatMessageEntity, report: (String) -> Unit) = viewModelScope.launch {
-        val result = try {
-            if (MemoRepository(db).addFromMessage(message.id) != null) "已加入临时备忘" else "这条消息已不可用"
+    internal fun marked(flag: Long, limit: Int) = db.messageDao().observeMarked(flag, limit)
+    internal fun markedOriginal(id: Long) = db.messageDao().observeExactMessage(id)
+
+    internal fun clearMarked(id: Long, flag: Long, report: (String) -> Unit) = viewModelScope.launch {
+        try {
+            report(if (db.messageDao().clearMark(id, flag) == 1) "已取消标记" else "标记已变化，无需再取消")
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            "备忘保存失败，请重试"
+            report("未能取消标记，请重试")
         }
-        report(result)
     }
+
+    internal suspend fun prepareMessageMemo(sourceId: Long) = MemoRepository(db).prepareMessageMemo(sourceId)
+
+    internal suspend fun saveMessageMemo(sourceId: Long, draft: String) =
+        MemoRepository(db).saveMessageMemo(sourceId, draft)
 
     fun deleteMessage(id: Long, report: (String) -> Unit) = viewModelScope.launch {
         report(com.infoagent.ui.util.deleteWithFeedback { repo.deleteMessage(id) })

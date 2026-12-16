@@ -164,6 +164,43 @@ fun MessagesScreen(
     var filter by rememberSaveable { mutableStateOf(ConvFilter.All.name) }
     var importOpen by remember { mutableStateOf(false) }
     var toast by remember { mutableStateOf<String?>(null) }
+    val memoScope = androidx.compose.runtime.rememberCoroutineScope()
+    var preparingMemo by remember { mutableStateOf(false) }
+    var messageMemoDraft by remember { mutableStateOf<com.infoagent.data.repo.MessageMemoDraftResult.Ready?>(null) }
+    var savingMemo by remember { mutableStateOf(false) }
+    var memoFeedback by remember { mutableStateOf<String?>(null) }
+    messageMemoDraft?.let { draft ->
+        com.infoagent.ui.memos.MemoEditorDialog(
+            title = "整理为备忘", text = draft.text, time = "", showTime = false,
+            busy = savingMemo, feedback = memoFeedback,
+            onDismiss = { if (!savingMemo) { messageMemoDraft = null; memoFeedback = null } },
+            onConfirm = { text, _ ->
+                if (!savingMemo) {
+                    savingMemo = true
+                    memoScope.launch {
+                        try {
+                            when (vm.saveMessageMemo(draft.sourceId, text)) {
+                                is com.infoagent.data.repo.MessageMemoSaveResult.Created -> {
+                                    messageMemoDraft = null
+                                    toast = "已加入临时备忘"
+                                }
+                                is com.infoagent.data.repo.MessageMemoSaveResult.Existing -> {
+                                    messageMemoDraft = null
+                                    toast = "这条消息已有未完成备忘，未重复添加"
+                                }
+                                com.infoagent.data.repo.MessageMemoSaveResult.Unavailable ->
+                                    memoFeedback = "原消息已撤回或删除，未保存备忘。"
+                                com.infoagent.data.repo.MessageMemoSaveResult.Blank ->
+                                    memoFeedback = "请填写备忘内容。"
+                            }
+                        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                        catch (_: Exception) { memoFeedback = "备忘未能保存，草稿仍在，可以重试。" }
+                        finally { savingMemo = false }
+                    }
+                }
+            },
+        )
+    }
 
     androidx.compose.runtime.LaunchedEffect(toast) {
         if (toast != null) {
@@ -284,28 +321,29 @@ fun MessagesScreen(
 
         AnimatedVisibility(
             // 搜索框开着时先让搜索占用视线，筛选条等关掉再出来
-            visible = searchOpen.not() && conversations.isNotEmpty() && selectedPeer == null,
+            visible = searchOpen.not() && (conversations.isNotEmpty() || filter == ConvFilter.Marked.name) && selectedPeer == null,
             enter = fadeIn(if (reduceMotion) Motion.snap() else Motion.enter),
             exit = fadeOut(if (reduceMotion) Motion.snap() else Motion.exit),
         ) {
             val current = ConvFilter.valueOf(filter)
-            Row(
+            FlowRow(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 ConvFilter.entries.forEach { item ->
                     val n = when (item) {
                         ConvFilter.All -> conversations.size
                         ConvFilter.Focus -> conversations.count { it.peerId in focusPeers }
                         ConvFilter.Group -> conversations.count { it.isGroup }
+                        ConvFilter.Marked -> null // Do not query marks unless the user opens the list.
                     }
                     LiquidFilterChip(
                         selected = current == item,
                         onClick = { filter = item.name },
                         label = {
                             Text(
-                                "${item.label} $n",
+                                if (n == null) item.label else "${item.label} $n",
                                 style = MaterialTheme.typography.labelMedium,
                             )
                         },
@@ -388,14 +426,14 @@ fun MessagesScreen(
         }
 
         // 系统返回键：详情/搜索先回列表，不再直接退出 App
-        BackHandler(enabled = paneActive && (selectedPeer != null || searchOpen)) {
+        BackHandler(enabled = paneActive && (selectedPeer != null || searchOpen || filter == ConvFilter.Marked.name)) {
             if (selectedPeer != null) {
                 selectedPeer = null
                 selectedAnchor = null
             } else if (searchOpen) {
                 closeSearch()
             } else {
-                selectedPeer = null
+                filter = ConvFilter.All.name
             }
         }
 
@@ -432,8 +470,29 @@ fun MessagesScreen(
                 onToast = { toast = it },
                 onCopy = { clipboard.setText(AnnotatedString(it)) },
                 onFlag = { m, flag -> vm.setFlag(m, flag) },
-                onTodo = { m -> vm.turnIntoTodo(m) { toast = it } },
+                onTodo = { m ->
+                    if (!preparingMemo && messageMemoDraft == null) {
+                        preparingMemo = true
+                        memoScope.launch {
+                            try {
+                                when (val draft = vm.prepareMessageMemo(m.id)) {
+                                    is com.infoagent.data.repo.MessageMemoDraftResult.Ready -> {
+                                        memoFeedback = null
+                                        messageMemoDraft = draft
+                                    }
+                                    is com.infoagent.data.repo.MessageMemoDraftResult.Existing ->
+                                        toast = "这条消息已有未完成备忘，未重复添加"
+                                    com.infoagent.data.repo.MessageMemoDraftResult.Unavailable ->
+                                        toast = "原消息已撤回、删除或没有可整理的文字"
+                                }
+                            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                            catch (_: Exception) { toast = "未能读取原消息，请重试" }
+                            finally { preparingMemo = false }
+                        }
+                    }
+                },
             )
+            filter == ConvFilter.Marked.name -> MarkedMessages(vm, dock = dock, onFeedback = { toast = it })
             conversations.isEmpty() -> EmptyConversations(
                 capture = capture,
                 onEnableCapture = { com.infoagent.capture.NotificationAccess.openSettings(context) },
@@ -445,6 +504,7 @@ fun MessagesScreen(
                         ConvFilter.Focus -> conversations.filter { it.peerId in focusPeers }
                         ConvFilter.Group -> conversations.filter { it.isGroup }
                         ConvFilter.All -> conversations
+                        ConvFilter.Marked -> emptyList() // Rendered by the distinct marked pane.
                     }
                 }
                 if (visible.isEmpty()) {
@@ -707,6 +767,7 @@ internal enum class ConvFilter(val label: String) {
     All("全部"),
     Focus("关注"),
     Group("群聊"),
+    Marked("已标记"),
 }
 
 /** 筛选后为空时给一句人话 + 一键回到全部，而不是留一片空白 */

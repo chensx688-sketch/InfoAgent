@@ -67,6 +67,99 @@ class SlicePipelineTest {
         dateProvider = { "2026-11-04" },
     )
 
+    private fun localTime(date: String, hour: Int, minute: Int): Long =
+        java.time.LocalDate.parse(date).atTime(hour, minute)
+            .atZone(com.infoagent.data.util.DayBoundary.zone).toInstant().toEpochMilli()
+
+    @Test
+    fun firstScheduledMorningUsesPreviousEveningAndPinnedCutoff() = runBlocking {
+        db = InfoAgentDatabase.build(context, "slice-overnight-scheduled.db")
+        val yesterday = "2026-11-03"
+        val today = "2026-11-04"
+        val yesterdayClose = localTime(yesterday, 22, 0)
+        val morning = localTime(today, 10, 0)
+        now = localTime(today, 11, 0) // delayed real execution; schedule still ends at 10:00
+        val dao = db.briefSliceDao()
+        dao.insert(com.infoagent.data.db.BriefSliceEntity(
+            bizDate = yesterday, seq = 1, trigger = "EVENING",
+            fromTs = localTime(yesterday, 13, 30), toTs = yesterdayClose,
+            state = "OK", createdAt = yesterdayClose,
+        ))
+        val repo = MessageRepository(db)
+        suspend fun ingest(text: String, ts: Long) = repo.ingest(IncomingMessage(
+            "wechat", "实训同学", "实训同学", "实训同学", "IN", "text", text, ts,
+        ))
+        val oldEndpoint = "请提交边界标本甲"
+        val overnight = "请提交夜间测量记录乙"
+        val early = "请发送晨间测量记录丙"
+        val afterCut = "请确认档期之后记录丁"
+        ingest(oldEndpoint, yesterdayClose)
+        ingest(overnight, localTime(yesterday, 23, 30))
+        ingest(early, localTime(today, 8, 30))
+        ingest(afterCut, localTime(today, 10, 1))
+        val client = FakeClient(payload)
+        val result = pipeline(client).generateSlice(
+            "MORNING", historicalUpperBoundTs = morning, scheduledBizDate = today,
+        )
+        assertEquals("OK", result.state)
+        assertEquals(yesterdayClose + 1L, result.fromTs)
+        assertEquals(morning, result.toTs)
+        assertTrue(overnight in client.lastUserPrompt)
+        assertTrue(early in client.lastUserPrompt)
+        assertTrue(oldEndpoint !in client.lastUserPrompt)
+        assertTrue(afterCut !in client.lastUserPrompt)
+    }
+
+    @Test
+    fun firstManualSliceIncludesOvernightButDoesNotRepeatPreviousAttempt() = runBlocking {
+        db = InfoAgentDatabase.build(context, "slice-overnight-manual.db")
+        val yesterday = "2026-11-03"
+        val today = "2026-11-04"
+        val priorAttemptEnd = localTime(yesterday, 23, 0)
+        now = localTime(today, 8, 55)
+        db.briefSliceDao().insert(com.infoagent.data.db.BriefSliceEntity(
+            bizDate = yesterday, seq = 1, trigger = "MANUAL",
+            fromTs = localTime(yesterday, 21, 0), toTs = priorAttemptEnd,
+            state = "FAILED", createdAt = priorAttemptEnd,
+        ))
+        val repo = MessageRepository(db)
+        suspend fun ingest(text: String, ts: Long) = repo.ingest(IncomingMessage(
+            "wechat", "实训同学", "实训同学", "实训同学", "IN", "text", text, ts,
+        ))
+        val uncertainPrior = "请发送旧请求范围的记录甲"
+        val overnight = "请发送新夜间测量记录乙"
+        val early = "请发送晨间测量记录丙"
+        ingest(uncertainPrior, localTime(yesterday, 22, 45))
+        ingest(overnight, localTime(yesterday, 23, 30))
+        ingest(early, localTime(today, 8, 30))
+        val client = FakeClient(payload)
+        val pipe = pipeline(client)
+        val first = pipe.generateSlice("MANUAL", force = true)
+        assertEquals("OK", first.state)
+        assertEquals(priorAttemptEnd + 1L, first.fromTs)
+        assertTrue(overnight in client.lastUserPrompt)
+        assertTrue(early in client.lastUserPrompt)
+        assertTrue(uncertainPrior !in client.lastUserPrompt)
+        val before = client.calls
+        now = localTime(today, 10, 0)
+        pipe.generateSlice("MORNING", historicalUpperBoundTs = now, scheduledBizDate = today)
+        assertEquals(before, client.calls)
+    }
+
+    @Test
+    fun morningWindowUsesLocalWallClockThroughSpringDst() {
+        val zone = java.time.ZoneId.of("Europe/Berlin")
+        val range = BriefingPipeline.range("MORNING", "2026-03-29", 0L, zone = zone)
+        assertEquals(
+            java.time.ZonedDateTime.parse("2026-03-28T22:00:00+01:00[Europe/Berlin]").toInstant().toEpochMilli(),
+            range[0],
+        )
+        assertEquals(
+            java.time.ZonedDateTime.parse("2026-03-29T10:00:00+02:00[Europe/Berlin]").toInstant().toEpochMilli(),
+            range[1],
+        )
+    }
+
     @Test
     fun historicalCatchUpDefersFutureRowsWithoutLosingOutOfOrderIds() = runBlocking {
         db = InfoAgentDatabase.build(context, "slice-historical-bound.db")

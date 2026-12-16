@@ -98,8 +98,11 @@ interface MemoryDao {
     @Query("DELETE FROM recycle WHERE expire_at <= :now")
     suspend fun purgeExpiredRecycle(now: Long)
 
-    @Query("SELECT * FROM recycle WHERE expire_at > :now ORDER BY deleted_at DESC LIMIT :limit")
+    @Query("SELECT * FROM recycle WHERE expire_at > :now ORDER BY deleted_at DESC, id DESC LIMIT :limit")
     suspend fun recycleList(now: Long, limit: Int): List<RecycleEntity>
+
+    @Query("SELECT * FROM recycle WHERE expire_at > :now AND (deleted_at < :beforeTime OR (deleted_at = :beforeTime AND id < :beforeId)) ORDER BY deleted_at DESC, id DESC LIMIT :limit")
+    suspend fun recycleListBefore(now: Long, beforeTime: Long, beforeId: Long, limit: Int): List<RecycleEntity>
 
     @Query("SELECT * FROM recycle WHERE id = :id LIMIT 1")
     suspend fun recycle(id: Long): RecycleEntity?

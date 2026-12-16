@@ -28,24 +28,37 @@ interface MemoDao {
     @Query("SELECT * FROM memo_item WHERE id = :id LIMIT 1")
     suspend fun byId(id: Long): MemoItemEntity?
 
+    @Query("SELECT * FROM memo_item WHERE id = :id")
+    fun observeExactMemo(id: Long): Flow<List<MemoItemEntity>>
+
+    @Query("SELECT m.* FROM memo_item m JOIN reminder r ON r.memo_id = m.id WHERE r.id = :reminderId AND r.kind = 'MEMO'")
+    fun observeMemoForReminder(reminderId: Long): Flow<List<MemoItemEntity>>
+
+    @Query("UPDATE memo_item SET text = :text, assigned_time = :time, updated_at = :now " +
+        "WHERE id = :id AND updated_at = :expectedUpdatedAt")
+    suspend fun editExactMemo(id: Long, expectedUpdatedAt: Long, text: String, time: Long?, now: Long): Int
+
+    @Query("UPDATE memo_item SET done = :done, updated_at = :now WHERE id = :id AND updated_at = :expectedUpdatedAt")
+    suspend fun finishExactMemo(id: Long, expectedUpdatedAt: Long, done: Long, now: Long): Int
+
     @Query("UPDATE memo_item SET text = :text, assigned_time = :time, updated_at = :now WHERE id = :id")
     suspend fun updateTextAndTime(id: Long, text: String, time: Long?, now: Long)
 
     @Query("UPDATE memo_item SET kind = :kind, sort_order = :order, cycle_date = :cycleDate, updated_at = :now WHERE id = :id")
     suspend fun updateKindOrder(id: Long, kind: String, order: Long, cycleDate: String, now: Long)
 
-    /** B8：超过保留期的临时事件（按 cycle_date 判定） */
+    /** 只归档保留期外已完成的临时事件。 */
     @Query(
         "SELECT * FROM memo_item WHERE kind = 'TEMP' AND cycle_date < :cutoff " +
-            "AND (done != 0 OR assigned_time IS NULL OR assigned_time < :deadlineCutoff) ORDER BY cycle_date ASC",
+            "AND done != 0 ORDER BY cycle_date ASC",
     )
-    suspend fun staleTempBefore(cutoff: String, deadlineCutoff: Long): List<MemoItemEntity>
+    suspend fun completedTempBefore(cutoff: String): List<MemoItemEntity>
 
     @Query(
         "SELECT * FROM memo_item WHERE kind = 'TEMP' AND cycle_date < :today AND done = 0 " +
-            "AND assigned_time IS NOT NULL ORDER BY assigned_time, cycle_date, sort_order, id",
+            "ORDER BY assigned_time IS NULL, assigned_time, cycle_date, sort_order, id",
     )
-    fun observeCrossDayDatedTemp(today: String): Flow<List<MemoItemEntity>>
+    fun observeCrossDayOpenTemp(today: String): Flow<List<MemoItemEntity>>
 
     @Query("SELECT * FROM memo_item WHERE cycle_date = :date AND kind = :kind ORDER BY sort_order ASC, id ASC")
     fun observe(date: String, kind: String): Flow<List<MemoItemEntity>>
@@ -82,7 +95,7 @@ interface MemoDao {
 
     @Query(
         "SELECT * FROM memo_item WHERE (kind = 'DAILY' " +
-            "OR (kind = 'TEMP' AND cycle_date = :today AND assigned_time IS NULL) " +
+            "OR (kind = 'TEMP' AND assigned_time IS NULL AND (cycle_date = :today OR (cycle_date < :today AND done = 0))) " +
             "OR (assigned_time IS NOT NULL AND assigned_time < :tomorrow)) ORDER BY sort_order, id",
     )
     fun agenda(today: String, tomorrow: Long): kotlinx.coroutines.flow.Flow<List<MemoItemEntity>>
@@ -108,9 +121,17 @@ interface MemoDao {
 
     @Query(
         "SELECT m.id FROM memo_item m JOIN memo_source s ON s.memo_id = m.id " +
-            "WHERE s.msg_id = :messageId AND m.done = 0 AND (m.kind = 'STAGE' OR m.cycle_date = :today) LIMIT 1",
+            "WHERE s.msg_id = :messageId AND m.done = 0 " +
+            "AND (m.kind IN ('TEMP', 'STAGE') OR m.cycle_date = :today) ORDER BY m.id LIMIT 1",
     )
     suspend fun openMemoForMessage(messageId: Long, today: String): Long?
+
+    @Query(
+        "SELECT m.id FROM memo_item m WHERE m.done = 0 AND (m.source_msg_id = :messageId " +
+            "OR EXISTS (SELECT 1 FROM memo_source s WHERE s.memo_id = m.id AND s.msg_id = :messageId)) " +
+            "ORDER BY m.id LIMIT 1",
+    )
+    suspend fun anyOpenMemoForMessage(messageId: Long): Long?
 
     @Query("SELECT IFNULL(MAX(sort_order), 0) + 1 FROM memo_item WHERE cycle_date = :today AND kind = 'TEMP'")
     suspend fun nextTempOrder(today: String): Long

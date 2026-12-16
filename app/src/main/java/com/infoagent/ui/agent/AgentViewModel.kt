@@ -46,6 +46,20 @@ data class WindowInfoUi(
 class AgentViewModel(app: Application) : AndroidViewModel(app) {
 
     private val db = InfoAgentDatabase.get(app)
+    private val briefMemos = com.infoagent.data.repo.MemoRepository(db)
+    internal fun openBriefMemos(date: String) = kotlinx.coroutines.flow.combine(
+        db.memoDao().observe(date, "DAILY"),
+        db.memoDao().observe(date, "TEMP"),
+    ) { daily, temporary -> (daily + temporary).filter { it.done == 0L } }
+
+    internal suspend fun completeBriefMemo(id: Long, date: String, createdAt: Long): Boolean {
+        if (date != com.infoagent.data.util.DayBoundary.today()) return false
+        if (!briefMemos.completeFromBrief(id, date, createdAt)) return false
+        // The memo is already complete. Sync can only remove its obsolete alarm.
+        com.infoagent.remind.ReminderScheduler.sync(getApplication(), id)
+        return true
+    }
+
     private val settings = SettingsRepository(app)
     private val client = OpenAiCompatibleClient()
     private val pipeline = BriefingPipeline(
@@ -227,7 +241,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
 
     fun briefOf(slice: com.infoagent.data.db.BriefSliceEntity): com.infoagent.agent.model.Brief? {
         val json = slice.payloadJson ?: return null
-        val key = "${slice.id}:${slice.state}:${json.hashCode()}"
+        val key = "${slice.id}:${slice.state}:${com.infoagent.data.util.DedupKeys.contentHash(json)}"
         synchronized(briefCache) {
             if (briefCache.containsKey(key)) return briefCache[key]
         }
@@ -331,48 +345,15 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** 简报推荐 👍👎 → 写反馈表并回写引用的事实（§8.5 card 级反馈） */
-    fun voteRecommendation(itemIndex: Int, memoryRefs: List<Long>, up: Boolean, sliceId: Long? = null) {
-        viewModelScope.launch {
-            try {
-                db.withTransaction {
-                    db.agentDao().insertBriefFeedback(
-                        com.infoagent.data.db.BriefFeedbackEntity(
-                            runId = _run.value?.runId,
-                            sliceId = sliceId,
-                            section = "recommendation",
-                            itemIndex = itemIndex.toLong(),
-                            vote = if (up) 1L else 0L,
-                            ts = System.currentTimeMillis(),
-                        ),
-                    )
-                    memoryRefs.distinct().forEach { factId ->
-                        val fact = db.memoryDao().factById(factId) ?: return@forEach
-                        if (fact.validTo != null || fact.status == "DISMISSED") return@forEach
-                        val now = System.currentTimeMillis()
-                        // A7：把 👍👎 累加进 feedback_sum 并据此重算，下一次记忆合并不再抹掉
-                        val nextFeedback = fact.feedbackSum + if (up) 2L else -5L
-                        val days = fact.lastSeen?.let { (now - it).toDouble() / 86_400_000.0 } ?: 0.0
-                        val next = com.infoagent.agent.MemoryMath
-                            .confidence(fact.evidenceCount.toInt(), nextFeedback.toInt(), days)
-                            .coerceAtLeast(0)
-                            .toLong()
-                        db.memoryDao().updateConfidence(
-                            factId,
-                            next,
-                            nextFeedback,
-                            if (next <= 0) "DISMISSED" else "ACTIVE",
-                            now,
-                        )
-                    }
-                }
-                _memoryMessage.value = if (up) "已记录为有帮助" else "已记录为不合适"
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                _memoryMessage.value = "反馈未保存，请重试"
-            }
-        }
+    internal suspend fun voteRecommendation(sliceId: Long, payload: String, index: Int, up: Boolean): String = try {
+        val result = com.infoagent.data.repo.BriefVoteStore.record(
+            db, sliceId, payload, index, up, com.infoagent.data.util.DayBoundary.today(),
+        )
+        result
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        "反馈未保存，可以重试"
     }
 
     fun clearMemoryMessage() {
@@ -520,7 +501,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
             val err = settings.saveApi(d.baseUrl, d.endpoint, d.model, d.temperature, d.maxTokens, apiKey)
             _toast.value = err ?: "已保存"
             if (err == null) {
-                _draft.value = _draft.value.copy(apiKeyPresent = !settings.apiKey().isNullOrBlank())
+                _draft.value = _draft.value.copy(apiKeyPresent = settings.snapshot().apiKeyPresent)
             }
         }
     }

@@ -47,6 +47,16 @@ interface MessageDao {
     @Query("UPDATE wechat_message SET flagged = :flag WHERE id = :id")
     suspend fun updateFlagged(id: Long, flag: Long)
 
+    @Query("SELECT * FROM wechat_message WHERE flagged = :flag AND recalled = 0 ORDER BY ts DESC, id DESC LIMIT :limit")
+    fun observeMarked(flag: Long, limit: Int): Flow<List<WechatMessageEntity>>
+
+    @Query("UPDATE wechat_message SET flagged = CASE WHEN flagged = :flag THEN 0 ELSE :flag END " +
+        "WHERE id = :id AND recalled = 0 AND :flag IN (1, 2)")
+    suspend fun toggleMark(id: Long, flag: Long): Int
+
+    @Query("UPDATE wechat_message SET flagged = 0 WHERE id = :id AND flagged = :expected AND recalled = 0")
+    suspend fun clearMark(id: Long, expected: Long): Int
+
     @Query("UPDATE wechat_message SET archived = 1 WHERE id = :id")
     suspend fun markArchived(id: Long)
 
@@ -81,8 +91,39 @@ interface MessageDao {
     """)
     fun observeScopedMessages(peerId: String, appSource: String, origin: String, limit: Int): Flow<List<WechatMessageEntity>>
 
+    @Query("SELECT COUNT(*) FROM wechat_message WHERE peer_id = :peerId AND app_source = :appSource " +
+        "AND source = 'notification' AND recalled = 0 AND ts >= :fromTime AND ts < :toTime")
+    suspend fun countTranscriptDay(peerId: String, appSource: String, fromTime: Long, toTime: Long): Int
+
+    @Query("SELECT * FROM wechat_message WHERE peer_id = :peerId AND app_source = :appSource " +
+        "AND source = 'notification' AND recalled = 0 AND ts >= :fromTime AND ts < :toTime ORDER BY ts, id LIMIT :limit")
+    suspend fun transcriptDay(peerId: String, appSource: String, fromTime: Long, toTime: Long, limit: Int): List<WechatMessageEntity>
+
     @Query("SELECT * FROM wechat_message WHERE id = :id")
     fun observeExactMessage(id: Long): Flow<List<WechatMessageEntity>>
+
+    @Query("""
+        WITH anchor AS (
+            SELECT id, ts, peer_id, app_source, source FROM wechat_message
+            WHERE id = :anchorId AND peer_id = :peer AND app_source = :appSource AND source = :origin
+        ), older AS (
+            SELECT m.id FROM anchor a JOIN wechat_message m
+            ON m.peer_id = a.peer_id AND m.app_source = a.app_source AND m.source = a.source
+            WHERE a.source = 'notification' AND a.app_source IN ('qq', 'wechat')
+              AND m.ts <= a.ts AND (m.ts < a.ts OR m.id < a.id)
+            ORDER BY m.ts DESC, m.id DESC LIMIT 24
+        ), newer AS (
+            SELECT m.id FROM anchor a JOIN wechat_message m
+            ON m.peer_id = a.peer_id AND m.app_source = a.app_source AND m.source = a.source
+            WHERE a.source = 'notification' AND a.app_source IN ('qq', 'wechat')
+              AND m.ts >= a.ts AND (m.ts > a.ts OR m.id > a.id)
+            ORDER BY m.ts ASC, m.id ASC LIMIT 24
+        )
+        SELECT * FROM wechat_message WHERE id IN (
+            SELECT id FROM anchor UNION ALL SELECT id FROM older UNION ALL SELECT id FROM newer
+        ) ORDER BY ts ASC, id ASC
+    """)
+    fun observeAnchorWindow(anchorId: Long, peer: String, appSource: String, origin: String): Flow<List<WechatMessageEntity>>
 
     data class HistoryPreview(
         val peerId: String, val peerName: String, val appSource: String, val origin: String,

@@ -47,7 +47,7 @@ object TodayAgenda {
             val kind = when {
                 historyKind == Attention.Kind.INACTIVE || historyKind == Attention.Kind.HIDDEN -> historyKind
                 // A deliberate star is a local user action; it doesn't authorize model input.
-                msg.flagged != 0L -> Attention.Kind.IMPORTANT
+                msg.flagged == 1L -> Attention.Kind.IMPORTANT
                 else -> when (NotificationRelevance.evaluate(msg, group)) {
                     NotificationRelevance.Kind.DIRECT_ASK -> Attention.Kind.REPLY
                     NotificationRelevance.Kind.DIRECT_UPDATE,

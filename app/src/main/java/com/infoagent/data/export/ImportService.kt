@@ -19,7 +19,7 @@ class ImportService(private val db: InfoAgentDatabase) {
 
     companion object {
         /** 部分文件提供方不报告长度，按实际读取的字节数执行上限。 */
-        fun readBackup(input: java.io.InputStream, maxBytes: Int = 12 * 1024 * 1024): String {
+        fun readBackup(input: java.io.InputStream, maxBytes: Int = MAX_BACKUP_BYTES): String {
             val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
             val out = java.io.ByteArrayOutputStream()
             while (true) {

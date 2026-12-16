@@ -50,7 +50,9 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 @Composable
-fun TodayScreen(onCapture: () -> Unit, vm: TodayViewModel = viewModel()) {
+fun TodayScreen(
+    onCapture: () -> Unit, vm: TodayViewModel = viewModel(), onOpenMemo: ((Long) -> Unit)? = null,
+) {
     val paneActive = LocalWorkspacePaneActive.current
     var memosOpen by rememberSaveable { mutableStateOf(false) }
     val memosState = rememberSaveableStateHolder()
@@ -60,6 +62,7 @@ fun TodayScreen(onCapture: () -> Unit, vm: TodayViewModel = viewModel()) {
     var log by rememberSaveable { mutableStateOf(false) }
     var source by rememberSaveable { mutableStateOf<Long?>(null) }
     val onMemos = { memosOpen = true }
+    val openMemo = onOpenMemo ?: { _: Long -> onMemos() }
     if (memosOpen) {
         BackHandler(enabled = paneActive) { memosOpen = false }
         Column(Modifier.fillMaxSize().testTag("today-inline-memos")) {
@@ -187,7 +190,7 @@ fun TodayScreen(onCapture: () -> Unit, vm: TodayViewModel = viewModel()) {
                 } else {
                     fun androidx.compose.foundation.lazy.LazyListScope.agendaRows(entries: List<AgendaItem>, hero: Boolean) {
                         items(entries, key = { it.key }) { item ->
-                            AgendaRow(item, hero, current.now, Modifier.animateItem(), onSource = { source = it }, onMemos = onMemos) {
+                            AgendaRow(item, hero, current.now, Modifier.animateItem(), onSource = { source = it }, onMemo = openMemo) {
                                 scope.launch {
                                     suspend fun save(done: Boolean): Boolean = try {
                                         vm.setDone(item, done)
@@ -220,7 +223,7 @@ fun TodayScreen(onCapture: () -> Unit, vm: TodayViewModel = viewModel()) {
                         agendaRows(sections.next, hero = false)
                     }
                     if (aiPreview.isNotEmpty()) item("today-memos-shelf") {
-                        TodayMemosShelf(previews = aiPreview, onOpen = onMemos, onSource = { source = it })
+                        TodayMemosShelf(previews = aiPreview, onOpen = openMemo, onSource = { source = it })
                     }
                     for (group in sections.remaining) {
                         item("agenda-section-" + group.title) { AgendaHeading(group.title, group.items.size) }
@@ -252,7 +255,7 @@ internal fun TodayFeedbackHost(state: SnackbarHostState, modifier: Modifier = Mo
 
 @Composable
 private fun TodayMemosShelf(
-    previews: List<MemoItemEntity>, onOpen: () -> Unit, onSource: (Long) -> Unit,
+    previews: List<MemoItemEntity>, onOpen: (Long) -> Unit, onSource: (Long) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     Column(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 2.dp).testTag("today-memos-shelf")) {
@@ -261,8 +264,7 @@ private fun TodayMemosShelf(
         previews.forEach { memo ->
             HorizontalDivider(color = colors.outlineVariant.copy(alpha = .45f))
             Column(Modifier.fillMaxWidth().clickable {
-                val anchor = memo.sourceMsgId
-                if (anchor != null) onSource(anchor) else onOpen()
+                onOpen(memo.id)
             }.padding(horizontal = 2.dp, vertical = 10.dp)) {
                 Text(memo.text, maxLines = 2, overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.bodyLarge)
@@ -271,6 +273,9 @@ private fun TodayMemosShelf(
                 } ?: "无明确截止时间"
                 Text("AI 整理 · $deadline", style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant)
+            }
+            memo.sourceMsgId?.let { anchor ->
+                LiquidTextButton(onClick = { onSource(anchor) }) { Text("查看原话") }
             }
         }
     }
@@ -328,7 +333,7 @@ private fun AgendaHeading(title: String, count: Int? = null) {
 
 @Composable
 private fun AgendaRow(item: AgendaItem, lead: Boolean, now: Long, modifier: Modifier, onSource: (Long) -> Unit,
-    onMemos: () -> Unit, onDone: () -> Unit) {
+    onMemo: (Long) -> Unit, onDone: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val dark = colors.background.luminance() < 0.5f
     val task = (item as? AgendaItem.Task)?.memo
@@ -350,7 +355,7 @@ private fun AgendaRow(item: AgendaItem, lead: Boolean, now: Long, modifier: Modi
     val surface = if (lead) Modifier.clip(RoundedCornerShape(26.dp))
         .background(colors.surfaceContainerLow) else Modifier
     Row(modifier.fillMaxWidth().then(surface).clickable {
-        if (source != null) onSource(source) else onMemos()
+        if (task != null) onMemo(task.id) else source?.let(onSource)
     }.padding(start = if (lead) 20.dp else 2.dp, end = if (lead) 8.dp else 0.dp,
         top = if (lead) 14.dp else 8.dp,
         bottom = if (lead) 14.dp else 8.dp),
@@ -373,8 +378,12 @@ private fun AgendaRow(item: AgendaItem, lead: Boolean, now: Long, modifier: Modi
                     else -> "消息"
                 }
                 val sourceLabel = if (ai) "AI 整理 · $origin · 查看原话" else "$origin · 查看原话"
-                Text(sourceLabel, style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant, modifier = Modifier.padding(top = 3.dp))
+                if (task == null) {
+                    Text(sourceLabel, style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant, modifier = Modifier.padding(top = 3.dp))
+                } else {
+                    LiquidTextButton(onClick = { onSource(source) }) { Text(sourceLabel) }
+                }
             } else if (ai) {
                 Text("AI 整理", modifier = Modifier.padding(top = 3.dp),
                     style = MaterialTheme.typography.labelMedium, color = colors.primary)

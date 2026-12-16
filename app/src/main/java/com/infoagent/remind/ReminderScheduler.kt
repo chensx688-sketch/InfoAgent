@@ -14,6 +14,7 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.workDataOf
+import androidx.work.await
 import com.infoagent.data.db.InfoAgentDatabase
 import com.infoagent.data.db.ReminderEntity
 import java.util.concurrent.TimeUnit
@@ -41,19 +42,23 @@ object ReminderScheduler {
         replace(context, memoId, memo?.text.orEmpty(), memo?.assignedTime?.takeIf { memo.done == 0L })
     }
 
-    /** Explicit UI action. True confirms durable consent and a matching persisted reminder, not OS delivery. */
-    suspend fun confirmAiReminder(context: Context, memoId: Long): Boolean = mutation.withLock {
+    /** Explicit UI action. These are scheduling receipts, never delivery guarantees. */
+    suspend fun confirmAiReminder(context: Context, memoId: Long): ReminderReceipt = mutation.withLock {
         val db = InfoAgentDatabase.get(context)
         val (prior, next) = persistAiConfirmation(db, memoId, System.currentTimeMillis())
-            ?: return@withLock false
+            ?: return@withLock ReminderReceipt(saved = false)
         if (prior != null && prior.id != next.id) disarm(context, prior)
-        runCatching { arm(context, next.id, next.fireAt) }
-        db.scheduleDao().reminderOfMemo(memoId)?.let {
+        try { NotificationChannels.ensure(context) } catch (_: RuntimeException) { /* report actual unknown/missing */ }
+        val channel = runCatching { keyTimeChannel(context) }.getOrDefault(ReminderChannel.UNKNOWN)
+        val disposition = if (channel == ReminderChannel.APP_BLOCKED || channel == ReminderChannel.CHANNEL_BLOCKED)
+            ReminderSchedule.NOT_ACCEPTED else arm(context, next.id, next.fireAt)
+        val stillCurrent = db.scheduleDao().reminderOfMemo(memoId)?.let {
             it.id == next.id && it.fireAt == next.fireAt && it.fired == 0L &&
                 db.memoDao().byId(memoId)?.let { memo ->
                     memo.origin == "AI_CONFIRMED" && memo.assignedTime == next.fireAt && memo.done == 0L
                 } == true
         } == true
+        ReminderReceipt(stillCurrent, disposition, channel)
     }
 
     internal suspend fun persistAiConfirmation(
@@ -68,7 +73,10 @@ object ReminderScheduler {
         }
         val dao = db.scheduleDao()
         val old = dao.reminderOfMemo(memoId)
-        if (old?.fireAt == fireAt && old.fired == 0L) return@withTransaction old to old
+        if (old?.fireAt == fireAt) {
+            // A previous delivery can appear to be in the future after a device clock rollback.
+            return@withTransaction if (old.fired == 0L) old to old else null
+        }
         dao.deleteRemindersOfMemo(memoId)
         val next = ReminderEntity(kind = "MEMO", memoId = memoId, title = memo.text, fireAt = fireAt)
         old to next.copy(id = dao.insertReminder(next))
@@ -138,27 +146,39 @@ object ReminderScheduler {
         return am.canScheduleExactAlarms()
     }
 
-    private fun arm(context: Context, reminderId: Long, fireAt: Long) {
+    private suspend fun arm(context: Context, reminderId: Long, fireAt: Long): ReminderSchedule {
         val am = context.getSystemService(AlarmManager::class.java)
-        if (am != null && fireAt > System.currentTimeMillis()) {
-            val pi = alarmIntent(context, reminderId)
-            if (runCatching {
+        val pending = if (am != null && fireAt > System.currentTimeMillis()) alarmIntent(context, reminderId) else null
+        return attemptReminderSchedule(
+            exact = {
+                am != null && pending != null && runCatching {
                     if (!hasExactAlarmPermission(context)) return@runCatching false
-                    am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, fireAt, pi)
+                    am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, fireAt, pending)
                     true
                 }.getOrDefault(false)
-            ) return
-            if (runCatching { am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, fireAt, pi) }.isSuccess) return
-        }
-        queue(context, reminderId, (fireAt - System.currentTimeMillis()).coerceAtLeast(0))
+            },
+            inexact = {
+                am != null && pending != null && runCatching {
+                    am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, fireAt, pending)
+                }.isSuccess
+            },
+            work = { queue(context, reminderId, (fireAt - System.currentTimeMillis()).coerceAtLeast(0)) },
+        )
     }
 
-    private fun queue(context: Context, id: Long, delay: Long) {
+    private suspend fun queue(context: Context, id: Long, delay: Long): Boolean {
         val request = OneTimeWorkRequestBuilder<ReminderWorker>()
             .setInputData(workDataOf(KEY_ID to id))
             .setInitialDelay(delay, TimeUnit.MILLISECONDS)
             .build()
-        WorkManager.getInstance(context).enqueueUniqueWork("reminder_$id", ExistingWorkPolicy.KEEP, request)
+        return try {
+            WorkManager.getInstance(context).enqueueUniqueWork("reminder_$id", ExistingWorkPolicy.KEEP, request).await()
+            true
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun alarmIntent(context: Context, reminderId: Long): PendingIntent {

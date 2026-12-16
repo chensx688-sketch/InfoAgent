@@ -181,7 +181,7 @@ class WorkspaceFlowUiTest {
                 assignedTime = deadline, createdAt = 123, updatedAt = 123, origin = "AI"))
             // Include other fixtures if this Robolectric instance shares a synthetic DB.
             val current = dao.list(day, "DAILY") + dao.listKind("STAGE") + dao.list(day, "TEMP")
-            fixture to (current.count { it.done == 0L } + dao.observeCrossDayDatedTemp(day).first().size)
+            fixture to (current.count { it.done == 0L } + dao.observeCrossDayOpenTemp(day).first().size)
         }
         compose.setContent {
             InfoAgentTheme(darkTheme = true) {

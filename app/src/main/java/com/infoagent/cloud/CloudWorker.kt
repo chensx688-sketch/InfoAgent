@@ -30,26 +30,25 @@ class CloudWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
         val settings = CloudSettings(applicationContext)
         // 更新检查与状态上报分开：即使用户关掉上报，也应该能每天收一次新版本通知
         if (settings.autoUpdate()) {
-            val check = UpdateChecker(applicationContext, token = settings.updaterToken())
-                .checkAny(settings.manifestUrls(), BuildConfig.VERSION_CODE)
-            settings.setLastCheck(describe(check))
-            if (check is UpdateCheck.Available && check.info.versionCode != settings.lastNotifiedVersion()) {
-                runCatching { notifyUpdate(check.info) }
-                settings.setLastNotifiedVersion(check.info.versionCode)
+            val (urls, token) = settings.savedUpdateRequest()
+            val check = UpdateChecker(applicationContext, token = token).checkAny(urls, BuildConfig.VERSION_CODE)
+            settings.setLastCheck(check, describe(check))
+            if (check is UpdateCheck.Available) {
+                recordOnlyDeliveredUpdate(check.info.versionCode, settings.lastNotifiedVersion(),
+                    deliver = { notifyUpdate(check.info) }, record = settings::setLastNotifiedVersion)
             }
         }
 
-        if (!settings.enabled()) return Result.success()
-        val config = settings.reportConfig()
-        if (config.mode != ReportMode.NONE) {
-            runCatching {
-                val snapshot = HealthCollector.collect(applicationContext)
-                HealthReporter().report(config, snapshot)
-            }.onSuccess { result ->
-                settings.setLastReport(result.getOrElse { "上报失败：${it.message?.take(60)}" })
-            }.onFailure { e ->
-                settings.setLastReport("上报失败：${e.message?.take(60)}")
-            }
+        try {
+            val config = settings.activeReportConfig() ?: return Result.success()
+            val snapshot = HealthCollector.collect(applicationContext)
+            if (settings.activeReportConfig() != config) return Result.success()
+            val result = HealthReporter().report(config, snapshot)
+            settings.setLastReport(result.getOrElse { "上报失败，请检查连接" })
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            settings.setLastReport("上报失败，请检查本机设置和连接")
         }
         return Result.success()
     }
@@ -61,12 +60,12 @@ class CloudWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
         is UpdateCheck.Failed -> check.reason
     }
 
-    private fun notifyUpdate(info: UpdateInfo) {
+    private fun notifyUpdate(info: UpdateInfo): Boolean {
         NotificationChannels.ensure(applicationContext)
         val intent = Intent(applicationContext, MainActivity::class.java)
             // 直达设置页的「更新」段落，不用用户自己去翻
             .putExtra("open", "settings")
-            .putExtra("section", "update")
+            .putExtra("section", "cloud")
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         val pending = PendingIntent.getActivity(
             applicationContext,
@@ -90,12 +89,19 @@ class CloudWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
                 applicationContext,
                 Manifest.permission.POST_NOTIFICATIONS,
             ) == PackageManager.PERMISSION_GRANTED
-        if (canNotify) {
-            val manager = NotificationManagerCompat.from(applicationContext)
-            if (manager.areNotificationsEnabled()) {
-                manager.notify(7301, notification)
-            }
+        if (!canNotify) return false
+        val manager = NotificationManagerCompat.from(applicationContext)
+        if (!manager.areNotificationsEnabled()) return false
+        if (Build.VERSION.SDK_INT >= 26) {
+            val system = applicationContext.getSystemService(android.app.NotificationManager::class.java)
+                ?: return false
+            val channel = system.getNotificationChannel(NotificationChannels.CLOUD) ?: return false
+            if (channel.importance == android.app.NotificationManager.IMPORTANCE_NONE) return false
+            if (Build.VERSION.SDK_INT >= 28 && channel.group != null &&
+                system.getNotificationChannelGroup(channel.group)?.isBlocked == true) return false
         }
+        manager.notify(7301, notification)
+        return true
     }
 
     companion object {
@@ -112,4 +118,9 @@ class CloudWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
             }
         }
     }
+}
+/** The dedup cursor is a record of accepted dispatch, not an attempted notification. */
+internal fun recordOnlyDeliveredUpdate(version: Int, lastVersion: Int, deliver: () -> Boolean, record: (Int) -> Unit) {
+    if (version <= lastVersion) return
+    if (runCatching(deliver).getOrDefault(false)) record(version)
 }

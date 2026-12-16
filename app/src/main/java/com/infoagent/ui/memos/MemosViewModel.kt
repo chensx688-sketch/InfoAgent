@@ -28,7 +28,7 @@ class MemosViewModel(app: Application) : AndroidViewModel(app) {
     val daily: Flow<List<MemoItemEntity>> = _today.flatMapLatest { repo.dailyFlow(it) }
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    val crossDayDatedTemp = _today.flatMapLatest { repo.crossDayDatedTempFlow(it) }
+    val crossDayOpenTemp = _today.flatMapLatest { repo.crossDayOpenTempFlow(it) }
 
     val temp: Flow<List<MemoItemEntity>> = _today.flatMapLatest { repo.tempFlow(it) }
 
@@ -88,7 +88,7 @@ class MemosViewModel(app: Application) : AndroidViewModel(app) {
         com.infoagent.remind.ReminderScheduler.syncMissing(getApplication())
     }
 
-    suspend fun confirmAiReminder(id: Long): Boolean =
+    suspend fun confirmAiReminder(id: Long): com.infoagent.remind.ReminderReceipt =
         com.infoagent.remind.ReminderScheduler.confirmAiReminder(getApplication(), id)
 
     suspend fun sources(item: MemoItemEntity) = repo.sourceFocus(item)

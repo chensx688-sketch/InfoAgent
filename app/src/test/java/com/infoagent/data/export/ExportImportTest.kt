@@ -397,4 +397,26 @@ class ExportImportTest {
         val focused = com.infoagent.data.repo.RefFocusBuilder.load(local.messageDao(), refs("wechat_points"))
         assertEquals("交报告", focused.rows.single { it.focused }.msg.content)
     }
+    @Test
+    fun stagedExportCanBeReadAndRestoredByTheCurrentImporter() = runBlocking {
+        val source = db("staged-backup-source.db")
+        val receipt = MessageRepository(source).ingest(
+            IncomingMessage("qq", "fixture", "fixture", "fixture", "IN", "text", "实训手簿", 123L),
+        ) as IngestResult.Created
+        val memo = requireNotNull(com.infoagent.data.repo.MemoRepository(source).addFromMessage(receipt.id))
+        val staged = BackupExportStage.prepare(context.cacheDir) { ExportService(source).exportTo(it) }
+        val delivered = java.io.ByteArrayOutputStream()
+        try {
+            BackupExportStage.publish(staged, { delivered }, { delivered.toByteArray().inputStream() })
+            val dest = db("staged-backup-destination.db")
+            val report = ImportService(dest).restore(ImportService.readBackup(delivered.toByteArray().inputStream()))
+            assertEquals(1, report.messagesImported)
+            assertEquals(1, report.memosImported)
+            val restored = dest.memoDao().byId(memo)!!
+            assertEquals("实训手簿", dest.messageDao().findById(restored.sourceMsgId!!)!!.content)
+            assertEquals(listOf(restored.sourceMsgId), dest.ftsStore.search("实训手簿"))
+        } finally {
+            staged.delete()
+        }
+    }
 }

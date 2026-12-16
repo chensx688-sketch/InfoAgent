@@ -28,7 +28,7 @@ object MessageTranscript {
         val target = day.ifBlank { messages.maxByOrNull { it.ts }?.let { DayBoundary.dayOf(it.ts) }.orEmpty() }
         if (target.isBlank()) return ""
         val inDay = messages
-            .filter { DayBoundary.dayOf(it.ts) == target }
+            .filter { it.recalled == 0L && DayBoundary.dayOf(it.ts) == target }
             .sortedWith(compareBy({ it.ts }, { it.id }))
         if (inDay.isEmpty()) return ""
         val header = "—— $target 与 $peerName 的对话（${inDay.size} 条）——"

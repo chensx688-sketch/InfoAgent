@@ -124,6 +124,33 @@ class NotificationChannelTest {
     }
 
     @Test
+    fun permissionRevokedAtNotifyReleasesOnlyTheClaimAndAllowsAnExplicitRetry() = runBlocking {
+        val app = context.applicationContext as android.app.Application
+        shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        NotificationChannels.ensure(app)
+        assertEquals(ReminderChannel.PERMITTED, keyTimeChannel(app))
+        val dao = InfoAgentDatabase.get(app).scheduleDao()
+        val id = dao.insertReminder(com.infoagent.data.db.ReminderEntity(
+            kind = "MEMO", title = "合成权限竞态", fireAt = System.currentTimeMillis() - 1_000,
+        ))
+        var rejected = 0
+        deliverReminder(app, id) { _, _ ->
+            rejected++
+            throw SecurityException("simulated permission change at notify")
+        }
+        assertEquals(1, rejected)
+        val next = requireNotNull(dao.reminder(id))
+        assertEquals("合成权限竞态", next.title)
+        assertEquals(0L, next.fired)
+        assertNull(next.firedAt)
+        var accepted = 0
+        deliverReminder(app, id) { _, _ -> accepted++ }
+        deliverReminder(app, id) { _, _ -> accepted++ }
+        assertEquals(1, accepted)
+        assertEquals(1L, dao.reminder(id)?.fired)
+    }
+
+    @Test
     fun reminderTracksMemoLifecycle() = runBlocking {
         val db = InfoAgentDatabase.get(context)
         val repo = com.infoagent.data.repo.MemoRepository(db)

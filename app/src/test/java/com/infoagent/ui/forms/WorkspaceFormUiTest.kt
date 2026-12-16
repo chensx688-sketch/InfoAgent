@@ -62,6 +62,23 @@ class WorkspaceFormUiTest {
     }
 
     @Test
+    fun messageMemoEditorCancelDoesNotSubmitAndHidesReminderInput() {
+        var submitted = 0
+        var cancelled = 0
+        compose.setContent {
+            InfoAgentTheme(darkTheme = false) {
+                MemoEditorForm("整理为备忘", "合成原话", "",
+                    onDismiss = { cancelled++ }, onConfirm = { _, _ -> submitted++ }, showTime = false)
+            }
+        }
+        compose.onNodeWithTag("memo-draft").performTextReplacement("未保存编辑")
+        compose.onNodeWithText("提醒时间").assertDoesNotExist()
+        compose.onNodeWithText("取消").assertIsDisplayed().performClick()
+        assertEquals(0, submitted)
+        assertEquals(1, cancelled)
+    }
+
+    @Test
     fun importBlocksBlankAndRepeatedSubmitAndRetainsDraftForRetry() {
         var callCount = 0
         var submitted = ""

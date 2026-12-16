@@ -32,8 +32,10 @@ class MainActivity : ComponentActivity() {
     private fun routeOf(intent: Intent?): String = when (intent?.getStringExtra("open")) {
         // 带 slice 的简报通知先落在今日页，再压入 Agent，返回一次即回一级
         "agent" -> if (intent?.getLongExtra("entity_id", 0L)?.let { it > 0 } == true) "today" else "agent"
-        "memo" -> "memos"
-        "settings" -> "settings"
+        "memo" -> com.infoagent.ui.nav.memoNotificationRoute(
+            intent?.getStringExtra("memo_target"), intent?.getLongExtra("entity_id", 0L) ?: 0L,
+        )
+        "settings" -> settingsEntryRoute(intent?.getStringExtra("section"))
         "messages" -> "messages"
         else -> "today"
     }
@@ -157,3 +159,9 @@ fun InfoAgentAppUi(
 
 
 
+
+/** Only the update aliases are exposed to notification intents. */
+internal fun settingsEntryRoute(section: String?): String = when (section) {
+    "update", "cloud" -> "settings/cloud"
+    else -> "settings"
+}

@@ -28,15 +28,17 @@ import java.util.concurrent.TimeUnit
 class AutoMemoWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
 
     override suspend fun doWork(): Result {
+        if (AutoMemoPause.isPaused(applicationContext)) return Result.success()
         val db = InfoAgentDatabase.get(applicationContext)
         val settings = SettingsRepository(applicationContext)
-        val pipeline = AutoMemoPipeline(db, OpenAiCompatibleClient(), { settings.config() })
+        val pipeline = AutoMemoPipeline(db, OpenAiCompatibleClient(), { settings.config() },
+            isPaused = { AutoMemoPause.isPaused(applicationContext) })
         val outcome = pipeline.run()
         // 成功后若还有未处理批次，接力；新到消息也从同一队列协调器保留后继。
         if (shouldContinue(outcome)) {
             val cursor = db.agentDao().autoMemoProgress() ?: 0L
             if ((db.messageDao().maxMessageId() ?: 0L) > cursor) {
-                enqueue(applicationContext, 1, manual = false)
+                enqueue(applicationContext, 1)
             }
         }
         return resultFor(outcome, runAttemptCount)
@@ -69,36 +71,29 @@ class AutoMemoWorker(context: Context, params: WorkerParameters) : CoroutineWork
             else -> ExistingWorkPolicy.KEEP
         }
 
-        /** 显式重试排在已有任务之后，不取消可能已收到模型回复的任务。 */
-        fun retryNow(context: Context) {
-            queueScope.launch { enqueue(context.applicationContext, 0, manual = true) }
-        }
-
         /** 从首条消息计时；运行中的任务不会吞掉最后一次入库通知。 */
         fun scheduleDebounced(context: Context, delayMinutes: Long = 5) {
-            queueScope.launch { enqueue(context.applicationContext, delayMinutes, manual = false) }
+            queueScope.launch { enqueue(context.applicationContext, delayMinutes) }
         }
 
-        private suspend fun enqueue(context: Context, delayMinutes: Long, manual: Boolean): Unit =
+        private suspend fun enqueue(context: Context, delayMinutes: Long): Unit =
             withContext(Dispatchers.IO) {
                 queueMutex.withLock {
+                    if (AutoMemoPause.isPaused(context)) return@withLock
                     try {
                         val manager = WorkManager.getInstance(context)
-                        val policy = if (manual) ExistingWorkPolicy.APPEND_OR_REPLACE
-                        else {
-                            // A failed state lookup cannot justify dropping the new wake-up.
-                            val states = try {
-                                manager.getWorkInfosForUniqueWork(UNIQUE).get(10, TimeUnit.SECONDS)
-                                    .map { it.state }
-                            } catch (e: InterruptedException) {
-                                Thread.currentThread().interrupt()
-                                throw e
-                            } catch (_: Exception) {
-                                null
-                            }
-                            if (states == null) ExistingWorkPolicy.APPEND_OR_REPLACE
-                            else enqueuePolicy(states) ?: return@withLock
+                        // A failed state lookup cannot justify dropping the new wake-up.
+                        val states = try {
+                            manager.getWorkInfosForUniqueWork(UNIQUE).get(10, TimeUnit.SECONDS)
+                                .map { it.state }
+                        } catch (e: InterruptedException) {
+                            Thread.currentThread().interrupt()
+                            throw e
+                        } catch (_: Exception) {
+                            null
                         }
+                        val policy = if (states == null) ExistingWorkPolicy.APPEND_OR_REPLACE
+                        else enqueuePolicy(states) ?: return@withLock
                         val req = OneTimeWorkRequestBuilder<AutoMemoWorker>()
                             .setInitialDelay(delayMinutes, TimeUnit.MINUTES)
                             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)

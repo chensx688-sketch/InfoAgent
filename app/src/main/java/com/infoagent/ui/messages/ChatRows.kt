@@ -1,6 +1,7 @@
 package com.infoagent.ui.messages
 
 import com.infoagent.data.db.WechatMessageEntity
+import com.infoagent.data.util.DayBoundary
 import com.infoagent.ui.util.TimeFormat
 
 /**
@@ -12,7 +13,7 @@ import com.infoagent.ui.util.TimeFormat
 sealed interface ChatRow {
 
     /** 时间分隔：day 非空 = 换天（显示「今天 15:20」），day 为空 = 只是隔得久了（显示「15:20」） */
-    data class Separator(val day: String?, val time: String) : ChatRow
+    data class Separator(val day: String?, val time: String, val localDate: String) : ChatRow
 
     /** 一条消息。pos 决定圆角：只有一簇的最后一条带"小尾巴" */
     data class Msg(
@@ -49,7 +50,7 @@ object ChatRows {
             val current = clusters.lastOrNull()
             val prev = current?.lastOrNull()
             val sameCluster = prev != null &&
-                prev.direction == m.direction &&
+                prev.direction == m.direction && DayBoundary.dayOf(prev.ts) == DayBoundary.dayOf(m.ts) &&
                 (!(isGroup || showInboundSpeaker) || m.direction == "OUT" || (MessageTranscript.knownSender(m) != null && prev.sender == m.sender)) &&
                 m.ts - prev.ts <= CLUSTER_GAP_MS
             if (sameCluster && current != null) current.add(m) else clusters.add(mutableListOf(m))
@@ -58,14 +59,15 @@ object ChatRows {
         val rows = mutableListOf<ChatRow>()
         var lastDay: String? = null
         var lastTs = 0L
-        clusters.forEachIndexed { index, cluster ->
+        clusters.forEach { cluster ->
             val first = cluster.first()
+            val date = DayBoundary.dayOf(first.ts)
             val day = TimeFormat.dayLabel(first.ts)
             val time = TimeFormat.clock(first.ts)
-            if (day != lastDay) {
-                rows.add(ChatRow.Separator(day, time))
+            if (date != lastDay) {
+                rows.add(ChatRow.Separator(day, time, date))
             } else if (first.ts - lastTs > SEPARATOR_GAP_MS) {
-                rows.add(ChatRow.Separator(null, time))
+                rows.add(ChatRow.Separator(null, time, date))
             }
             cluster.forEachIndexed { i, message ->
                 val pos = when {
@@ -84,7 +86,7 @@ object ChatRows {
                     ),
                 )
             }
-            lastDay = day
+            lastDay = date
             lastTs = cluster.last().ts
         }
         return rows

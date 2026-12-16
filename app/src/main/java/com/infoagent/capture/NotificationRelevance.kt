@@ -62,6 +62,9 @@ object NotificationRelevance {
         if (raw.isBlank() || raw.length > 1_200 || leadingQuote.containsMatchIn(raw) || quoteBoundary.containsMatchIn(raw)) {
             return Kind.LOCAL_ONLY
         }
+        // Retaining an invitation locally does not prove the sender is asking this user to act.
+        // Old parser ignored this phrase entirely; do not silently expand automatic model input.
+        if ("邀请你" in raw) return Kind.LOCAL_ONLY
         // A mark or follow is never an authorization to send chat text to the model.
         when (Attention.classify(if (message.flagged != 0L) message.copy(flagged = 0L) else message,
             group = true, focus = false)) {

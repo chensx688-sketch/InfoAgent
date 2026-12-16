@@ -71,6 +71,7 @@ import com.infoagent.ui.design.WorkspaceHeader
 import com.infoagent.ui.design.recordBackdrop
 import com.infoagent.ui.design.rememberReduceMotion
 import com.infoagent.ui.memos.MemosScreen
+import com.infoagent.ui.memos.MemoDetailScreen
 import com.infoagent.ui.messages.MessagesScreen
 import com.infoagent.ui.theme.ThemeMode
 import com.infoagent.ui.today.TodayScreen
@@ -133,8 +134,14 @@ fun AppNavHost(startRoute: String = "today", deepLink: DeepLink? = null, request
             chooseRoot(it)
             return@LaunchedEffect
         }
-        if (startRoute == "memos" || startRoute == "settings") {
-            if (startRoute == "memos") selected = 0
+        if (startRoute == "settings/cloud") {
+            nav.navigate("settings") {
+                popUpTo(WORKSPACE) { inclusive = false }
+                launchSingleTop = true
+            }
+            nav.navigate("settings/cloud") { launchSingleTop = true }
+        } else if (startRoute == "memos" || startRoute == "settings" || startRoute.startsWith("memo/details/")) {
+            if (startRoute == "memos" || startRoute.startsWith("memo/details/")) selected = 0
             nav.navigate(startRoute) {
                 popUpTo(WORKSPACE) { inclusive = false }
                 launchSingleTop = true
@@ -176,7 +183,7 @@ fun AppNavHost(startRoute: String = "today", deepLink: DeepLink? = null, request
         },
         bottomBar = {
             if (!isSettings) {
-                val activeTab = if (route == "memos") 0 else if (deepBrief) 2 else selected
+                val activeTab = if (route == "memos" || route.startsWith("memo/details/")) 0 else if (deepBrief) 2 else selected
                 FloatingGlassDock(
                     items = tabs,
                     currentRoute = tabs[activeTab].route,
@@ -226,6 +233,9 @@ fun AppNavHost(startRoute: String = "today", deepLink: DeepLink? = null, request
                                                 when (index) {
                                                     0 -> TodayScreen(
                                                         onCapture = { nav.navigate("settings/capture") { launchSingleTop = true } },
+                                                        onOpenMemo = { id ->
+                                                            nav.navigate(memoNotificationRoute("item", id)) { launchSingleTop = true }
+                                                        },
                                                     )
                                                     1 -> MessagesScreen(onOpenAiMemos = {
                                                         nav.navigate("memos") { launchSingleTop = true }
@@ -237,6 +247,21 @@ fun AppNavHost(startRoute: String = "today", deepLink: DeepLink? = null, request
                                     }
                                 }
                                 composable("memos") { MemosScreen() }
+                                composable("memo/details/{target}/{localId}", arguments = listOf(
+                                    navArgument("target") { type = NavType.StringType },
+                                    navArgument("localId") { type = NavType.LongType },
+                                )) { entry ->
+                                    MemoDetailScreen(
+                                        target = entry.arguments?.getString("target").orEmpty(),
+                                        id = entry.arguments?.getLong("localId") ?: 0,
+                                        onMemos = {
+                                            nav.navigate("memos") {
+                                                popUpTo(WORKSPACE) { inclusive = false }
+                                                launchSingleTop = true
+                                            }
+                                        },
+                                    )
+                                }
                                 composable(
                                     "agent?sliceId={sliceId}&date={date}",
                                     arguments = listOf(
@@ -261,6 +286,7 @@ fun AppNavHost(startRoute: String = "today", deepLink: DeepLink? = null, request
                                     SettingsScreen(
                                         section = entry.arguments?.getString("section"),
                                         vm = settingsVm,
+                                        onOpenSection = { path -> nav.navigate("settings/$path") { launchSingleTop = true } },
                                         onBack = { nav.popBackStack() },
                                     )
                                 }
@@ -289,11 +315,13 @@ private fun GlobalActions(dark: Boolean, onTheme: () -> Unit, onSettings: () -> 
 
 private fun secondaryTitle(route: String, section: String?): String = when {
     route == "memos" -> "全部备忘"
+    route.startsWith("memo/details/") -> "待办详情"
     route.startsWith("agent?") -> "简报"
     route.startsWith("settings/") -> when (section) {
         "model" -> "模型与接口"
         "enrich" -> "按需联网搜索"
         "capture" -> "消息采集"
+        "permissions" -> "通知与提醒"
         "brief" -> "定时简报"
         "cloud" -> "云端更新"
         "data" -> "数据"

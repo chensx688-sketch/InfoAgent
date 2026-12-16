@@ -110,6 +110,11 @@ fun SettingsHomeScreen(
                     onClick = { onOpen("capture") },
                 )
                 SettingRow(
+                    title = "通知与提醒",
+                    subtitle = "系统通知、关键时间提醒和精确闹钟权限",
+                    onClick = { onOpen("permissions") },
+                )
+                SettingRow(
                     title = "定时简报",
                     subtitle = "自动生成时间",
                     value = briefSlots.ifBlank { "未设置" },
@@ -225,10 +230,18 @@ fun SettingsHomeScreen(
 
 private suspend fun withContextIo(block: () -> Unit) = kotlinx.coroutines.withContext(Dispatchers.IO) { block() }
 
-private fun cloudStatus(cloud: CloudSettings): String = when {
-    cloud.lastCheck().contains("发现新版本") -> " · 有新版"
-    cloud.lastCheck().contains("已是最新") -> " · 已最新"
-    else -> ""
+private fun cloudStatus(cloud: CloudSettings): String = when (cloud.storedUpdateStatus()) {
+    com.infoagent.data.settings.StoredUpdateStatus.AVAILABLE ->
+        if (cloud.storedUpdateVersion() > BuildConfig.VERSION_CODE) " · 有新版" else ""
+    com.infoagent.data.settings.StoredUpdateStatus.LATEST -> " · 已最新"
+    com.infoagent.data.settings.StoredUpdateStatus.UNSUPPORTED,
+    com.infoagent.data.settings.StoredUpdateStatus.FAILED -> ""
+    null -> when {
+        // Only legacy installations lack the typed state; support both former check producers.
+        cloud.lastCheck().startsWith("发现新版本 ") || cloud.lastCheck().startsWith("发现 ") -> " · 有新版"
+        cloud.lastCheck().startsWith("已是最新") -> " · 已最新"
+        else -> ""
+    }
 }
 
 @Composable

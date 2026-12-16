@@ -32,8 +32,11 @@ internal fun workspacePosition(raw: Float?, selected: Int, count: Int): Float {
     return (raw?.takeIf { it.isFinite() } ?: selected.toFloat()).coerceIn(0f, last)
 }
 
-internal fun workspaceOffsetPx(index: Int, position: Float, viewport: Int): Int =
-    ((index - position) * viewport.coerceAtLeast(0)).roundToInt()
+internal fun workspaceOffsetPx(index: Int, position: Float, viewport: Int): Int {
+    // One rounded translation for all panes avoids a one-pixel gap at fractional swipe positions.
+    val width = viewport.coerceAtLeast(0)
+    return index * width - (position * width).roundToInt()
+}
 
 /** Only the committed pane receives relayed taps/navigation while adjacent panes can be drawn. */
 internal val LocalWorkspacePaneActive = compositionLocalOf { true }

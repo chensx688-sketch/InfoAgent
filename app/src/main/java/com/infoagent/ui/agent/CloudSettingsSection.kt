@@ -61,6 +61,7 @@ internal fun CloudSettingsSection(context: android.content.Context) {
     val updater = remember { ApkUpdater(context.applicationContext) }
 
     var enabled by remember { mutableStateOf(false) }
+    var reportActive by remember { mutableStateOf(false) }
     var manifestUrl by remember { mutableStateOf("") }
     var mode by remember { mutableStateOf(ReportMode.NONE) }
     var reportUrl by remember { mutableStateOf("") }
@@ -81,26 +82,16 @@ internal fun CloudSettingsSection(context: android.content.Context) {
 
     LaunchedEffect(Unit) {
         enabled = settings.enabled()
+        reportActive = enabled
         manifestUrl = settings.manifestUrl()
         mode = settings.reportMode()
         reportUrl = settings.reportUrl()
         gistId = settings.gistId()
-        token = if (settings.token().isBlank()) "" else "已保存"
+        token = ""
         autoUpdate = settings.autoUpdate()
         updaterToken = settings.updaterToken()
         lastCheck = settings.lastCheck()
         lastReport = settings.lastReport()
-    }
-
-    fun persist() {
-        settings.save(
-            enabled = enabled,
-            manifestUrl = manifestUrl,
-            mode = mode,
-            reportUrl = reportUrl,
-            gistId = gistId,
-            token = token.takeIf { it != "已保存" },
-        )
     }
 
     fun stamp(ts: Long): String = if (ts <= 0) "从未" else
@@ -128,10 +119,25 @@ internal fun CloudSettingsSection(context: android.content.Context) {
     }
 
     Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        LiquidSwitch(label = "云端状态上报", checked = enabled, onCheckedChange = { enabled = it })
+        LiquidSwitch(label = "云端状态上报", checked = enabled, enabled = !busy, onCheckedChange = { on ->
+            enabled = on
+            if (!on) {
+                busy = true
+                scope.launch {
+                    val stopped = withContext(Dispatchers.IO) { settings.disableReport() }
+                    reportActive = settings.enabled()
+                    busy = false
+                    hint = if (stopped) "已关闭云端上报" else "关闭未能保存，请重试"
+                }
+            }
+        })
         Spacer(Modifier.width(8.dp))
         Text(
-            if (enabled) "云端状态上报已开启" else "云端状态上报已关闭（与本机更新无关）",
+            when {
+                enabled && !reportActive -> "待确认，保存后才会启用"
+                reportActive -> "已启用（修改地址或方式需另存）"
+                else -> "已关闭（与更新无关）"
+            },
             style = MaterialTheme.typography.bodySmall,
         )
     }
@@ -182,26 +188,34 @@ internal fun CloudSettingsSection(context: android.content.Context) {
 
     SettingsActions(Modifier.padding(top = 10.dp)) {
         LiquidButton(enabled = !busy, onClick = {
-            persist()
-            hint = "已保存"
-        }) { Text("保存") }
-        LiquidOutlinedButton(enabled = !busy, onClick = {
-            persist()
+            busy = true
             scope.launch {
-                busy = true
-                hint = "正在检查…"
-                val trimmed = manifestUrl.trim()
-                // 没改过地址就用内置多源（国内网络下 jsDelivr/raw 有一个能通就够）
-                val token = settings.updaterToken()
-                val urls = when {
-                    trimmed.isNotBlank() && trimmed != settings.manifestUrl() -> listOf(trimmed)
-                    token.isNotBlank() -> com.infoagent.cloud.ManifestSources.forPrivateRepo()
-                    else -> settings.manifestUrls()
+                hint = try {
+                    if (withContext(Dispatchers.IO) { settings.saveManifestUrl(manifestUrl) }) "更新地址已保存"
+                    else "更新地址保存失败"
+                } catch (e: IllegalArgumentException) {
+                    e.message ?: "更新地址无效"
+                } finally {
+                    busy = false
                 }
-                val result = withContext(Dispatchers.IO) {
-                    UpdateChecker(context.applicationContext, token = token).checkAny(urls, BuildConfig.VERSION_CODE)
+            }
+        }) { Text("保存更新地址") }
+        LiquidOutlinedButton(enabled = !busy, onClick = {
+            busy = true
+            scope.launch {
+                hint = "正在检查已保存的更新地址…"
+                val result = try {
+                    withContext(Dispatchers.IO) {
+                        val (urls, token) = settings.savedUpdateRequest()
+                        UpdateChecker(context.applicationContext, token = token).checkAny(urls, BuildConfig.VERSION_CODE)
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    UpdateCheck.Failed("未能读取更新设置，请重试")
+                } finally {
+                    busy = false
                 }
-                busy = false
                 when (result) {
                     is UpdateCheck.Available -> {
                         available = result.info
@@ -225,7 +239,7 @@ internal fun CloudSettingsSection(context: android.content.Context) {
                         hint = result.reason
                     }
                 }
-                settings.setLastCheck(hint.orEmpty())
+                settings.setLastCheck(result, hint.orEmpty())
                 lastCheck = hint.orEmpty()
             }
         }) { Text("检查更新") }
@@ -257,7 +271,7 @@ internal fun CloudSettingsSection(context: android.content.Context) {
                     progress = 0
                     hint = "正在下载 ${info.versionName}…（直连失败会自动换镜像）"
                     val file = withContext(Dispatchers.IO) {
-                        ApkUpdater(context.applicationContext, token = settings.updaterToken()).download(info) { progress = it }
+                        ApkUpdater(context.applicationContext, token = settings.savedUpdateRequest().second).download(info) { progress = it }
                     }
                     busy = false
                     file.fold(
@@ -318,8 +332,8 @@ internal fun CloudSettingsSection(context: android.content.Context) {
 
     Text("状态上报（可选）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 14.dp))
     Text(
-        "Gist：用户自己的 fine-grained token（gist 权限）+ Gist ID；Webhook：任意接受 JSON 的地址。" +
-            "token 只存本机加密区，不导出。",
+        "发送版本、监听状态、最近处理时间和今日收集条数，不含聊天正文。开启并保存后才生效。" +
+            "Gist 或 HTTPS Webhook 令牌只存本机加密区；换目的地时不会沿用旧令牌。",
         style = MaterialTheme.typography.labelSmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(top = 2.dp),
@@ -353,33 +367,69 @@ internal fun CloudSettingsSection(context: android.content.Context) {
         OutlinedTextField(
             value = token,
             onValueChange = { token = it },
+            supportingText = { Text("未换地址时留空保留已存令牌；换地址请重新填写") },
             label = { Text(if (mode == ReportMode.GIST) "GitHub token（gist 权限）" else "Bearer token（可选）") },
             singleLine = true,
             visualTransformation = PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
             modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
         )
-        Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            LiquidButton(enabled = !busy, onClick = {
-                persist()
-                scope.launch {
-                    busy = true
-                    hint = "正在上报…"
-                    val result = runCatching {
-                        val snapshot = HealthCollector.collect(context.applicationContext)
-                        HealthReporter().report(settings.reportConfig(), snapshot)
-                    }.getOrElse { Result.failure(it) }
+    }
+
+    SettingsActions(Modifier.padding(top = 8.dp)) {
+        LiquidButton(enabled = !busy && enabled, onClick = {
+            val selectedMode = mode
+            val target = reportUrl
+            val id = gistId
+            val key = token.takeUnless { it.isBlank() }
+            busy = true
+            scope.launch {
+                try {
+                    val saved = withContext(Dispatchers.IO) {
+                        settings.saveReport(true, selectedMode, target, id, key)
+                    }
+                    if (saved) token = ""
+                    hint = if (saved) "上报设置已保存" else "上报设置未能保存"
+                } catch (e: IllegalArgumentException) {
+                    hint = e.message ?: "上报设置无效"
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    hint = "上报设置未能保存"
+                } finally {
+                    reportActive = settings.enabled()
                     busy = false
-                    val text = result.fold(
-                        onSuccess = { it },
-                        onFailure = { "上报失败：${it.message?.take(80)}" },
-                    )
+                }
+            }
+        }) { Text(if (mode == ReportMode.NONE) "确认关闭上报" else "确认保存并开启上报") }
+        LiquidOutlinedButton(enabled = !busy && reportActive && enabled, onClick = {
+            busy = true
+            scope.launch {
+                try {
+                    hint = "正在按已保存设置上报…"
+                    val config = settings.activeReportConfig()
+                    if (config == null) {
+                        hint = "未开启上报，未发送"
+                        return@launch
+                    }
+                    val snapshot = HealthCollector.collect(context.applicationContext)
+                    if (settings.activeReportConfig() != config) {
+                        hint = "上报设置已变更，未发送"
+                        return@launch
+                    }
+                    val text = HealthReporter().report(config, snapshot).getOrElse { "上报失败，请检查连接" }
                     settings.setLastReport(text)
                     lastReport = text
                     hint = text
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    hint = "上报失败，请检查本机设置和连接"
+                } finally {
+                    busy = false
                 }
-            }) { Text("立即上报") }
-        }
+            }
+        }) { Text("按已保存设置上报") }
     }
 
     if (lastCheck.isNotBlank()) {

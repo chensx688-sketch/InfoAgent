@@ -113,13 +113,14 @@ class MemoRolloverTest {
     }
 
     @Test
-    fun `临时事件超过30天才归档`() = runBlocking {
+    fun `已完成的临时事件超过30天才归档`() = runBlocking {
         db = InfoAgentDatabase.build(context, "memo-temp.db")
         val repo = MemoRepository(db)
         val fresh = repo.add("TEMP", "明天的快递")
         val old = repo.add("TEMP", "一个月前的杂事")
         moveToDay(fresh, day2)
         moveToDay(old, "2026-09-01")
+        repo.toggleDone(old, true)
 
         repo.archiveBefore(day2)
 
@@ -217,7 +218,7 @@ class MemoRolloverTest {
         assertEquals("AI", db.memoDao().byId(legacy)?.origin)
     }
 
-    @Test fun datedPendingTempSurvivesMidnightAndUsesDeadlineForRetention() = runBlocking {
+    @Test fun allPendingTempSurvivesMidnightRetentionAndDatabaseReopen() = runBlocking {
         val name = "memo-cross-day-dated.db"
         db = InfoAgentDatabase.build(context, name)
         val yesterday = "2026-12-15"
@@ -231,30 +232,40 @@ class MemoRolloverTest {
         val oldFuture = seed(ancient, "manual future date", futureDeadline + 2, "MANUAL")
         val oldDone = seed(ancient, "done", futureDeadline, "MANUAL", done = 1)
         val oldUndated = seed(ancient, "undated", null, "AI")
-        val hiddenUndated = seed(yesterday, "still hidden", null, "AI")
+        val recentUndated = seed(yesterday, "still pending", null, "AI")
         val oldElapsed = seed(ancient, "aged deadline", DayBoundary.dayRange("2026-11-01")[0], "AI")
         val sameDay = seed(today, "today's work", futureDeadline, "MANUAL")
         val dao = db.memoDao()
         val repo = MemoRepository(db)
         val original = dao.byId(beforeMidnight)
-        assertEquals(listOf(beforeMidnight, hiddenUndated), repo.tempFlow(yesterday).first().map { it.id })
+        val originalUndated = dao.byId(oldUndated)
+        assertEquals(listOf(beforeMidnight, recentUndated), repo.tempFlow(yesterday).first().map { it.id })
         repo.archiveBefore(today)
         assertEquals(listOf(sameDay), repo.tempFlow(today).first().map { it.id })
-        assertEquals(listOf(beforeMidnight, oldFuture), repo.crossDayDatedTempFlow(today).first().map { it.id })
+        assertEquals(listOf(oldElapsed, beforeMidnight, oldFuture, oldUndated, recentUndated),
+            repo.crossDayOpenTempFlow(today).first().map { it.id })
         assertEquals(original, dao.byId(beforeMidnight))
         assertEquals(null, dao.byId(oldDone))
-        assertEquals(null, dao.byId(oldUndated))
-        assertEquals(null, dao.byId(oldElapsed))
-        assertTrue(repo.archiveOf(ancient).any { it.memoId == oldElapsed })
+        assertEquals(originalUndated, dao.byId(oldUndated))
+        assertTrue(repo.archiveOf(ancient).none { it.memoId == oldElapsed || it.memoId == oldUndated })
+        val tomorrow = DayBoundary.dayRange(today)[1] + 1
+        val agendaIds = dao.agenda(today, tomorrow).first().map { it.id }.toSet()
+        assertTrue(setOf(oldUndated, recentUndated).all { it in agendaIds })
+        assertTrue(dao.missingReminders(DayBoundary.dayRange(today)[0]).none { it == oldUndated || it == recentUndated })
         repo.toggleDone(beforeMidnight, true)
-        assertEquals(listOf(oldFuture), repo.crossDayDatedTempFlow(today).first().map { it.id })
+        repo.toggleDone(recentUndated, true)
+        assertEquals(listOf(oldElapsed, oldFuture, oldUndated),
+            repo.crossDayOpenTempFlow(today).first().map { it.id })
+        assertTrue(dao.agenda(today, tomorrow).first().none { it.id == recentUndated })
         db.close()
         db = InfoAgentDatabase.build(context, name)
         val restarted = MemoRepository(db)
-        assertEquals(listOf(oldFuture), restarted.crossDayDatedTempFlow(today).first().map { it.id })
+        assertEquals(listOf(oldElapsed, oldFuture, oldUndated), restarted.crossDayOpenTempFlow(today).first().map { it.id })
         restarted.archiveBefore("2027-02-07")
-        assertEquals(emptyList<Long>(), restarted.crossDayDatedTempFlow("2027-02-07").first().map { it.id })
-        assertTrue(restarted.archiveOf(ancient).any { it.memoId == oldFuture })
+        assertEquals(listOf(oldElapsed, sameDay, oldFuture, oldUndated),
+            restarted.crossDayOpenTempFlow("2027-02-07").first().map { it.id })
+        assertTrue(restarted.archiveOf(yesterday).any { it.memoId == beforeMidnight })
+        assertTrue(restarted.archiveOf(ancient).none { it.memoId == oldFuture })
     }
 
 }

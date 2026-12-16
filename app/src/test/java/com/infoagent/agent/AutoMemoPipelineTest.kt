@@ -19,6 +19,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -435,29 +436,29 @@ class AutoMemoPipelineTest {
     }
 
     @Test
-    fun `死信批次可列出并重试`() = runBlocking {
-        db = InfoAgentDatabase.build(context, "automemo-retry.db")
-        seedTwoMessages()
+    fun `旧死信只读保留而自动整理仅发送尚未处理的新消息`() = runBlocking {
+        db = InfoAgentDatabase.build(context, "automemo-dead-readonly.db")
+        val originalId = message("dead-original", "明天下午三点请来开会，带旧批的合同")
         val bad = FakeClient("""{"ok":true}""")
         repeat(3) { pipeline(bad).run() }
+        val dead = AutoMemoPipeline.deadBatchesOf(db).single()
+        val frozen = db.agentDao().jobById(dead.jobId)
+        assertEquals(originalId, db.agentDao().autoMemoProgress())
+        assertEquals(3, bad.calls)
 
-        val dead = pipeline(bad).deadBatches()
-        assertEquals(1, dead.size)
-        assertTrue("要能定位批次起点", dead.single().fromMsgId >= 0L)
-
-        assertEquals(AutoMemoPipeline.DeadRetry.BUSY,
-            AgentLockGuard.withLock(db, "active-synthetic", AgentLockGuard.AUTOMEMO) {
-                pipeline(bad).retryDead(dead.single().jobId)
-            })
-        assertEquals(dead.single().maxMsgId, db.agentDao().autoMemoProgress())
-        assertEquals(AutoMemoPipeline.DeadRetry.QUEUED, pipeline(bad).retryDead(dead.single().jobId))
-        assertTrue("重试后不再算死信", pipeline(bad).deadBatches().isEmpty())
+        val newId = message("after-dead", "明天下午四点请来开会，带新批的图纸")
+        assertEquals(originalId, db.agentDao().autoMemoProgress())
+        assertEquals(frozen, db.agentDao().jobById(dead.jobId))
 
         val good = FakeClient("""{"items":[]}""")
-        val outcome = pipeline(good).run()
-        assertTrue("重试后应重新请求模型", outcome !is AutoMemoPipeline.Outcome.Failed)
+        assertEquals(AutoMemoPipeline.Outcome.Nothing, pipeline(good).run())
         assertEquals(1, good.calls)
+        assertTrue("[#$newId]" in good.prompts.single())
+        assertFalse("[#$originalId]" in good.prompts.single())
+        assertEquals(newId, db.agentDao().autoMemoProgress())
+        assertEquals(frozen, db.agentDao().jobById(dead.jobId))
     }
+
     @Test
     fun `启动补回待整理不会抹掉手工事项的过期时间`() = runBlocking {
         db = InfoAgentDatabase.build(context, "automemo-cleanup.db")
@@ -670,5 +671,40 @@ class AutoMemoPipelineTest {
         assertTrue("[#$during]" in client.prompts.single())
         assertEquals("发送测量报告", db.memoDao().list("2026-11-04", "TEMP").single().text)
         assertEquals(3, db.messageDao().byIds(listOf(before, during, allowed)).size)
+    }
+    @Test
+    fun pauseBeforeDispatchPreservesCursorAndAllowsResume() = runBlocking {
+        db = InfoAgentDatabase.build(context, "automemo-paused-before-dispatch.db")
+        message("pause-fixture", "请把测量报告发给我")
+        val fake = FakeClient("""{"items":[]}""")
+        var checks = 0
+        var resume = false
+        val guarded = AutoMemoPipeline(db, fake,
+            { ApiConfig("https://fixture.invalid", apiKey = "fixture", model = "fixture") },
+            clock = { fixtureNow }, dateProvider = { "2026-11-04" },
+            isPaused = { !resume && ++checks >= 4 })
+        val cursor = db.agentDao().autoMemoProgress()
+        assertEquals(AutoMemoPipeline.Outcome.Skipped(AutoMemoPause.Reason), guarded.run())
+        assertEquals("entered the immediate pre-dispatch pause check", 4, checks)
+        assertEquals(0, fake.calls)
+        assertEquals(cursor, db.agentDao().autoMemoProgress())
+        resume = true
+        guarded.run()
+        assertEquals(1, fake.calls)
+    }
+
+    @Test
+    fun pausedAfterNotificationIntakeDoesNotReadConfigAndSurvivesNewPipeline() = runBlocking {
+        db = InfoAgentDatabase.build(context, "automemo-pause-reopen-pipeline.db")
+        message("pending-notification", "请把测量报告发给我")
+        val fake = FakeClient("""{"items":[]}""")
+        fun restarted() = AutoMemoPipeline(db, fake, { error("paused must not read config") },
+            isPaused = { true })
+        val cursor = db.agentDao().autoMemoProgress()
+        repeat(2) {
+            assertEquals(AutoMemoPipeline.Outcome.Skipped(AutoMemoPause.Reason), restarted().run())
+        }
+        assertEquals(0, fake.calls)
+        assertEquals(cursor, db.agentDao().autoMemoProgress())
     }
 }

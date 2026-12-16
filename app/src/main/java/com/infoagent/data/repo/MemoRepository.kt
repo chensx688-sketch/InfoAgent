@@ -14,7 +14,7 @@ import kotlinx.coroutines.flow.Flow
  * 日界处理（用户 2026-11-05 反馈修正）：
  * - DAILY 不再「隔天删除」：留档一份到 memo_archive，原条**顺延到今天并重置勾选**；
  * - STAGE 是阶段任务，不参与日清，只能由用户编辑/删除；
- * - TEMP 超过 30 天归档清理。
+ * - TEMP 只归档超过 30 天且已完成的事项。
  */
 class MemoRepository(private val db: InfoAgentDatabase) {
 
@@ -22,7 +22,7 @@ class MemoRepository(private val db: InfoAgentDatabase) {
 
     fun dailyFlow(date: String = DayBoundary.today()): Flow<List<MemoItemEntity>> = dao.observe(date, "DAILY")
 
-    fun crossDayDatedTempFlow(date: String): Flow<List<MemoItemEntity>> = dao.observeCrossDayDatedTemp(date)
+    fun crossDayOpenTempFlow(date: String): Flow<List<MemoItemEntity>> = dao.observeCrossDayOpenTemp(date)
 
     fun tempFlow(date: String = DayBoundary.today()): Flow<List<MemoItemEntity>> = dao.observe(date, "TEMP")
 
@@ -69,6 +69,36 @@ class MemoRepository(private val db: InfoAgentDatabase) {
         id
     }
 
+    internal suspend fun prepareMessageMemo(messageId: Long): MessageMemoDraftResult = db.withTransaction {
+        val message = db.messageDao().findById(messageId)
+            ?.takeIf { it.recalled == 0L && it.content.isNotBlank() }
+            ?: return@withTransaction MessageMemoDraftResult.Unavailable
+        dao.anyOpenMemoForMessage(message.id)?.let { return@withTransaction MessageMemoDraftResult.Existing(it) }
+        MessageMemoDraftResult.Ready(message.id, message.content.take(200))
+    }
+
+    /** Revalidate the exact live source and deduplicate in the same transaction as the write. */
+    internal suspend fun saveMessageMemo(
+        messageId: Long, draftText: String, today: String = DayBoundary.today(),
+    ): MessageMemoSaveResult = db.withTransaction {
+        val message = db.messageDao().findById(messageId)
+            ?.takeIf { it.recalled == 0L && it.content.isNotBlank() }
+            ?: return@withTransaction MessageMemoSaveResult.Unavailable
+        dao.anyOpenMemoForMessage(message.id)?.let { return@withTransaction MessageMemoSaveResult.Existing(it) }
+        val text = draftText.trim().takeIf { it.isNotBlank() }
+            ?: return@withTransaction MessageMemoSaveResult.Blank
+        val now = System.currentTimeMillis()
+        val id = dao.insert(
+            MemoItemEntity(
+                kind = "TEMP", text = text, sortOrder = dao.nextTempOrder(today), cycleDate = today,
+                sourceApp = message.appSource, sourceConv = message.peerName, sourceMsgId = message.id,
+                createdAt = now, updatedAt = now, assignedTime = null,
+            ),
+        )
+        dao.insertSource(MemoSourceEntity(id, message.id))
+        MessageMemoSaveResult.Created(id)
+    }
+
     suspend fun sourceFocus(item: MemoItemEntity): RefFocus {
         val ids = dao.sourcesOfMemo(item.id).map { it.msgId }.ifEmpty { listOfNotNull(item.sourceMsgId) }
         return RefFocusBuilder.load(db.messageDao(), ids)
@@ -79,6 +109,16 @@ class MemoRepository(private val db: InfoAgentDatabase) {
 
     suspend fun toggleDone(id: Long, done: Boolean) =
         dao.setDone(id, if (done) 1 else 0, System.currentTimeMillis())
+
+    /** A live brief can complete only the exact currently open memo in its displayed day. */
+    internal suspend fun completeFromBrief(id: Long, date: String, createdAt: Long): Boolean = db.withTransaction {
+        val row = dao.byId(id) ?: return@withTransaction false
+        if (row.createdAt != createdAt || row.cycleDate != date || row.kind !in setOf("DAILY", "TEMP") || row.done != 0L) {
+            return@withTransaction false
+        }
+        dao.setDone(id, 1L, System.currentTimeMillis())
+        true
+    }
 
     /** 删除备忘：先入回收站（B1），再物理删除 */
     suspend fun delete(id: Long): Boolean = db.withTransaction {
@@ -143,7 +183,7 @@ class MemoRepository(private val db: InfoAgentDatabase) {
         dao.updateKindOrder(item.id, kind, order, today, System.currentTimeMillis())
     }
 
-    /** 日界：DAILY 顺延（留档 + 重置勾选），TEMP 超 30 天归档；STAGE 永不清 */
+    /** 日界：DAILY 顺延（留档 + 重置勾选），已完成 TEMP 超 30 天归档；STAGE 永不清 */
     suspend fun archiveBefore(today: String = DayBoundary.today()): Int = db.withTransaction {
         var archived = 0
         val now = System.currentTimeMillis()
@@ -169,9 +209,9 @@ class MemoRepository(private val db: InfoAgentDatabase) {
             archived++
         }
 
-        // Retain unfinished dated tasks for 30 local days after the later of creation cycle and deadline.
+        // Keep open tasks until the user completes or deletes them, even without a date.
         val cutoff = java.time.LocalDate.parse(today).minusDays(30).toString()
-        dao.staleTempBefore(cutoff, DayBoundary.dayRange(cutoff)[0]).forEach { m ->
+        dao.completedTempBefore(cutoff).forEach { m ->
             dao.insertArchive(
                 MemoArchiveEntity(
                     memoId = m.id,
@@ -194,4 +234,16 @@ class MemoRepository(private val db: InfoAgentDatabase) {
         val daily = dao.list(date, "DAILY")
         return daily.count { it.done == 1L } to daily.size
     }
+}
+internal sealed interface MessageMemoDraftResult {
+    data class Ready(val sourceId: Long, val text: String) : MessageMemoDraftResult
+    data class Existing(val memoId: Long) : MessageMemoDraftResult
+    data object Unavailable : MessageMemoDraftResult
+}
+
+internal sealed interface MessageMemoSaveResult {
+    data class Created(val memoId: Long) : MessageMemoSaveResult
+    data class Existing(val memoId: Long) : MessageMemoSaveResult
+    data object Unavailable : MessageMemoSaveResult
+    data object Blank : MessageMemoSaveResult
 }

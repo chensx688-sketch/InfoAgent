@@ -15,13 +15,7 @@ object ModelCheck {
             if (model.isBlank()) return@withContext "请先填写模型名"
             try {
                 val settings = SettingsRepository(context)
-                val key = enteredKey.trim().ifBlank {
-                    val saved = settings.snapshot().baseUrl
-                    if (!settings.sameServer(saved, address)) {
-                        return@withContext "请为当前服务输入 API Key"
-                    }
-                    settings.keyForAddress(address, saved).orEmpty()
-                }
+                val key = enteredKey.trim().ifBlank { settings.storedKeyFor(address).orEmpty() }
                 if (key.isBlank()) return@withContext "请先填写 API Key"
                 val config = ApiConfig(address.trim(), path.trim().ifBlank { "/chat/completions" },
                     key, model.trim(), maxTokens = 64)

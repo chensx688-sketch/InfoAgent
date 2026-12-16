@@ -1,4 +1,5 @@
 package com.infoagent.ui.agent
+import com.infoagent.data.export.RecycleController
 import com.infoagent.ui.design.LiquidSwitch
 
 import com.infoagent.ui.design.LiquidTextButton
@@ -70,15 +71,18 @@ fun SettingsScreen(
     section: String? = null,
     vm: SettingsViewModel,
     onBack: (() -> Unit)? = null,
+    onOpenSection: ((String) -> Unit)? = null,
 ) {
     val draft by vm.draft.collectAsState()
     val toast by vm.toast.collectAsState()
     val loading by vm.loading.collectAsState()
+    val saving by vm.saving.collectAsState()
     Column(Modifier.fillMaxSize().imePadding()) {
         WorkspaceHeader(
             title = when (section) {
                 "model" -> "模型"
                 "capture" -> "消息采集"
+                "permissions" -> "通知与提醒"
                 "brief" -> "定时简报"
                 "enrich" -> "按需联网搜索"
                 "data" -> "备份与回收站"
@@ -96,7 +100,7 @@ fun SettingsScreen(
         }
         if (loading) {
             com.infoagent.ui.design.AppSkeleton(lines = 6, label = "正在读取设置…", modifier = Modifier.padding(16.dp))
-        } else if (section !in setOf("model", "capture", "brief", "enrich", "data", "cloud", "about")) {
+        } else if (section !in setOf("model", "capture", "brief", "enrich", "data", "cloud", "about", "permissions")) {
             com.infoagent.ui.design.WorkspaceMessage(
                 title = "没有这个设置分区",
                 body = "请返回设置首页选择分组。",
@@ -107,9 +111,10 @@ fun SettingsScreen(
                 section = section,
                 draft = draft,
                 toast = toast,
-                onUpdate = vm::updateDraft,
+                saving = saving,
                 onSave = vm::saveSettings,
                 onToastClear = vm::clearToast,
+                onOpenSection = onOpenSection,
             )
         }
     }
@@ -120,33 +125,80 @@ private fun SettingsTab(
     section: String? = null,
     draft: AgentSettingsDraft,
     toast: String?,
-    onUpdate: (String?, String?, String?, Double?, Int?) -> Unit,
-    onSave: (String) -> Unit,
+    saving: Boolean,
+    onSave: (String, String, String, Double, Int, String) -> Unit,
     onToastClear: () -> Unit,
+    onOpenSection: ((String) -> Unit)?,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val show = fun(name: String) = section == null || section == name
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     var ioMessage by remember { mutableStateOf<String?>(null) }
+    var stagedBackupName by rememberSaveable { mutableStateOf<String?>(null) }
+    var exportBusy by remember { mutableStateOf(false) }
+    val backupContext = context.applicationContext
     val exportLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/json"),
     ) { uri ->
-        if (uri != null) {
+        val staged = com.infoagent.data.export.BackupExportStage.file(backupContext.cacheDir, stagedBackupName)
+        stagedBackupName = null
+        if (uri == null) {
+            staged?.delete()
+        } else if (staged == null) {
+            ioMessage = "临时备份已过期，请重新导出"
+        } else {
+            exportBusy = true
             scope.launch {
-                ioMessage = try {
+                try {
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        requireNotNull(context.contentResolver.openOutputStream(uri)).use { out ->
-                            com.infoagent.data.export.ExportService(
-                                com.infoagent.data.db.InfoAgentDatabase.get(context),
-                            ).exportTo(out)
-                        }
+                        com.infoagent.data.export.BackupExportStage.publish(
+                            staged,
+                            openOutput = { requireNotNull(backupContext.contentResolver.openOutputStream(uri, "w")) },
+                            openInput = { requireNotNull(backupContext.contentResolver.openInputStream(uri)) },
+                        )
                     }
-                    "已导出备份（不含 API Key）"
+                    ioMessage = "已导出并校验备份（不含 API Key）"
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (_: Exception) {
-                    "导出失败，请检查文件权限和剩余空间"
+                    ioMessage = "备份未通过写入校验，请勿使用本次新建的文件，换个位置重试"
+                } finally {
+                    staged.delete()
+                    exportBusy = false
                 }
+            }
+        }
+    }
+    fun prepareBackup() {
+        if (exportBusy || stagedBackupName != null) return
+        exportBusy = true
+        ioMessage = null
+        scope.launch {
+            var staged: java.io.File? = null
+            var handedOff = false
+            try {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    staged = com.infoagent.data.export.BackupExportStage.prepare(backupContext.cacheDir) { output ->
+                        com.infoagent.data.export.ExportService(
+                            com.infoagent.data.db.InfoAgentDatabase.get(backupContext),
+                        ).exportTo(output)
+                    }
+                }
+                stagedBackupName = requireNotNull(staged).name
+                exportLauncher.launch("infoagent-backup.json")
+                handedOff = true
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: com.infoagent.data.export.ImportService.TooLarge) {
+                ioMessage = "备份超过本版本可恢复的上限 12 MiB（12,582,912 字节），未创建备份文件。"
+            } catch (_: Exception) {
+                ioMessage = "未能准备备份，请检查剩余空间并重试"
+            } finally {
+                if (!handedOff) {
+                    stagedBackupName = null
+                    staged?.delete()
+                }
+                exportBusy = false
             }
         }
     }
@@ -176,7 +228,7 @@ private fun SettingsTab(
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (_: com.infoagent.data.export.ImportService.TooLarge) {
-                    "备份超过 12 MB，暂不支持导入"
+                    "备份超过 12 MiB（12,582,912 字节），未导入"
                 } catch (e: com.infoagent.data.export.ImportService.RestoreConflict) {
                     e.message
                 } catch (e: com.infoagent.data.export.ImportService.UnsupportedSchema) {
@@ -193,10 +245,8 @@ private fun SettingsTab(
             ModelConnectionForm(
                 draft = draft,
                 saveFeedback = toast,
-                onSave = { address, model, path, temperature, tokens, key ->
-                    onUpdate(address, model, path, temperature, tokens)
-                    onSave(key)
-                },
+                onSave = onSave,
+                saving = saving,
                 onCheck = { address, path, model, key ->
                     com.infoagent.agent.ModelCheck.test(context.applicationContext, address, path, model, key)
                 },
@@ -306,42 +356,11 @@ private fun SettingsTab(
         }, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("保存并重排") }
         HorizontalDivider(Modifier.padding(top = 18.dp, bottom = 8.dp),
             color = MaterialTheme.colorScheme.outlineVariant)
-        ScheduledBriefHealthSection(context, briefConfigurationChanged)
+        ScheduledBriefHealthSection(context, briefConfigurationChanged, onOpenSection)
         }
 
-        if (show("brief")) {
-        Spacer(Modifier.height(16.dp))
-        Text("备忘提醒", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-        Text(
-            "以下权限只影响备忘的精确提醒，不决定定时简报能否启动。",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        val exactOk = remember { com.infoagent.remind.ReminderScheduler.hasExactAlarmPermission(context) }
-        Row(
-            Modifier.padding(top = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                if (exactOk) "精确提醒权限：已授予" else "精确提醒权限：未授予（提醒可能延迟）",
-                style = MaterialTheme.typography.labelSmall,
-                color = if (exactOk) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
-                modifier = Modifier.weight(1f),
-            )
-            if (!exactOk) {
-                LiquidTextButton(onClick = {
-                    runCatching {
-                        context.startActivity(
-                            android.content.Intent(
-                                android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
-                                android.net.Uri.parse("package:${context.packageName}"),
-                            ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
-                        )
-                    }
-                }) { Text("去开启") }
-            }
-        }
+        if (show("permissions")) {
+            NotificationPermissionsSection(context)
         }
 
         if (show("data")) {
@@ -353,7 +372,9 @@ private fun SettingsTab(
         )
         Spacer(Modifier.height(4.dp))
         SettingsActions {
-            LiquidButton(onClick = { exportLauncher.launch("infoagent-backup.json") }) { Text("导出备份") }
+            LiquidButton(enabled = !exportBusy && stagedBackupName == null, onClick = ::prepareBackup) {
+                Text(if (exportBusy) "正在处理备份…" else "导出备份")
+            }
             LiquidOutlinedButton(onClick = { importLauncher.launch(arrayOf("application/json", "text/plain")) }) {
                 Text("导入恢复")
             }
@@ -370,74 +391,74 @@ private fun SettingsTab(
         }
 
         Spacer(Modifier.height(20.dp))
+        var autoMemoPaused by remember { mutableStateOf(com.infoagent.agent.AutoMemoPause.isPaused(context)) }
+        var savingPause by remember { mutableStateOf(false) }
+        Text("消息自动整理", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+        Text(
+            if (autoMemoPaused) "已暂停。不会发起新的自动待办请求；已有记录仍保留。"
+            else "暂停仅影响消息自动转待办，不会暂停简报或记忆。",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        LiquidTextButton(enabled = !savingPause, onClick = {
+            if (!savingPause) {
+                savingPause = true
+                scope.launch {
+                    try {
+                        val requested = !autoMemoPaused
+                        val saved = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            com.infoagent.agent.AutoMemoPause.setPaused(context, requested)
+                        }
+                        autoMemoPaused = com.infoagent.agent.AutoMemoPause.isPaused(context)
+                        if (!saved) ioMessage = "无法保存自动整理开关，请重试"
+                        else if (!autoMemoPaused) com.infoagent.agent.AutoMemoWorker.scheduleDebounced(context, 1)
+                    } finally {
+                        savingPause = false
+                    }
+                }
+            }
+        }) { Text(if (autoMemoPaused) "恢复自动整理" else "暂停自动整理") }
+        Spacer(Modifier.height(12.dp))
         Text("自动整理失败记录", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
         Text(
-            "连续失败 3 次的批次会被跳过（死信）；可以在这里单批重试。",
+            "连续失败 3 次的批次会被跳过。此版本没有保存当时发送的确切消息，不能安全地重试旧批次；新消息仍按原设置自动整理。",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         val autoMemoDb = remember { com.infoagent.data.db.InfoAgentDatabase.get(context) }
         var deadBatches by remember {
-            mutableStateOf<List<com.infoagent.agent.AutoMemoPipeline.DeadBatch>>(emptyList())
+            mutableStateOf<List<com.infoagent.agent.AutoMemoPipeline.DeadBatch>?>(null)
         }
-        androidx.compose.runtime.LaunchedEffect(Unit) {
-            deadBatches = runCatching {
-                com.infoagent.agent.AutoMemoPipeline.deadBatchesOf(autoMemoDb)
-            }.getOrDefault(emptyList())
+        var failedToReadDeadBatches by remember { mutableStateOf(false) }
+        var reloadDeadBatches by remember { mutableStateOf(0) }
+        androidx.compose.runtime.LaunchedEffect(reloadDeadBatches) {
+            failedToReadDeadBatches = false
+            try {
+                deadBatches = com.infoagent.agent.AutoMemoPipeline.deadBatchesOf(autoMemoDb)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                failedToReadDeadBatches = true
+            }
         }
-        if (deadBatches.isEmpty()) {
-            Text(
-                "没有失败的批次",
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(top = 4.dp),
-            )
-        } else {
-            deadBatches.forEach { batch ->
+        val loadedDeadBatches = deadBatches
+        when {
+            failedToReadDeadBatches -> {
+                Text("失败记录读取失败", style = MaterialTheme.typography.bodySmall)
+                LiquidTextButton(onClick = { reloadDeadBatches++ }) { Text("重新读取") }
+            }
+            loadedDeadBatches == null -> Text("正在读取失败记录…", style = MaterialTheme.typography.bodySmall)
+            loadedDeadBatches.isEmpty() -> Text("没有失败的批次", style = MaterialTheme.typography.bodySmall)
+            else -> loadedDeadBatches.forEach { batch ->
                 Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
-                    Text(
-                        if (batch.fromMsgId < 0) {
-                            "批次 #${batch.jobId} · 失败 ${batch.attempts} 次 · 截止消息 #${batch.maxMsgId}（旧记录）"
-                        } else {
-                            "批次 #${batch.jobId} · 失败 ${batch.attempts} 次 · " +
-                                "消息 #${batch.fromMsgId + 1}–#${batch.maxMsgId}"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    Text(
-                        batch.reason,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    if (batch.fromMsgId < 0) {
-                        Text(
-                            "旧版本记录没有批次起点，无法单批重试；新消息会正常整理。",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    } else {
-                        LiquidTextButton(onClick = {
-                            scope.launch {
-                                val pipeline = com.infoagent.agent.AutoMemoPipeline(
-                                    autoMemoDb,
-                                    com.infoagent.agent.OpenAiCompatibleClient(),
-                                    { null },
-                                )
-                                when (pipeline.retryDead(batch.jobId)) {
-                                    com.infoagent.agent.AutoMemoPipeline.DeadRetry.QUEUED -> {
-                                        com.infoagent.agent.AutoMemoWorker.retryNow(context)
-                                        deadBatches = runCatching {
-                                            com.infoagent.agent.AutoMemoPipeline.deadBatchesOf(autoMemoDb)
-                                        }.getOrDefault(emptyList())
-                                        ioMessage = "已加入重试队列，整理完成后会出现在临时事件里"
-                                    }
-                                    com.infoagent.agent.AutoMemoPipeline.DeadRetry.BUSY ->
-                                        ioMessage = "正在整理另一批消息，稍后再试这一批"
-                                    com.infoagent.agent.AutoMemoPipeline.DeadRetry.UNAVAILABLE ->
-                                        ioMessage = "这批记录已变化或缺少起点，无法重试"
-                                }
-                            }
-                        }) { Text("重试这一批") }
+                    val scan = when {
+                        batch.maxMsgId <= 0L -> "未记录扫描范围"
+                        batch.fromMsgId < 0L -> "扫描截止 #${batch.maxMsgId}"
+                        else -> "扫描范围 #${batch.fromMsgId + 1}–#${batch.maxMsgId}（不代表均已发送）"
                     }
+                    Text("批次 #${batch.jobId} · 失败 ${batch.attempts} 次 · $scan",
+                        style = MaterialTheme.typography.bodySmall)
+                    Text(batch.reason, style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
@@ -455,14 +476,40 @@ private fun SettingsTab(
         var recycleItems by remember {
             mutableStateOf<List<com.infoagent.data.db.RecycleEntity>>(emptyList())
         }
-        androidx.compose.runtime.LaunchedEffect(recycleOpen) {
-            if (recycleOpen) {
-                recycleItems = db.memoryDao().recycleList(System.currentTimeMillis(), 50)
+        var recycleCursor by remember { mutableStateOf<com.infoagent.data.db.RecycleEntity?>(null) }
+        var hasMoreRecycle by remember { mutableStateOf(false) }
+        var recycleBusy by remember { mutableStateOf(false) }
+        var recycleNotice by remember { mutableStateOf<String?>(null) }
+        fun loadRecycle(more: Boolean) {
+            if (recycleBusy) return
+            recycleBusy = true
+            recycleNotice = null
+            scope.launch {
+                try {
+                    val now = System.currentTimeMillis()
+                    val cursor = recycleCursor.takeIf { more }
+                    val page = if (cursor == null) db.memoryDao().recycleList(now, 51)
+                        else db.memoryDao().recycleListBefore(now, cursor.deletedAt, cursor.id, 51)
+                    val visible = page.take(50)
+                    recycleItems = if (more) (recycleItems + visible).distinctBy { it.id } else visible
+                    recycleCursor = visible.lastOrNull() ?: recycleCursor
+                    hasMoreRecycle = page.size > 50
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    recycleNotice = "回收站读取失败，请重试。"
+                } finally {
+                    recycleBusy = false
+                }
             }
         }
-        LiquidTextButton(onClick = { recycleOpen = true }) {
-            Text(if (recycleItems.isEmpty()) "打开回收站" else "打开回收站（${recycleItems.size} 条）")
-        }
+        LiquidTextButton(enabled = !recycleBusy, onClick = {
+            recycleOpen = true
+            recycleItems = emptyList()
+            recycleCursor = null
+            hasMoreRecycle = false
+            loadRecycle(false)
+        }) { Text("打开回收站") }
         if (recycleOpen && confirmRecycleClear) {
             AlertDialog(
                 onDismissRequest = { confirmRecycleClear = false },
@@ -472,9 +519,20 @@ private fun SettingsTab(
                     LiquidTextButton(onClick = {
                         confirmRecycleClear = false
                         scope.launch {
-                            db.memoryDao().clearRecycle()
-                            recycleItems = emptyList()
-                            ioMessage = "回收站已清空"
+                            recycleBusy = true
+                            try {
+                                db.memoryDao().clearRecycle()
+                                recycleItems = emptyList()
+                                recycleCursor = null
+                                hasMoreRecycle = false
+                                recycleNotice = "回收站已清空"
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                recycleNotice = "无法清空回收站，请重试。"
+                            } finally {
+                                recycleBusy = false
+                            }
                         }
                     }) { Text("永久清空", color = MaterialTheme.colorScheme.error) }
                 },
@@ -482,15 +540,21 @@ private fun SettingsTab(
             )
         } else if (recycleOpen) {
             AlertDialog(
-                onDismissRequest = { recycleOpen = false },
+                onDismissRequest = { if (!recycleBusy) recycleOpen = false },
                 title = { Text("回收站") },
                 text = {
                     Column(
                         Modifier.heightIn(max = 250.dp).verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        if (recycleItems.isEmpty()) {
-                            Text("回收站是空的", style = MaterialTheme.typography.bodySmall)
+                        recycleNotice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                        if (recycleBusy) Text("正在处理…", style = MaterialTheme.typography.bodySmall)
+                        if (recycleItems.isEmpty() && !recycleBusy && !hasMoreRecycle) {
+                            if (recycleNotice == "回收站读取失败，请重试。") {
+                                LiquidTextButton(onClick = { loadRecycle(false) }) { Text("重新读取") }
+                            } else {
+                                Text("回收站是空的", style = MaterialTheme.typography.bodySmall)
+                            }
                         } else {
                             recycleItems.forEach { item ->
                                 SettingsActions {
@@ -500,23 +564,49 @@ private fun SettingsTab(
                                         Text(TimeFormat.listTime(item.deletedAt), style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
-                                    LiquidTextButton(onClick = {
+                                    LiquidTextButton(enabled = !recycleBusy, onClick = {
+                                        recycleBusy = true
+                                        recycleNotice = null
                                         scope.launch {
-                                            com.infoagent.data.export.RecycleController(db).restore(item.id)
-                                            com.infoagent.remind.ReminderScheduler.syncMissing(context.applicationContext)
-                                            recycleItems = db.memoryDao().recycleList(System.currentTimeMillis(), 50)
+                                            try {
+                                                val result = RecycleController(db).restoreAndSync(item.id) { memoId ->
+                                                    com.infoagent.remind.ReminderScheduler.sync(context.applicationContext, memoId)
+                                                }
+                                                recycleNotice = when (result) {
+                                                    is RecycleController.RestoreResult.Restored -> {
+                                                        recycleItems = recycleItems.filterNot { it.id == item.id }
+                                                        when {
+                                                            result.reminderSyncFailed -> "备忘已恢复，但提醒未能同步，请检查提醒设置。"
+                                                            result.memoId != null -> "已恢复备忘"
+                                                            else -> "已恢复"
+                                                        }
+                                                    }
+                                                    RecycleController.RestoreResult.Conflict ->
+                                                        "无法恢复：本机已有冲突记录，未覆盖，原项目仍保留在回收站。"
+                                                    RecycleController.RestoreResult.Unavailable ->
+                                                        "无法恢复：项目已过期或已不存在，可重新读取。"
+                                                    RecycleController.RestoreResult.Failed ->
+                                                        "恢复失败，未覆盖现有记录，可稍后重试。"
+                                                }
+                                            } finally {
+                                                recycleBusy = false
+                                            }
                                         }
                                     }) { Text("恢复") }
                                 }
                             }
+                            if (hasMoreRecycle) {
+                                LiquidTextButton(enabled = !recycleBusy, onClick = { loadRecycle(true) }) { Text("加载更多") }
+                            }
                             LiquidTextButton(
+                                enabled = !recycleBusy && recycleItems.isNotEmpty(),
                                 modifier = Modifier.padding(top = 10.dp),
                                 onClick = { confirmRecycleClear = true },
                             ) { Text("清空回收站…", color = MaterialTheme.colorScheme.error) }
                         }
                     }
                 },
-                confirmButton = { LiquidButton(onClick = { recycleOpen = false }) { Text("关闭") } },
+                confirmButton = { LiquidButton(enabled = !recycleBusy, onClick = { recycleOpen = false }) { Text("关闭") } },
             )
         }
         }
@@ -592,6 +682,7 @@ internal fun ModelConnectionForm(
     onSave: (address: String, model: String, path: String, temperature: Double, tokens: Int, apiKey: String) -> Unit,
     onCheck: suspend (address: String, path: String, model: String, apiKey: String) -> String,
     onClearSaveFeedback: () -> Unit,
+    saving: Boolean = false,
 ) {
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
@@ -634,11 +725,11 @@ internal fun ModelConnectionForm(
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            LiquidButton(modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp), onClick = {
+            LiquidButton(modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp), enabled = !saving, onClick = {
                 focusManager.clearFocus()
                 onSave(baseUrl, model, endpoint, temperature, maxTokens.toIntOrNull() ?: 0, apiKey)
             }) {
-                Text("保存设置")
+                Text(if (saving) "保存中…" else "保存设置")
             }
             LiquidOutlinedButton(
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),

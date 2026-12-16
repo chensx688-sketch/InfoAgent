@@ -83,7 +83,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.infoagent.data.db.WechatMessageEntity
 import com.infoagent.ui.theme.WeChatGreen
-import com.infoagent.data.util.DayBoundary
 import com.infoagent.ui.util.TimeFormat
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -103,6 +102,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.draw.clip
@@ -128,12 +128,23 @@ internal fun MessageDetail(
     origin: String? = null,
 ) {
     val reduceMotion = com.infoagent.ui.design.rememberReduceMotion()
-    val messages by remember(peerId, appSource, origin, anchorMessageId) { vm.messages(peerId, appSource, origin, anchorMessageId) }.collectAsState(initial = emptyList())
+    var viewingAnchor by rememberSaveable(peerId, appSource, origin, anchorMessageId) {
+        mutableStateOf(anchorMessageId != null)
+    }
+    val activeAnchor = anchorMessageId.takeIf { viewingAnchor }
+    val loadedMessages: List<WechatMessageEntity>? by remember(peerId, appSource, origin, activeAnchor) {
+        vm.messages(peerId, appSource, origin, activeAnchor)
+    }.collectAsState(initial = null)
+    val messages = loadedMessages.orEmpty()
+    val mayOpenLatest = origin == "notification" && appSource in setOf("wechat", "qq")
     val color = avatarColor(peerName)
     val listState = rememberLazyListState()
     // 只在「离开底部」这个布尔值变化时重组，而不是每滚动一帧都重组
     val showJumpToLatest by remember { derivedStateOf { listState.firstVisibleItemIndex > 2 } }
     val scope = rememberCoroutineScope()
+    var pendingCopy by remember(peerId, appSource, origin) { mutableStateOf<MessagesViewModel.DayCopy?>(null) }
+    var copyBusy by remember(peerId, appSource, origin) { mutableStateOf(false) }
+    val canReadWholeDay = origin == "notification" && appSource in setOf("wechat", "qq")
 
     // 会话内搜索：命中高亮 + 命中计数 + 上/下跳（档案型应用的刚需，比翻聊天记录快得多）
     var searchOpen by rememberSaveable(peerId) { mutableStateOf(false) }
@@ -168,9 +179,9 @@ internal fun MessageDetail(
     val rowIndexOf = remember(rows) {
         rows.mapIndexedNotNull { index, row -> (row as? ChatRow.Msg)?.let { it.message.id to index } }.toMap()
     }
-    val anchoredRow = anchorMessageId?.let(rowIndexOf::get)
-    var anchorHandled by remember(peerId, anchorMessageId) { mutableStateOf(false) }
-    androidx.compose.runtime.LaunchedEffect(anchorMessageId, anchoredRow) {
+    val anchoredRow = activeAnchor?.let(rowIndexOf::get)
+    var anchorHandled by remember(peerId, activeAnchor) { mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(activeAnchor, anchoredRow) {
         if (anchoredRow != null && !anchorHandled) {
             // Exact source ID, never jump to a matching surname or repeated text.
             listState.scrollToItem(anchoredRow)
@@ -194,6 +205,24 @@ internal fun MessageDetail(
     }
     var pointExpanded by remember(point) { mutableStateOf(false) }
 
+    pendingCopy?.let { preview ->
+        androidx.compose.material3.AlertDialog(
+            title = { Text("复制前确认") },
+            text = {
+                val counted = if (preview.verifiedScope) "本机当天共有 ${preview.count} 条" else "当前已显示 ${preview.count} 条"
+                Text("$counted。超过单次复制上限，这次只复制前段。")
+            },
+            onDismissRequest = { pendingCopy = null },
+            confirmButton = {
+                LiquidTextButton(onClick = {
+                    onCopy(preview.text)
+                    pendingCopy = null
+                    onToast("已复制前段，不是整天")
+                }) { Text("复制前段") }
+            },
+            dismissButton = { LiquidTextButton(onClick = { pendingCopy = null }) { Text("取消") } },
+        )
+    }
     ConversationViewport { compactSearch ->
         Row(
             Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp),
@@ -260,6 +289,29 @@ internal fun MessageDetail(
                 compactHeight = compactSearch,
             )
         }
+        if (activeAnchor != null) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+                Text(
+                    when {
+                        loadedMessages == null -> "正在定位原消息…"
+                        anchoredRow == null -> "这条原消息已不可用"
+                        mayOpenLatest -> "正在查看这条消息附近的记录"
+                        else -> "仅显示这条原消息"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
+                if (mayOpenLatest) {
+                    LiquidTextButton(onClick = {
+                        viewingAnchor = false
+                        localQuery = ""
+                        cursor = 0
+                        listState.requestScrollToItem(0)
+                    }) { Text("返回最新消息") }
+                }
+            }
+        }
         // 今日要点：一行灰底小字，点一下展开——不再用主色块跟气泡抢视线
         if (!point.isNullOrBlank() && !(compactSearch && searchOpen)) {
             Surface(
@@ -311,26 +363,33 @@ internal fun MessageDetail(
                 }
             }
             LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), reverseLayout = true) {
-                itemsIndexed(rows, key = { index, _ -> "row$index" }) { _, row ->
+                itemsIndexed(rows, key = { index, row ->
+                    if (row is ChatRow.Msg) "message-" + row.message.id else "separator-" + index
+                }) { _, row ->
                     when (row) {
-                        is ChatRow.Separator -> TimeSeparator(row) {
-                            // 复制这一天的整段对话：粘到别处最长用的就是「那天的原话」
-                            val day = row.day ?: DayBoundary.dayOf(System.currentTimeMillis())
-                            val dayKey = if (row.day == "今天") {
-                                DayBoundary.today()
-                            } else if (row.day == "昨天") {
-                                DayBoundary.shift(DayBoundary.today(), -1)
-                            } else {
-                                // 分隔行只带「MM-dd」，复制时按当前可见消息里匹配那天
-                                displayMessages.lastOrNull { TimeFormat.dayLabel(it.ts) == row.day }
-                                    ?.let { DayBoundary.dayOf(it.ts) } ?: day
-                            }
-                            val text = vm.copyDayText(displayMessages, dayKey, peerName)
-                            if (text.isBlank()) {
-                                onToast("这一天没有可复制的消息")
-                            } else {
-                                onCopy(text)
-                                onToast("已复制 ${dayKey} 的对话")
+                        is ChatRow.Separator -> TimeSeparator(row, canReadWholeDay) {
+                            if (!copyBusy) {
+                                copyBusy = true
+                                scope.launch {
+                                    try {
+                                        val day = row.localDate
+                                        val result = vm.copyDayText(displayMessages, day, peerId, appSource, origin, peerName)
+                                        when {
+                                            result.text.isEmpty() -> onToast("这一天没有可复制的消息")
+                                            result.limited -> pendingCopy = result
+                                            else -> {
+                                                onCopy(result.text)
+                                                onToast(if (result.verifiedScope) "已复制 $day 的 ${result.count} 条本机消息" else "已复制当前已显示的消息")
+                                            }
+                                        }
+                                    } catch (e: kotlinx.coroutines.CancellationException) {
+                                        throw e
+                                    } catch (_: Exception) {
+                                        onToast("未能读取待复制内容，请重试")
+                                    } finally {
+                                        copyBusy = false
+                                    }
+                                }
                             }
                         }
                         is ChatRow.Msg -> MessageBubble(
@@ -339,9 +398,6 @@ internal fun MessageDetail(
                             showSender = row.showSender,
                             highlight = localQuery.trim(),
                             onLongPress = { haptic.performHapticFeedback(HapticFeedbackType.LongPress) },
-                            onMemo = {
-                                onTodo(row.message)
-                            },
                             onCopy = { onCopy(row.message.content); onToast("已复制") },
                             onDelete = { vm.deleteMessage(row.message.id, onToast) },
                             onFlag = { m, flag ->
@@ -358,7 +414,7 @@ internal fun MessageDetail(
                     }
                 }
                 // 分页加载更早的消息（反向列表里放在末尾 = 视觉最上方）
-                if (messages.size >= vm.pageSize(peerId) && vm.pageSize(peerId) < MessagesViewModel.MAX_PAGE_SIZE) {
+                if (activeAnchor == null && messages.size >= vm.pageSize(peerId) && vm.pageSize(peerId) < MessagesViewModel.MAX_PAGE_SIZE) {
                     item {
                         LiquidTextButton(onClick = { vm.loadMore(peerId) }, modifier = Modifier.fillMaxWidth()) {
                             Text("加载更早的消息")
@@ -368,7 +424,7 @@ internal fun MessageDetail(
             }
             // 翻到上面去了才浮出「回到最新」，平时不占地方；进出带一点缩放，才不像凭空冒出来
             androidx.compose.animation.AnimatedVisibility(
-                visible = showJumpToLatest,
+                visible = showJumpToLatest && activeAnchor == null,
                 enter = fadeIn(if (reduceMotion) Motion.snap() else Motion.enter) +
                     if (reduceMotion) {
                         EnterTransition.None
@@ -398,7 +454,7 @@ internal fun MessageDetail(
 
 /** 时间分隔：只留一行小字，没有胶囊底色，重量要明显轻于气泡 */
 @Composable
-private fun TimeSeparator(row: ChatRow.Separator, onCopyDay: () -> Unit) {
+private fun TimeSeparator(row: ChatRow.Separator, wholeDay: Boolean, onCopyDay: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -416,7 +472,7 @@ private fun TimeSeparator(row: ChatRow.Separator, onCopyDay: () -> Unit) {
         Spacer(Modifier.width(6.dp))
         Icon(
             Icons.Outlined.ContentCopy,
-            contentDescription = "复制这天的对话",
+            contentDescription = if (wholeDay) "复制本机当天消息" else "复制当天已显示消息",
             tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
             modifier = Modifier.size(11.dp),
         )
@@ -441,7 +497,6 @@ private fun MessageBubble(
     showSender: Boolean,
     highlight: String = "",
     onLongPress: () -> Unit = {},
-    onMemo: () -> Unit,
     onCopy: () -> Unit,
     onDelete: () -> Unit,
     onFlag: (WechatMessageEntity, Long) -> Unit = { _, _ -> },
@@ -572,13 +627,9 @@ private fun MessageBubble(
                                         onFlag(message, 2L)
                                     }
                                 }
-                                SheetAction("手动加一条待办", Icons.AutoMirrored.Outlined.List) {
+                                SheetAction("整理为备忘", Icons.AutoMirrored.Outlined.List) {
                                     menu = false
                                     onTodo(message)
-                                }
-                                SheetAction("转为备忘", Icons.AutoMirrored.Outlined.List) {
-                                    menu = false
-                                    onMemo()
                                 }
                                 SheetAction("复制这条", Icons.Outlined.ContentCopy) {
                                     menu = false

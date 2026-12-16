@@ -4,6 +4,8 @@ package com.infoagent.enrich
 data class EnrichConfig(
     val searchKey: String = "",
     val searchEndpoint: String = "https://api.tavily.com/search",
+    val searchKeyOrigin: String? = null,
 ) {
-    val searchEnabled: Boolean get() = searchKey.isNotBlank() && searchEndpoint.isNotBlank()
+    val searchEnabled: Boolean get() = SearchCredentialPolicy.endpoint(searchEndpoint)
+        ?.let { SearchCredentialPolicy.authorized(this, it) } == true
 }

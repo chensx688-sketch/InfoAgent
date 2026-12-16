@@ -1,11 +1,15 @@
 package com.infoagent.data.settings
 
+import com.infoagent.cloud.UpdateCheck
+
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import com.infoagent.cloud.ManifestSources
 import com.infoagent.cloud.ReportConfig
 import com.infoagent.cloud.ReportMode
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /**
  * 云端更新/上报配置。
@@ -60,30 +64,85 @@ class CloudSettings(context: Context) {
         secure.edit().putString(KEY_UPDATER_TOKEN, value.trim()).apply()
     }
 
-    fun save(
+    fun saveManifestUrl(value: String): Boolean {
+        val url = value.trim()
+        require(url.isBlank() || url.toHttpUrlOrNull()?.scheme == "https") { "更新清单必须使用 HTTPS" }
+        return prefs.edit().putString(KEY_MANIFEST, url.ifBlank { DEFAULT_MANIFEST }).commit()
+    }
+
+    /** Manual and automatic checks read the same settings. Private tokens only go to the official raw origin. */
+    fun savedUpdateRequest(): Pair<List<String>, String> = updateRequest(manifestUrls(), updaterToken())
+
+    fun disableReport(): Boolean = synchronized(REPORT_LOCK) {
+        prefs.edit().putBoolean(KEY_ENABLED, false).commit()
+    }
+
+    fun saveReport(
         enabled: Boolean,
-        manifestUrl: String,
         mode: ReportMode,
         reportUrl: String,
         gistId: String,
         token: String?,
-    ) {
+    ): Boolean = synchronized(REPORT_LOCK) {
+        val url = reportUrl.trim()
+        val id = gistId.trim()
+        if (!enabled || mode == ReportMode.NONE) return@synchronized disableReport()
+
+        val destination = reportDestination(mode, url, id)
+        val sameDestination = (mode == reportMode() &&
+            destination == runCatching { reportDestination(reportMode(), reportUrl(), gistId()) }.getOrNull())
+        val key = token?.trim() ?: if (sameDestination) reportConfig().token else ""
+        require(mode != ReportMode.GIST || key.isNotBlank()) { "为这个 Gist 填写令牌" }
+
+        // A storage failure must not leave an enabled report combining old/new fields.
+        if (!disableReport()) return@synchronized false
+        if (!secure.edit().putString(KEY_TOKEN, key).putString(KEY_TOKEN_TARGET, destination).commit()) {
+            return@synchronized false
+        }
         prefs.edit()
-            .putBoolean(KEY_ENABLED, enabled)
-            .putString(KEY_MANIFEST, manifestUrl.trim().ifBlank { DEFAULT_MANIFEST })
             .putString(KEY_MODE, mode.name)
-            .putString(KEY_REPORT_URL, reportUrl.trim())
-            .putString(KEY_GIST_ID, gistId.trim())
-            .apply()
-        // token 传 null 表示“不修改”，避免界面上只显示 **** 时把真 token 覆盖掉
-        if (token != null) secure.edit().putString(KEY_TOKEN, token.trim()).apply()
+            .putString(KEY_REPORT_URL, url)
+            .putString(KEY_GIST_ID, id)
+            .putBoolean(KEY_ENABLED, true)
+            .commit().also { if (!it) disableReport() }
     }
 
-    fun reportConfig(): ReportConfig = ReportConfig(reportMode(), reportUrl(), gistId(), token())
-
-    fun setLastCheck(text: String) {
-        prefs.edit().putString(KEY_LAST_CHECK, text).putLong(KEY_LAST_CHECK_AT, System.currentTimeMillis()).apply()
+    private fun reportConfig(): ReportConfig {
+        val mode = reportMode()
+        val url = reportUrl()
+        val id = gistId()
+        val target = secure.getString(KEY_TOKEN_TARGET, null)
+        val sameDestination = target == null || target ==
+            runCatching { reportDestination(mode, url, id) }.getOrNull()
+        return ReportConfig(mode, url, id, if (sameDestination) token() else "")
     }
+
+    fun activeReportConfig(): ReportConfig? = synchronized(REPORT_LOCK) {
+        if (!enabled() || reportMode() == ReportMode.NONE) null else reportConfig()
+    }
+
+    fun setLastCheck(result: UpdateCheck, text: String) {
+        val status = when (result) {
+            is UpdateCheck.Available -> StoredUpdateStatus.AVAILABLE
+            UpdateCheck.Latest -> StoredUpdateStatus.LATEST
+            is UpdateCheck.Unsupported -> StoredUpdateStatus.UNSUPPORTED
+            is UpdateCheck.Failed -> StoredUpdateStatus.FAILED
+        }
+        val version = when (result) {
+            is UpdateCheck.Available -> result.info.versionCode
+            is UpdateCheck.Unsupported -> result.info.versionCode
+            else -> 0
+        }
+        prefs.edit().putString(KEY_LAST_CHECK, text)
+            .putString(KEY_UPDATE_STATUS, status.name).putInt(KEY_UPDATE_VERSION, version)
+            .putLong(KEY_LAST_CHECK_AT, System.currentTimeMillis()).apply()
+    }
+
+    internal fun storedUpdateStatus(): StoredUpdateStatus? = prefs.getString(KEY_UPDATE_STATUS, null)?.let { text ->
+        StoredUpdateStatus.entries.firstOrNull { it.name == text }
+    }
+
+    fun storedUpdateVersion(): Int = prefs.getInt(KEY_UPDATE_VERSION, 0)
 
     fun lastCheck(): String = prefs.getString(KEY_LAST_CHECK, "").orEmpty()
     fun lastCheckAt(): Long = prefs.getLong(KEY_LAST_CHECK_AT, 0L)
@@ -113,8 +172,12 @@ class CloudSettings(context: Context) {
         private const val KEY_MODE = "report_mode"
         private const val KEY_REPORT_URL = "report_url"
         private const val KEY_GIST_ID = "gist_id"
+        private val REPORT_LOCK = Any()
         private const val KEY_TOKEN = "cloud_token"
+        private const val KEY_TOKEN_TARGET = "cloud_token_target"
         private const val KEY_UPDATER_TOKEN = "updater_token"
+        private const val KEY_UPDATE_STATUS = "last_update_status"
+        private const val KEY_UPDATE_VERSION = "last_update_version"
         private const val KEY_LAST_CHECK = "last_check"
         private const val KEY_LAST_CHECK_AT = "last_check_at"
         private const val KEY_LAST_REPORT = "last_report"
@@ -122,3 +185,22 @@ class CloudSettings(context: Context) {
         private const val KEY_LAST_NOTIFIED = "last_notified_version"
     }
 }
+/** A custom or mirrored host must never receive the official repository credential. */
+internal fun updateRequest(urls: List<String>, token: String): Pair<List<String>, String> =
+    if (token.isNotBlank() && urls.firstOrNull() == ManifestSources.default) ManifestSources.forPrivateRepo() to token
+    else urls to ""
+
+internal fun reportDestination(mode: ReportMode, url: String, gistId: String): String = when (mode) {
+    ReportMode.NONE -> ""
+    ReportMode.GIST -> {
+        require(gistId.matches(Regex("[0-9a-fA-F]{1,64}"))) { "Gist ID 格式不正确" }
+        "gist:$gistId"
+    }
+    ReportMode.WEBHOOK -> {
+        val target = url.toHttpUrlOrNull()
+        require(target != null && target.scheme == "https" && target.username.isEmpty() &&
+            target.password.isEmpty() && target.fragment == null) { "Webhook 必须为不含账号或片段的 HTTPS 地址" }
+        target.toString()
+    }
+}
+internal enum class StoredUpdateStatus { AVAILABLE, LATEST, UNSUPPORTED, FAILED }

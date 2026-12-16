@@ -1,5 +1,6 @@
 package com.infoagent.remind
 
+import android.app.Notification
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -32,15 +33,13 @@ class ReminderReceiver : BroadcastReceiver() {
 }
 
 /** 闹钟和后台任务都用数据库中的最新标题；已取消或重复的广播不再弹出。 */
-internal suspend fun deliverReminder(app: Context, id: Long) {
+internal suspend fun deliverReminder(app: Context, id: Long) = deliverReminder(app, id, null)
+
+internal suspend fun deliverReminder(app: Context, id: Long, testSend: ((Int, Notification) -> Unit)?) {
     if (id <= 0) return
     val manager = NotificationManagerCompat.from(app)
-    if (!manager.areNotificationsEnabled()) return
-    if (android.os.Build.VERSION.SDK_INT >= 33 && androidx.core.content.ContextCompat.checkSelfPermission(
-            app, android.Manifest.permission.POST_NOTIFICATIONS,
-        ) != android.content.pm.PackageManager.PERMISSION_GRANTED
-    ) return
     NotificationChannels.ensure(app)
+    if (keyTimeChannel(app) != ReminderChannel.PERMITTED) return
     val dao = InfoAgentDatabase.get(app).scheduleDao()
     val now = System.currentTimeMillis()
     if (dao.claimReminder(id, now) == 0) return
@@ -50,7 +49,17 @@ internal suspend fun deliverReminder(app: Context, id: Long) {
         val time = java.time.Instant.ofEpochMilli(reminder.fireAt)
             .atZone(java.time.ZoneId.systemDefault()).toLocalTime().toString().take(5)
         val (notificationId, builder) = NotificationFactory(app, dao).buildReminder(id, title, time)
-        manager.notify(notificationId, builder.build())
+        if (keyTimeChannel(app) != ReminderChannel.PERMITTED) {
+            dao.releaseReminder(id, now)
+            return
+        }
+        val notification = builder.build()
+        if (testSend == null) manager.notify(notificationId, notification)
+        else testSend(notificationId, notification)
+    } catch (_: SecurityException) {
+        // Permission can be revoked after both channel checks and before the system call.
+        // Leave consent intact and release only this attempt; don't mark it delivered.
+        dao.releaseReminder(id, now)
     } catch (e: Exception) {
         dao.releaseReminder(id, now)
         throw e
