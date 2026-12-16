@@ -298,4 +298,34 @@ class BriefingPipelineTest {
         assertTrue(run.error!!.contains("素材"))
         assertEquals(0, client.calls)
     }
+
+    @Test fun legacyAutoMemoryStaysLocalEvenWhenSubjectMatchesAndEditKeepsAutoRefs() = runBlocking {
+        db = InfoAgentDatabase.build(context, "brief-user-memory-boundary.db")
+        seed()
+        val dao = db.memoryDao()
+        val generated = "旧自动事实夹带另一段群聊"
+        val edited = "编辑过但仍属于旧自动来源"
+        val user = "会前明确列出需要带的材料"
+        val autoId = dao.insertFact(com.infoagent.data.db.MemoryFactEntity(
+            category = "PREFERENCE", subject = "合同", factText = generated, confidence = 100,
+            evidenceCount = 1, sourceRefs = "memo:1", status = "ACTIVE", createdAt = clockAt - 3,
+            updatedAt = clockAt - 3,
+        ))
+        dao.insertFact(com.infoagent.data.db.MemoryFactEntity(
+            category = "PREFERENCE", subject = "user:brief-boundary", factText = user, confidence = 100,
+            evidenceCount = 1, sourceRefs = "user", status = "ACTIVE", createdAt = clockAt - 2,
+            updatedAt = clockAt - 2,
+        ))
+        val client = FakeClient(payload("MANUAL"))
+        val pipe = pipeline(client)
+        assertNotNull(pipe.generate("MANUAL", manual = true).brief)
+        assertTrue(generated !in client.prompts.last())
+        assertTrue(user in client.prompts.last())
+        assertTrue(dao.editFact(autoId, edited, clockAt))
+        assertEquals("memo:1", dao.allFacts().single { it.factText == edited }.sourceRefs)
+        assertNotNull(pipe.generate("MANUAL", manual = true, force = true).brief)
+        assertTrue(edited !in client.prompts.last())
+        assertTrue(user in client.prompts.last())
+        assertTrue(dao.allFacts().any { it.factText == edited })
+    }
 }

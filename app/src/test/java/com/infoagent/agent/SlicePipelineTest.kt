@@ -638,7 +638,7 @@ class SlicePipelineTest {
     @Test fun automaticIncrementPreservesOnlyIdsFromPriorGeneratedProse() = runBlocking {
         db = InfoAgentDatabase.build(context, "brief-old-digest-no-prose.db")
         seed()
-        val first = db.messageDao().messagesBetween(now - 1000 * 60, now).single()
+        val first = db.messageDao().messagesBetween(now - 20 * 60_000L, now).single()
         val poisoned = "这段历史模型文字夹带了不应再次发送的群聊"
         val client = FakeClient(payload.replace("下午三点开会", poisoned).replace(
             "\"key_time\":\"15:00\"", "\"key_time\":\"15:00\",\"refs\":[${first.id}]"

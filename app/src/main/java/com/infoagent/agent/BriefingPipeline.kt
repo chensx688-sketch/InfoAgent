@@ -815,13 +815,10 @@ class BriefingPipeline(
             append(";stage:")
             stage.joinTo(this, "|") { it.text }
         }
-        // 优先使用与本次素材有交集的记忆，避免无关偏好每次都发往模型。
-        val subjectText = (lines.lines + snapshots).lowercase()
-        val facts = db.memoryDao().topActiveFacts(100).filter { fact ->
-            fact.sourceRefs == "user" || fact.subject?.trim()?.lowercase()?.let {
-                it.length >= 2 && it in subjectText
-            } == true
-        }.sortedByDescending { it.sourceRefs == "user" }.take(10)
+        // User preferences have explicit provenance. An edited automatic fact still carries
+        // the original auto sourceRefs, so do not silently elevate legacy generated prose.
+        // DAO orders user-authored facts first before applying LIMIT.
+        val facts = db.memoryDao().topActiveFacts(10).filter { it.sourceRefs == "user" }
         val input = BriefingInput(
             bizDate = bizDate,
             window = window,
