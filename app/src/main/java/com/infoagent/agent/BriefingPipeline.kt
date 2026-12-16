@@ -2,6 +2,8 @@ package com.infoagent.agent
 
 import androidx.room.withTransaction
 import com.infoagent.capture.Attention
+import com.infoagent.capture.NotificationRelevance
+import kotlinx.coroutines.flow.first
 import com.infoagent.agent.model.Brief
 import com.infoagent.data.db.AgentRunEntity
 import com.infoagent.data.db.InfoAgentDatabase
@@ -78,6 +80,7 @@ class BriefingPipeline(
     private data class Gathered(
         val input: BriefingInput,
         val sourcePeers: Map<Long, String>,
+        val prioritySourceIds: Set<Long>,
         val wechatLines: String,
         val dailyLines: String,
         val tempLines: String,
@@ -106,9 +109,10 @@ class BriefingPipeline(
         val config = configProvider()
             ?: return@withContext BriefRun(null, 0, error = "还没有配置 API（设置里填写接口地址与 Key）", permanent = true)
 
+        val scheduledMaterial = !manual && window != "MANUAL"
         // C3：读库异常必须落到 BriefRun.error，否则 UI 的 running 会永久卡住
         val gathered = try {
-            gather(window, bizDate, now, config, boundsProvider())
+            gather(window, bizDate, now, config, boundsProvider(), scheduled = scheduledMaterial)
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
             return@withContext BriefRun(null, 0, error = "读取素材失败：${e.message?.take(80)}")
@@ -116,8 +120,11 @@ class BriefingPipeline(
         if (gathered.input.messages.isEmpty() && gathered.dailyCount == 0 && gathered.tempCount == 0 && gathered.stageCount == 0) {
             return@withContext BriefRun(null, 0, error = "今天还没有消息和备忘，先攒点素材吧", permanent = true)
         }
+        if (scheduledMaterial && gathered.materialCount == 0) {
+            return@withContext BriefRun(null, 0, error = "没有筛出需要处理或关注的新消息", permanent = true)
+        }
         val inputHash = CanonicalHasher.inputHash(gathered.input)
-        val cacheKey = "brief_${Prompts.VERSION}:$inputHash"
+        val cacheKey = "brief_${Prompts.VERSION}:relevance1:${if (manual || window == "MANUAL") "manual" else "scheduled"}:$inputHash"
 
         val baseStats = BriefStats(
             materialCount = gathered.materialCount,
@@ -157,7 +164,7 @@ class BriefingPipeline(
         }
 
         val prompt = listOf(
-            ChatMessage("system", Prompts.BRIEF_SYSTEM),
+            ChatMessage("system", Prompts.BRIEF_SYSTEM + BRIEF_SOURCE_SCOPE),
             ChatMessage(
                 "user",
                 Prompts.briefUserPrompt(
@@ -289,6 +296,8 @@ class BriefingPipeline(
             )
         }
         val now = clock()
+        // Tapping retry is explicit but must not broaden the original automatic material scope.
+        val scheduledMaterial = (original?.trigger ?: trigger) != "MANUAL"
         val bizDate = original?.bizDate ?: scheduledBizDate ?: dateProvider()
         val prev = db.briefSliceDao().latestOk(bizDate)
         val coveredMaxId = db.briefSliceDao().maxCoveredId(bizDate) ?: 0L
@@ -429,12 +438,13 @@ class BriefingPipeline(
                 bounds = boundsProvider(),
                 rangeOverride = longArrayOf(from, to),
                 messagesOverride = fresh,
+                scheduled = scheduledMaterial,
             )
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
             return@withContext record("FAILED", null, null, 0, 0, 0, "读取素材失败：${e.message?.take(80)}", false, 0)
         }
-        if (trigger != "MANUAL" && gathered.materialCount == 0 && (fresh.isNotEmpty() || gathered.dailyCount + gathered.tempCount + gathered.stageCount > 0)) {
+        if (scheduledMaterial && gathered.materialCount == 0 && (fresh.isNotEmpty() || gathered.dailyCount + gathered.tempCount + gathered.stageCount > 0)) {
             return@withContext record("SKIPPED", null, null, 0, 0, 0,
                 if (fresh.isEmpty()) "没有新消息，保留待办供今日页查看" else "本段收到 ${fresh.size} 条，没有筛出需要处理或关注的消息", true, 0, covered = newMaxId)
         }
@@ -464,11 +474,14 @@ class BriefingPipeline(
             )
         }
 
-        val prevSummary = prev?.payloadJson?.let { json ->
-            (SafeParser.parseBrief(json, prev.trigger) as? SafeParser.Result.Ok)?.value?.let { b ->
-                sanitize(b).wechatPoints.take(20).joinToString("\n") { "· ${it.conv}：${it.point}" }
-            }
-        }.orEmpty()
+        val prevSummary = try {
+            priorDigest(prev, scheduled = scheduledMaterial)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Optional context: don't replay the old summary if its evidence cannot be verified.
+            ""
+        }
 
         // 外部信息：用用户自己的天气/搜索 key 查「今天要做的这件事」相关的实时事实。
         // 查不到就返回空，prompt 里不会出现【外部信息】——绝不假装联网。
@@ -478,7 +491,7 @@ class BriefingPipeline(
         val externalBlock = external?.toPromptBlock().orEmpty()
 
         val prompt = listOf(
-            ChatMessage("system", Prompts.BRIEF_SYSTEM),
+            ChatMessage("system", Prompts.BRIEF_SYSTEM + BRIEF_SOURCE_SCOPE),
             ChatMessage(
                 "user",
                 Prompts.briefUserPrompt(
@@ -589,6 +602,13 @@ class BriefingPipeline(
     /** P0-1：按 id 重试一条失败片段——沿用原 from/to，成功后原地更新该行（seq/总数不变） */
     suspend fun retrySlice(id: Long): SliceRun = generateSlice("MANUAL", force = true, retryOf = id)
 
+    private val BRIEF_SOURCE_SCOPE = """
+
+        【本地筛选范围】元数据 use=仅供上下文 的消息可在手动简报中说明背景，但不能单独当成用户本人
+        的任务、答复、提醒或承诺。群里明确交给旁人的事只作背景；不要把普通 @昵称 判成用户。
+        计划中 source=chat 的每一项还必须提供 refs（真正支持此用户行动的消息编号）；仅背景不放入聊天计划。
+    """.trimIndent().let { "\n\n$it" }
+
     private fun groundedBrief(payload: String, window: String, original: Brief): Brief {
         val checked = SafeParser.parseBrief(payload, window) as? SafeParser.Result.Ok
         return sanitize(checked?.value ?: original.copy(wechatPoints = emptyList(), advice = emptyList()))
@@ -619,12 +639,29 @@ class BriefingPipeline(
                         gathered.sourcePeers.filterValues { it == peer }.keys.singleOrNull()?.let { valid.add(it) }
                     }
                 }
+                if (field == "advice" && (refs?.length() ?: 0) > 0 &&
+                    (valid.isEmpty() || valid.any { it !in gathered.prioritySourceIds })) continue
                 if (valid.isEmpty() && (field != "advice" || item.optString("kind", "reply") == "reply" ||
                         (refs?.length() ?: 0) > 0)) continue
                 item.put(key, org.json.JSONArray(valid))
                 accepted.put(item)
             }
             root.put(field, accepted)
+        }
+        root.optJSONObject("plan")?.let { plan ->
+            plan.optJSONArray("timeline")?.let { timeline ->
+                val accepted = org.json.JSONArray()
+                for (i in 0 until timeline.length()) {
+                    val item = timeline.optJSONObject(i) ?: continue
+                    if (item.optString("source").equals("chat", ignoreCase = true)) {
+                        val refs = item.optJSONArray("refs") ?: continue
+                        val cited = (0 until refs.length()).map { refs.optLong(it, -1L) }
+                        if (cited.isEmpty() || cited.any { it !in gathered.prioritySourceIds }) continue
+                    }
+                    accepted.put(item)
+                }
+                plan.put("timeline", accepted)
+            }
         }
         return root.toString()
     }
@@ -677,6 +714,58 @@ class BriefingPipeline(
         }
     }
 
+    private class MaterialScope(
+        val muted: Set<String>, val ignored: Set<String>, val focus: Set<String>,
+        val priority: Set<String>, val groups: Map<String, Boolean>,
+    ) {
+        fun evaluate(message: WechatMessageEntity) =
+            NotificationRelevance.evaluate(message, group = groups[message.peerId] ?: true)
+    }
+
+    private suspend fun materialScope(): MaterialScope {
+        val dao = db.messageDao()
+        val conversations = dao.observeConversations().first()
+        return MaterialScope(
+            muted = conversations.filter { it.muted == 1L }.mapTo(hashSetOf()) { it.peerId },
+            ignored = dao.ignoredPeerIds().toSet(),
+            focus = dao.focusPeers().toSet(),
+            priority = conversations.filter { it.priority == 1L }.mapTo(hashSetOf()) { it.peerId },
+            groups = conversations.associate { it.peerId to (it.isGroup == 1L) },
+        )
+    }
+
+    private suspend fun acceptedScheduledMemos(
+        memos: List<com.infoagent.data.db.MemoItemEntity>,
+        scope: MaterialScope,
+    ): List<com.infoagent.data.db.MemoItemEntity> {
+        val sources = memos.filter { it.origin == "AI" }.associate { memo ->
+            memo.id to db.memoDao().sourcesOfMemo(memo.id).map { it.msgId }.toSet()
+        }
+        val ids = sources.values.flatten().distinct()
+        val accepted = ids.chunked(500).flatMap { db.messageDao().byIds(it) }.filter { msg ->
+            msg.peerId !in scope.muted && msg.peerId !in scope.ignored && scope.evaluate(msg).autoMemoEligible
+        }.mapTo(hashSetOf()) { it.id }
+        return memos.filter { memo ->
+            memo.origin != "AI" || sources[memo.id]?.let { it.isNotEmpty() && accepted.containsAll(it) } == true
+        }
+    }
+
+    private suspend fun priorDigest(prev: com.infoagent.data.db.BriefSliceEntity?, scheduled: Boolean): String {
+        val payload = prev?.payloadJson ?: return ""
+        val points = (SafeParser.parseBrief(payload, prev.trigger) as? SafeParser.Result.Ok)
+            ?.value?.let(::sanitize)?.wechatPoints?.take(20).orEmpty()
+        val linked = points.flatMap { it.refs.take(8) }.distinct()
+        if (linked.isEmpty()) return ""
+        // Dedup context must respect today's mute/ignore and recall, even for old stored briefs.
+        val scope = materialScope()
+        val eligible = db.messageDao().byIds(linked).filter {
+            it.peerId !in scope.muted && it.peerId !in scope.ignored && it.recalled == 0L &&
+                it.archived == 0L && (!scheduled || scope.evaluate(it).scheduledEligible)
+        }.associateBy { it.id }
+        return points.filter { p -> p.refs.isNotEmpty() && p.refs.all { eligible[it]?.peerName == p.conv } }
+            .joinToString("\n") { "· ${it.conv}：${it.point}" }
+    }
+
     private suspend fun gather(
         window: String,
         bizDate: String,
@@ -686,27 +775,20 @@ class BriefingPipeline(
         rangeOverride: LongArray? = null,
         /** v4：增量片段直接给「新消息列表」（按 id 取），不再靠时间窗筛 */
         messagesOverride: List<WechatMessageEntity>? = null,
+        scheduled: Boolean,
     ): Gathered {
         val range = rangeOverride ?: windowRange(window, bizDate, now, bounds)
         val raw = messagesOverride ?: db.messageDao().messagesBetween(range[0], range[1])
-        // 采集范围：用户设为「不采集」的会话，历史消息也不再进简报素材
-        // （否则关掉之后简报里还会一直出现它的旧内容，等于开关没生效）
-        val muted = db.messageDao().mutedPeers().toSet()
-        val all = if (muted.isEmpty()) raw else raw.filterNot { it.peerId in muted }
+        val scope = materialScope()
+        val all = raw.filterNot { it.peerId in scope.muted }
         val mutedSkipped = raw.size - all.size
-        val focus = runCatching { db.messageDao().focusPeers().toSet() }.getOrElse { emptySet() }
-        // 手动回顾仍保留有效上下文；定时简报额外遵守明确忽略，并采用与首页一致的优先会话。
-        val scheduledSlice = messagesOverride != null && window != "MANUAL"
-        val priority = if (scheduledSlice) db.messageDao().priorityPeerIds().toSet() else emptySet()
-        val selected = if (scheduledSlice) {
-            val groups = db.messageDao().groupPeerIds().toSet()
-            val ignored = db.messageDao().ignoredPeerIds().toSet()
-            all.filter {
-                it.peerId !in ignored &&
-                    Attention.worthSurfacing(it, it.peerId in groups, it.peerId in focus || it.peerId in priority)
-            }
-        } else all
-        val lines = promptLines(selected, focus, priority)
+        val focus = scope.focus
+        val priority = scope.priority
+        val permitted = all.filterNot { it.peerId in scope.ignored }
+        val classifications = permitted.associate { it.id to scope.evaluate(it) }
+        val selected = if (scheduled) permitted.filter { classifications.getValue(it.id).scheduledEligible } else permitted
+        val prioritySourceIds = classifications.filterValues { it.priorityEligible }.keys
+        val lines = promptLines(selected, focus, priority, prioritySourceIds)
         val refs = lines.picked.map {
             BriefingMessageRef(
                 id = it.id,
@@ -717,7 +799,8 @@ class BriefingPipeline(
             )
         }
         val daily = db.memoDao().list(bizDate, "DAILY")
-        val temp = db.memoDao().list(bizDate, "TEMP").filter { it.done == 0L }
+        val openTemp = db.memoDao().list(bizDate, "TEMP").filter { it.done == 0L }
+        val temp = if (scheduled) acceptedScheduledMemos(openTemp, scope) else openTemp
         val stage = db.memoDao().listKind("STAGE")
         val snapshots = buildString {
             append("daily:")
@@ -749,6 +832,7 @@ class BriefingPipeline(
         return Gathered(
             input = input,
             sourcePeers = lines.picked.associate { it.id to it.peerName },
+            prioritySourceIds = lines.picked.mapNotNullTo(hashSetOf()) { it.id.takeIf(prioritySourceIds::contains) },
             wechatLines = lines.lines,
             dailyLines = daily.joinToString("\n") {
                 "- ${it.text}${it.assignedTime?.let { t -> " @${clockText(t)}" } ?: ""}${if (it.done == 1L) "（已完成）" else ""}"
@@ -784,36 +868,38 @@ class BriefingPipeline(
         messages: List<WechatMessageEntity>,
         focus: Set<String>,
         priority: Set<String> = emptySet(),
+        priorityIds: Set<Long> = emptySet(),
     ): PickedLines {
         val filtered = messages.filter(Attention::canSummarize)
         val candidates = filtered.sortedWith(
-            compareByDescending<WechatMessageEntity> { it.flagged != 0L }
+            compareByDescending<WechatMessageEntity> { it.id in priorityIds }
+                .thenByDescending { it.flagged != 0L }
                 .thenByDescending { it.peerId in focus }
                 .thenByDescending { it.peerId in priority }
                 .thenBy { Attention.classify(it).ordinal }
                 .thenBy { if (com.infoagent.capture.NoiseFilter.isLowPriorityPeer(it.peerName)) 1 else 0 }
                 .thenByDescending { it.ts },
         )
+        fun formatLine(m: WechatMessageEntity): String {
+            val sender = m.sender.ifEmpty { m.peerName }
+            val use = if (m.id in priorityIds) "有用户相关依据" else "仅供上下文"
+            return "[#${m.id}] {conv=${m.peerName}|sender=$sender|time=${clockText(m.ts)}|use=$use} " +
+                m.content.replace("\n", " ").take(140)
+        }
         val perConv = mutableMapOf<String, Int>()
         val picked = mutableListOf<WechatMessageEntity>()
         var chars = 0
         for (m in candidates) {
             val used = perConv[m.appSource + ":" + m.peerId] ?: 0
             if (used >= 6) continue
-            val sender = m.sender.ifEmpty { m.peerName }
-            val line = "[#${m.id}] {conv=${m.peerName}|sender=$sender|time=${clockText(m.ts)}} " +
-                m.content.replace("\n", " ").take(140)
+            val line = formatLine(m)
             if (chars + line.length > 12_000) break
             perConv[m.appSource + ":" + m.peerId] = used + 1
             picked += m
             chars += line.length + 1
         }
         // 选中的是最新一批；输出时按时间升序，便于模型按时间线理解
-        val text = picked.sortedBy { it.ts }.joinToString("\n") { m ->
-            val sender = m.sender.ifEmpty { m.peerName }
-            "[#${m.id}] {conv=${m.peerName}|sender=$sender|time=${clockText(m.ts)}} " +
-                m.content.replace("\n", " ").take(140)
-        }
+        val text = picked.sortedBy { it.ts }.joinToString("\n", transform = ::formatLine)
         return PickedLines(text, picked, chars)
     }
 
@@ -829,10 +915,12 @@ class BriefingPipeline(
     suspend fun previewStats(window: String): BriefStats = withContext(Dispatchers.Default) {
         val biz = dateProvider()
         val range = windowRange(window, biz, clock(), boundsProvider())
-        val muted = db.messageDao().mutedPeers().toSet()
-        val all = db.messageDao().messagesBetween(range[0], range[1]).filterNot { it.peerId in muted }
-        val focus = runCatching { db.messageDao().focusPeers().toSet() }.getOrElse { emptySet() }
-        val picked = promptLines(all, focus)
+        val scope = materialScope()
+        val all = db.messageDao().messagesBetween(range[0], range[1])
+            .filterNot { it.peerId in scope.muted || it.peerId in scope.ignored }
+        val priorityIds = all.filter { scope.evaluate(it).priorityEligible }.mapTo(hashSetOf()) { it.id }
+        // This preview is shown before the explicit manual generation action.
+        val picked = promptLines(all, scope.focus, scope.priority, priorityIds)
         BriefStats(
             materialCount = picked.count,
             windowStart = range[0],

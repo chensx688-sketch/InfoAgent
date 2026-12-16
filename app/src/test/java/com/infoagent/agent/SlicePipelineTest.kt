@@ -468,7 +468,7 @@ class SlicePipelineTest {
         assertTrue("要把模型原话回显：" + run.error, run.error.orEmpty().contains("好的，我来帮你整理"))
     }
 
-    @Test fun priorityConversationIsSurfacedByTodayAndScheduledBriefing() = runBlocking {
+    @Test fun priorityConversationAloneDoesNotAuthorizeSendingOrdinaryChat() = runBlocking {
         db = InfoAgentDatabase.build(context, "priority-brief.db")
         val dao = db.messageDao()
         val repo = MessageRepository(db)
@@ -483,9 +483,7 @@ class SlicePipelineTest {
         assertEquals(com.infoagent.capture.Attention.Kind.NORMAL, receipts.single { it.message.peerId == "control-peer" }.kind)
         val client = FakeClient(payload)
         pipeline(client).generateSlice("MORNING")
-        assertEquals("Priority conversations without FOCUS still reach the scheduled brief", 1, client.calls)
-        assertTrue(ordinary in client.lastUserPrompt)
-        assertTrue("蓝色文件夹里有照片" !in client.lastUserPrompt)
+        assertEquals("A focus or priority toggle alone is not permission to send ordinary chat", 0, client.calls)
     }
 
     @Test fun scheduledBriefHonorsFocusPriorityIgnoreMuteAndGroupRules() = runBlocking {
@@ -498,26 +496,56 @@ class SlicePipelineTest {
         suspend fun rule(peer: String, action: String) {
             dao.insertWatchRule(com.infoagent.data.db.WatchRuleEntity(ruleType = "PEER", value = peer, action = action, createdAt = now))
         }
-        add("priority", "蓝色文件在桌上")
-        add("focused", "绿色文件在桌上")
-        add("ignored", "紫色文件在桌上")
-        add("muted", "黄色文件在桌上")
+        val direct = "能不能把今天的测量数据发我一份？"
+        val notice = "@所有人 群公告：明天实训地点改到二号楼302，记得带尺子。"
+        val selfMention = "@我 能不能把今天的实训数据发我一份？"
+        val thirdParty = "小王，请你今晚把测量图纸发给老师。"
+        val focusedNoise = "绿色文件夹里有照片"
+        val muted = "你能不能把黄色图纸发我一份？"
+        val ignored = "你能不能把紫色图纸发我一份？"
+        add("priority", direct)
+        add("focused", focusedNoise)
+        add("ignored", ignored)
+        add("muted", muted)
         add("group", "有人能帮我看一下吗", group = true)
-        add("priority-group", "群里新加了一个文件夹", group = true)
+        add("priority-group", thirdParty, group = true)
+        add("notice", notice, group = true)
+        add("mention", selfMention, group = true)
         for (peer in listOf("priority", "ignored", "muted", "priority-group")) dao.setConversationPriority(peer, 1L)
         for (peer in listOf("focused", "muted", "ignored")) rule(peer, "FOCUS")
         rule("ignored", "IGNORE")
         dao.setConversationMuted("muted", 1L)
         val client = FakeClient(payload)
-        pipeline(client).generateSlice("MORNING")
+        val pipe = pipeline(client)
+        val scheduled = pipe.generateSlice("MORNING")
+        assertEquals("OK", scheduled.state)
         assertEquals(1, client.calls)
         val prompt = client.lastUserPrompt
-        assertTrue("蓝色文件在桌上" in prompt)
-        assertTrue("绿色文件在桌上" in prompt)
-        assertTrue("群里新加了一个文件夹" in prompt)
-        for (excluded in listOf("紫色文件在桌上", "黄色文件在桌上", "有人能帮我看一下吗")) {
+        for (included in listOf(direct, notice, selfMention)) assertTrue("Missing: $included", included in prompt)
+        for (excluded in listOf(muted, ignored, focusedNoise, thirdParty, "有人能帮我看一下吗")) {
             assertTrue("Unexpected scheduled brief material: $excluded", excluded !in prompt)
         }
+        val id = dao.messagesBetween(now - 60_000, now + 1).single { it.content == thirdParty }.id
+        client.payload = """
+            {"window":"MANUAL","generated_at":"2026-11-04T10:00:00+08:00",
+             "wechat_points":[{"conv":"priority-group","point":"小王负责发送测量图纸","refs":[$id]}],
+             "advice":[{"who":"老师","ask":"把测量图纸发给老师","say":"我现在发","why":"群里有消息",
+                "kind":"reply","basis":"原文","refs":[$id]}],
+             "memo_status":{"done":0,"pending_daily":[],"pending_temp":[]},
+             "plan":{"timeline":[{"time":"18:00","title":"我负责把图纸发给老师","source":"chat",
+                "kind":"must","refs":[$id]}]},"recommendations":[],"risks":[]}
+        """.trimIndent()
+        val manual = pipe.generate("MANUAL", force = true, manual = true)
+        assertTrue(manual.brief != null)
+        assertTrue(thirdParty in client.lastUserPrompt)
+        assertTrue("use=仅供上下文" in client.lastUserPrompt)
+        assertTrue(muted !in client.lastUserPrompt && ignored !in client.lastUserPrompt)
+        assertTrue(manual.brief?.wechatPoints?.any { it.refs == listOf(id) } == true)
+        assertTrue(manual.brief?.advice?.isEmpty() == true)
+        assertTrue(manual.brief?.plan?.timeline?.isEmpty() == true)
+        // Same period is now covered; automatic continuation doesn't send the messages again.
+        assertEquals("SKIPPED", pipe.generateSlice("AFTERNOON", force = true).state)
+        assertEquals(2, client.calls)
     }
 
     @Test
