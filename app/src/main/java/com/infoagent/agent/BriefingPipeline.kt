@@ -763,6 +763,12 @@ class BriefingPipeline(
             it.peerId !in scope.muted && it.peerId !in scope.ignored && it.recalled == 0L &&
                 it.archived == 0L && (!scheduled || scope.evaluate(it).scheduledEligible)
         }.associateBy { it.id }
+        if (scheduled) {
+            // Older stored prose could include unrelated material despite a surviving eligible citation.
+            return eligible.keys.sorted().takeIf { it.isNotEmpty() }?.joinToString(
+                prefix = "已覆盖的证据编号：", separator = "、",
+            ).orEmpty()
+        }
         return points.filter { p -> p.refs.isNotEmpty() && p.refs.all { eligible[it]?.peerName == p.conv } }
             .joinToString("\n") { "· ${it.conv}：${it.point}" }
     }
@@ -799,10 +805,15 @@ class BriefingPipeline(
                 lastTs = it.lastTs,
             )
         }
-        val daily = db.memoDao().list(bizDate, "DAILY")
-        val openTemp = db.memoDao().list(bizDate, "TEMP").filter { it.done == 0L }
-        val temp = if (scheduled) acceptedScheduledMemos(openTemp, scope) else openTemp
-        val stage = db.memoDao().listKind("STAGE")
+        val dailyRows = db.memoDao().list(bizDate, "DAILY")
+        val tempRows = db.memoDao().list(bizDate, "TEMP").filter { it.done == 0L }
+        val stageRows = db.memoDao().listKind("STAGE")
+        val allowedMemos = if (scheduled) acceptedScheduledMemos(dailyRows + tempRows + stageRows, scope)
+            .mapTo(hashSetOf()) { it.id } else null
+        fun allowed(m: com.infoagent.data.db.MemoItemEntity) = allowedMemos == null || m.id in allowedMemos
+        val daily = dailyRows.filter(::allowed)
+        val temp = tempRows.filter(::allowed)
+        val stage = stageRows.filter(::allowed)
         val snapshots = buildString {
             append("daily:")
             daily.joinTo(this, "|") { "${it.text}${if (it.done == 1L) "[x]" else ""}" }
