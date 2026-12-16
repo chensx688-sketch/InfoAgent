@@ -99,8 +99,8 @@ fun TodayScreen(onCapture: () -> Unit, vm: TodayViewModel = viewModel()) {
     val day = Instant.ofEpochMilli(current.now).atZone(ZoneId.systemDefault())
     val stamp = day.format(DateTimeFormatter.ofPattern("M月d日  EEEE", Locale.CHINA))
     val rows = current.receipts
-    val sections = remember(current.items, htmlLight) { splitTodayAgenda(current.items, compact = htmlLight) }
     val htmlLight = colors.background.luminance() >= 0.5f
+    val sections = remember(current.items, htmlLight) { splitTodayAgenda(current.items, compact = htmlLight) }
     val taskCount = current.items.count { it is AgendaItem.Task }
     val agendaMemoIds = current.items.filterIsInstance<AgendaItem.Task>().mapTo(hashSetOf()) { it.memo.id }
     val aiPreview = current.freshAiMemos.filterNot { it.id in agendaMemoIds }.take(2)
