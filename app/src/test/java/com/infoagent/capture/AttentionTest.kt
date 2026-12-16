@@ -26,14 +26,17 @@ class AttentionTest {
         assertEquals(Attention.Kind.REPLY, Attention.classify(msg))
         assertEquals(Attention.Kind.IMPORTANT, Attention.classify(msg, group = true))
         assertEquals(Attention.Kind.NORMAL, Attention.classify(row(2, "你来吗？"), group = true))
-        assertEquals(Attention.Kind.IMPORTANT, TodayAgenda.classify(listOf(row(3, "资料已整理")),
+        assertEquals(Attention.Kind.NORMAL, TodayAgenda.classify(listOf(row(3, "资料已整理")),
             emptyList(), setOf("p")).single().kind)
         assertTrue(TodayAgenda.classify(listOf(msg), listOf(ConversationEntity("p", muted = 1))).isEmpty())
     }
 
     @Test fun rankAndRemoveDuplicateMemoSource() {
-        val rows = TodayAgenda.classify(listOf(row(1, "请确认时间"), row(2, "群公告 明天停课"),
-            row(3, "今晚截止"), row(4, "好的")), emptyList())
+        val rows = TodayAgenda.classify(listOf(row(1, "请确认实训时间"),
+            row(2, "@所有人 明天实训课停课").copy(peerId = "class"),
+            row(3, "@所有人 今晚截止，请提交实训报告").copy(peerId = "class"), row(4, "好的")),
+            listOf(ConversationEntity("p"), ConversationEntity("class", isGroup = 1)))
+        assertEquals(Attention.Kind.IMPORTANT, rows[2].kind)
         val due = MemoItemEntity(id = 1, kind = "TEMP", text = "上交", sortOrder = 0, cycleDate = "2026-12-15",
             assignedTime = 1000, createdAt = 0, updatedAt = 0, sourceMsgId = 3)
         assertTrue(TodayAgenda.rank(rows.takeLast(2), listOf(due.copy(done = 1)), 500).isEmpty())

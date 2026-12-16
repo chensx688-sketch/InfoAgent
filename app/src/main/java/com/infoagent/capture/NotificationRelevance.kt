@@ -63,9 +63,10 @@ object NotificationRelevance {
             Attention.Kind.QUIET, Attention.Kind.AD, Attention.Kind.HIDDEN, Attention.Kind.INACTIVE -> return Kind.LOCAL_ONLY
             else -> Unit
         }
+        // A one-to-one MessagingStyle title can be a locally assigned contact name,
+        // while the sender's Person carries their public profile nickname.
         val groupLike = group || message.sender == MessageSanitizer.UNKNOWN_SENDER ||
-            groupTitle.containsMatchIn(message.peerName) ||
-            (message.peerName.isNotBlank() && message.sender.isNotBlank() && message.peerName != message.sender)
+            groupTitle.containsMatchIn(message.peerName)
         val groupMarker = allMarker.find(raw)
         if (!groupLike && groupMarker != null) return Kind.LOCAL_ONLY
         val body = groupMarker?.let { raw.substring(it.range.last + 1) }?.trim() ?: raw

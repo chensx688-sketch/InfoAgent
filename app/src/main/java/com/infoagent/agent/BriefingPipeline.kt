@@ -80,6 +80,7 @@ class BriefingPipeline(
     private data class Gathered(
         val input: BriefingInput,
         val sourcePeers: Map<Long, String>,
+        val sourceApps: Map<Long, String>,
         val prioritySourceIds: Set<Long>,
         val wechatLines: String,
         val dailyLines: String,
@@ -125,7 +126,7 @@ class BriefingPipeline(
         }
         val inputHash = CanonicalHasher.inputHash(gathered.input)
         val priorityKey = DedupKeys.contentHash(gathered.prioritySourceIds.sorted().joinToString(","))
-        val cacheKey = "brief_${Prompts.VERSION}:relevance1:${if (scheduledMaterial) "scheduled" else "manual"}:$inputHash:$priorityKey"
+        val cacheKey = "brief_${Prompts.VERSION}:relevance2:${if (scheduledMaterial) "scheduled" else "manual"}:$inputHash:$priorityKey"
 
         val baseStats = BriefStats(
             materialCount = gathered.materialCount,
@@ -638,6 +639,7 @@ class BriefingPipeline(
                     if (refs == null) {
                         gathered.sourcePeers.filterValues { it == peer }.keys.singleOrNull()?.let { valid.add(it) }
                     }
+                    if (valid.mapNotNull { gathered.sourceApps[it] }.distinct().size > 1) continue
                 }
                 if (field == "advice" && (refs?.length() ?: 0) > 0 &&
                     (valid.isEmpty() || valid.any { it !in gathered.prioritySourceIds })) continue
@@ -788,7 +790,8 @@ class BriefingPipeline(
         val permitted = all.filterNot { it.peerId in scope.ignored }
         val classifications = permitted.associate { it.id to scope.evaluate(it) }
         val selected = permitted.filter { classifications.getValue(it.id).scheduledEligible }
-        val prioritySourceIds = classifications.filterValues { it.priorityEligible }.keys
+        // Whole-group announcements are factual points, not proof of a personal obligation.
+        val prioritySourceIds = classifications.filterValues { it.autoMemoEligible }.keys
         val lines = promptLines(selected, focus, priority, prioritySourceIds)
         val refs = lines.picked.map {
             BriefingMessageRef(
@@ -834,6 +837,7 @@ class BriefingPipeline(
         return Gathered(
             input = input,
             sourcePeers = lines.picked.associate { it.id to it.peerName },
+            sourceApps = lines.picked.associate { it.id to it.appSource },
             prioritySourceIds = lines.picked.mapNotNullTo(hashSetOf()) { it.id.takeIf(prioritySourceIds::contains) },
             wechatLines = lines.lines,
             dailyLines = daily.joinToString("\n") {
@@ -885,7 +889,7 @@ class BriefingPipeline(
         fun formatLine(m: WechatMessageEntity): String {
             val sender = m.sender.ifEmpty { m.peerName }
             val use = if (m.id in priorityIds) "有用户相关依据" else "仅供上下文"
-            return "[#${m.id}] {conv=${m.peerName}|sender=$sender|time=${clockText(m.ts)}|use=$use} " +
+            return "[#${m.id}] {conv=${m.peerName}|sender=$sender|time=${clockText(m.ts)}|app=${m.appSource}|use=$use} " +
                 m.content.replace("\n", " ").take(140)
         }
         val perConv = mutableMapOf<String, Int>()

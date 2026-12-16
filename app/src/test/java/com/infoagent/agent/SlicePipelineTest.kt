@@ -479,7 +479,7 @@ class SlicePipelineTest {
         val rows = dao.messagesBetween(now - 60_000, now + 1000)
         val peers = listOfNotNull(dao.conversation("priority-peer"), dao.conversation("control-peer"))
         val receipts = com.infoagent.data.repo.TodayAgenda.classify(rows, peers)
-        assertEquals(com.infoagent.capture.Attention.Kind.IMPORTANT, receipts.single { it.message.content == ordinary }.kind)
+        assertEquals(com.infoagent.capture.Attention.Kind.NORMAL, receipts.single { it.message.content == ordinary }.kind)
         assertEquals(com.infoagent.capture.Attention.Kind.NORMAL, receipts.single { it.message.peerId == "control-peer" }.kind)
         val client = FakeClient(payload)
         pipeline(client).generateSlice("MORNING")
@@ -525,21 +525,25 @@ class SlicePipelineTest {
         for (excluded in listOf(muted, ignored, focusedNoise, thirdParty, selfMention, "有人能帮我看一下吗")) {
             assertTrue("Unexpected scheduled brief material: $excluded", excluded !in prompt)
         }
-        val id = dao.messagesBetween(now - 60_000, now + 1).single { it.content == thirdParty }.id
+        val rows = dao.messagesBetween(now - 60_000, now + 1)
+        val id = rows.single { it.content == thirdParty }.id
+        val noticeId = rows.single { it.content == notice }.id
         client.payload = """
             {"window":"MANUAL","generated_at":"2026-11-04T10:00:00+08:00",
-             "wechat_points":[{"conv":"priority-group","point":"小王负责发送测量图纸","refs":[$id]}],
+             "wechat_points":[{"conv":"priority-group","point":"小王负责发送测量图纸","refs":[$id]},
+                {"conv":"notice","point":"实训地点调整到二号楼，请核对行程","refs":[$noticeId]}],
              "advice":[{"who":"老师","ask":"把测量图纸发给老师","say":"我现在发","why":"群里有消息",
                 "kind":"reply","basis":"原文","refs":[$id]}],
              "memo_status":{"done":0,"pending_daily":[],"pending_temp":[]},
              "plan":{"timeline":[{"time":"18:00","title":"我负责把图纸发给老师","source":"chat",
-                "kind":"must","refs":[$id]}]},"recommendations":[],"risks":[]}
+                 "kind":"must","refs":[$id]}, {"time":"19:00","title":"我个人负责通知大家实训改地点","source":"chat",
+                 "kind":"must","refs":[$noticeId]}]},"recommendations":[],"risks":[]}
         """.trimIndent()
         val manual = pipe.generate("MANUAL", force = true, manual = true)
         assertTrue(manual.brief != null)
         assertTrue(thirdParty !in client.lastUserPrompt)
         assertTrue(muted !in client.lastUserPrompt && ignored !in client.lastUserPrompt)
-        assertTrue(manual.brief?.wechatPoints?.isEmpty() == true)
+        assertEquals(listOf(noticeId), manual.brief?.wechatPoints?.single()?.refs)
         assertTrue(manual.brief?.advice?.isEmpty() == true)
         assertTrue(manual.brief?.plan?.timeline?.isEmpty() == true)
         // Same period is now covered; automatic continuation doesn't send the messages again.

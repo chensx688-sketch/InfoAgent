@@ -26,7 +26,7 @@ internal object BriefDurablePlanStore {
     /** Health is a read-only projection of Room evidence, not a guarantee of OS execution. */
     enum class HealthPhase {
         NOT_REGISTERED, PLANNED, DUE_UNCLAIMED, RUNNING_UNCONFIRMED, RETRY,
-        GENERATED, GENERATED_LATE, NO_CONTENT, MODEL_CONFIG, BUDGET, FAILED, AMBIGUOUS, MISSED_WINDOW,
+        GENERATED, GENERATED_LATE, NO_CONTENT, RECENT_BRIEF, MODEL_CONFIG, BUDGET, FAILED, AMBIGUOUS, MISSED_WINDOW,
     }
 
     data class SlotHealth(
@@ -66,6 +66,8 @@ internal object BriefDurablePlanStore {
                 row.state == "DEGRADED" -> HealthPhase.GENERATED_LATE
                 row.state == "NO_CONTENT" || (row.state == "MISSED" && isNoBriefContentReason(row.reason)) ->
                     HealthPhase.NO_CONTENT
+                row.state == "SKIPPED_RECENT" || (row.state == "MISSED" && isBriefCooldownReason(row.reason)) ->
+                    HealthPhase.RECENT_BRIEF
                 row.state == "MISSED" && row.reason?.let {
                     "配置 API" in it || "API Key" in it || "凭证" in it
                 } == true -> HealthPhase.MODEL_CONFIG
@@ -194,7 +196,7 @@ internal object BriefDurablePlanStore {
         state: String, sliceId: Long?, terminalReason: String?,
         nowProvider: () -> Long, snapshotProvider: () -> Snapshot,
     ): Boolean = db.withTransaction {
-        require(state in setOf(RETRY, "FIRED", "DEGRADED", "MISSED", "NO_CONTENT"))
+        require(state in setOf(RETRY, "FIRED", "DEGRADED", "MISSED", "NO_CONTENT", "SKIPPED_RECENT"))
         val now = nowProvider()
         if (planPrefix(snapshotProvider()) != planPrefix(claim.snapshot)) return@withTransaction false
         val row = db.scheduleDao().scheduledRun(claim.row.id) ?: return@withTransaction false

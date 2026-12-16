@@ -174,7 +174,14 @@ class BriefingWorker(context: Context, params: WorkerParameters) : CoroutineWork
 
 /** Empty, successfully evaluated inputs are not a scheduling failure. */
 internal fun briefTerminalWithoutOutput(state: String, reason: String?): String =
-    if (state == "SKIPPED" && isNoBriefContentReason(reason)) "NO_CONTENT" else "MISSED"
+    when {
+        state != "SKIPPED" -> "MISSED"
+        isNoBriefContentReason(reason) -> "NO_CONTENT"
+        isBriefCooldownReason(reason) -> "SKIPPED_RECENT"
+        else -> "MISSED"
+    }
+
+internal fun isBriefCooldownReason(reason: String?): Boolean = reason == "间隔不足 5 分钟，已跳过"
 
 internal fun isNoBriefContentReason(reason: String?): Boolean =
     reason == "没有新消息，保留待办供今日页查看" ||

@@ -56,6 +56,7 @@ internal enum class BriefHealthPhase(val label: String) {
     Generated("已生成"),
     GeneratedLate("已生成，完成时间晚于计划"),
     NoContent("正常跳过：没有相关内容"),
+    RecentBrief("正常跳过：距离上次简报不足 5 分钟"),
     SetupNeeded("未生成：模型未配置"),
     Limited("未生成：本次受限"),
     Failed("本次生成失败"),
@@ -279,6 +280,7 @@ internal fun briefHealthPhase(phase: HealthPhase): BriefHealthPhase = when (phas
     HealthPhase.GENERATED -> BriefHealthPhase.Generated
     HealthPhase.GENERATED_LATE -> BriefHealthPhase.GeneratedLate
     HealthPhase.NO_CONTENT -> BriefHealthPhase.NoContent
+    HealthPhase.RECENT_BRIEF -> BriefHealthPhase.RecentBrief
     HealthPhase.MODEL_CONFIG -> BriefHealthPhase.SetupNeeded
     HealthPhase.BUDGET -> BriefHealthPhase.Limited
     HealthPhase.FAILED -> BriefHealthPhase.Failed

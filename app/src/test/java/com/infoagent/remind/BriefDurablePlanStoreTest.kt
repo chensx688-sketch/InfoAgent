@@ -174,6 +174,7 @@ class BriefDurablePlanStoreTest {
         assertEquals("NO_CONTENT", briefTerminalWithoutOutput("SKIPPED", "本段收到 4 条，没有筛出需要处理或关注的消息"))
         assertEquals("NO_CONTENT", briefTerminalWithoutOutput("SKIPPED", "这一段没有新消息可整理"))
         assertEquals("NO_CONTENT", briefTerminalWithoutOutput("SKIPPED", "没有筛出需要处理或关注的新消息"))
+        assertEquals("SKIPPED_RECENT", briefTerminalWithoutOutput("SKIPPED", "间隔不足 5 分钟，已跳过"))
         assertEquals("MISSED", briefTerminalWithoutOutput("SKIPPED", "还没有配置 API（设置里填写接口地址与 Key）"))
         assertEquals("MISSED", briefTerminalWithoutOutput("FAILED", "没有新消息，保留待办供今日页查看"))
     }

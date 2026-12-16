@@ -31,7 +31,8 @@ class NotificationRelevanceTest {
         assertEquals(NotificationRelevance.Kind.LOCAL_ONLY, NotificationRelevance.evaluate(direct.copy(recalled = 1), false))
         assertEquals(NotificationRelevance.Kind.LOCAL_ONLY, NotificationRelevance.evaluate(direct.copy(archived = 1), false))
         assertEquals(NotificationRelevance.Kind.LOCAL_ONLY, NotificationRelevance.evaluate(direct.copy(source = "paste"), false))
-        assertEquals(NotificationRelevance.Kind.LOCAL_ONLY, NotificationRelevance.evaluate(direct.copy(sender = "另一个人"), false))
+        assertEquals(NotificationRelevance.Kind.DIRECT_ASK, NotificationRelevance.evaluate(direct.copy(sender = "对方资料名"), false))
+        assertEquals(NotificationRelevance.Kind.LOCAL_ONLY, NotificationRelevance.evaluate(direct.copy(sender = "群成员"), false))
         assertEquals(NotificationRelevance.Kind.LOCAL_ONLY, NotificationRelevance.evaluate(direct.copy(peerName = "宿舍聊天群"), false))
     }
 

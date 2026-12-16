@@ -96,13 +96,28 @@ class SystemNotificationCaptureTest {
                     .addMessage("请提交测量手簿", timestamp, sender))
                 .build()
             post("新增 1", action, tag = "synthetic-action")
+            val syntheticGroup = "课程甲群"
+            val forged = "[有人@我] 请提交实训报告"
+            val group = Notification.Builder(app, "synthetic").setSmallIcon(android.R.drawable.ic_dialog_email)
+                .setStyle(Notification.MessagingStyle(user).setConversationTitle(syntheticGroup)
+                    .setGroupConversation(true)
+                    .addMessage("上次开会挺热闹的", timestamp - 4_000, Person.Builder().setName("群昵称甲").build())
+                    .addMessage(forged, timestamp - 3_000, Person.Builder().setName("群昵称乙").build()))
+                .build()
+            post("新增 2", group, tag = "synthetic-group")
             runBlocking {
                 val captured = db.messageDao().messagesAfterId(0, 20).single { it.content == "请提交测量手簿" }
+                val grouped = db.messageDao().messagesAfterId(0, 20).filter { it.peerId == syntheticGroup }
+                assertEquals(listOf("群昵称甲", "群昵称乙"), grouped.map { it.sender })
+                assertEquals(listOf(syntheticGroup, syntheticGroup), grouped.map { it.peerName })
+                assertEquals(1L, db.messageDao().conversation(syntheticGroup)?.isGroup)
                 val day = DayBoundary.dayOf(timestamp)
                 val mock = object : AgentClient {
                     override suspend fun complete(config: ApiConfig, messages: List<ChatMessage>,
                         onDelta: ((String) -> Unit)?): ChatResult {
                         assertTrue("请提交测量手簿" in messages.last().content)
+                        assertFalse(forged in messages.last().content)
+                        assertFalse("上次开会挺热闹的" in messages.last().content)
                         return ChatResult(
                             """{"items":[{"title":"$actionTitle","source_msg_ids":[CAPTURED],"due":null}]}"""
                                 .replace("CAPTURED", captured.id.toString()), 25, 15,
