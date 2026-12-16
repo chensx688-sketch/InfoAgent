@@ -107,26 +107,12 @@ class NotifyCaptureService : NotificationListenerService() {
             explicitGroupConversation = explicitGroup,
         )
 
-        // A5：先查会话是否群聊，再决定是否按「发送者: 内容」切分（查询放到 IO 协程）
+        // A displayed peer name is not a stable thread ID. Its legacy DB record and
+        // old inferred sender labels may even belong to the other messaging app.
+        // Parse only this notification's fields; preserve ambiguity rather than
+        // feeding cached guesses back into capture.
         scope.launch {
-            val db = InfoAgentDatabase.get(applicationContext)
-            val peer = raw.title?.trim().orEmpty()
-            val conv = runCatching { db.messageDao().conversation(peer) }.getOrNull()
-            // N1：群聊判定不再依赖「会话表已标记」（否则新群永远判成单聊）
-            val systemGroup = runCatching {
-                (Build.VERSION.SDK_INT >= 28 &&
-                    extras.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION, false)) ||
-                    structured.mapNotNull { it.sender?.trim()?.takeIf { s -> s.isNotBlank() } }
-                        .distinct().size >= 2
-            }.getOrDefault(false)
-            val knownGroup = conv?.isGroup == 1L || systemGroup
-            val knownSenders = if (knownGroup) emptySet() else runCatching {
-                db.messageDao().senderNames(peer)
-                    .filterNot { it.isBlank() || it.length > 20 || NotificationParser.isLabelWord(it) }
-                    .toSet()
-            }.getOrDefault(emptySet())
-            val effective = raw.copy(knownGroup = knownGroup, knownSenders = knownSenders)
-            when (val outcome = NotificationParser.parse(effective)) {
+            when (val outcome = NotificationParser.parse(raw)) {
                 is ParseOutcome.Messages -> {
                     Log.i(TAG, "posted ${sbn.packageName} summary=$isSummary lines=${outcome.messages.size}")
                     ingestAll(outcome.messages)
