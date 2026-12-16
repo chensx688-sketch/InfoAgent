@@ -52,6 +52,7 @@ internal enum class BriefHealthPhase(val label: String) {
     DueUnclaimed("已到计划时间，未记录领取"),
     StartedUnconfirmed("有启动记录，结果未确认"),
     WaitingRetry("等待重试"),
+    MissedWindow("超过补跑时限，未补跑"),
     Generated("已生成"),
     GeneratedLate("已生成，完成时间晚于计划"),
     NoContent("正常跳过：没有相关内容"),
@@ -91,6 +92,7 @@ internal enum class BriefCaptureSetting(val label: String) {
 internal data class BriefHealthUi(
     val next: BriefHealthEntry? = null,
     val recent: List<BriefHealthEntry> = emptyList(),
+    val lastMissed: BriefHealthEntry? = null,
     val alert: BriefAlertSetting = BriefAlertSetting.Unknown,
     val capture: BriefCaptureSetting? = null,
     val memoAlert: MemoAlertSetting? = null,
@@ -137,15 +139,10 @@ internal fun BriefHealthCard(
                 health?.let {
                     if (it.recent.isEmpty() && !it.loadFailed) Text("今天还没有可核对的简报记录。",
                         style = MaterialTheme.typography.bodySmall)
-                    it.recent.forEach { entry ->
-                        Column {
-                            Text("${entry.scheduledLabel} ${entry.windowLabel}", style = MaterialTheme.typography.labelMedium)
-                            Text(
-                                listOfNotNull(entry.phase.label, entry.completionLabel?.let { time -> "结束 $time" }).joinToString(" · "),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.onSurfaceVariant,
-                            )
-                        }
+                    it.recent.forEach { entry -> BriefHealthRecord(entry) }
+                    it.lastMissed?.let { missed ->
+                        Text("此前错过的档期", style = MaterialTheme.typography.labelMedium)
+                        BriefHealthRecord(missed)
                     }
                     Text(it.alert.label, style = MaterialTheme.typography.bodySmall)
                     it.capture?.let { capture -> Text(capture.label, style = MaterialTheme.typography.bodySmall) }
@@ -184,6 +181,18 @@ internal fun BriefHealthCard(
     }
 }
 
+
+@Composable
+private fun BriefHealthRecord(entry: BriefHealthEntry) {
+    Column {
+        Text("${entry.scheduledLabel} ${entry.windowLabel}", style = MaterialTheme.typography.labelMedium)
+        Text(
+            listOfNotNull(entry.phase.label, entry.completionLabel?.let { "结束 $it" }).joinToString(" · "),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
 
 @Composable
 internal fun ScheduledBriefHealthSection(context: Context, configurationChanged: Int) {
@@ -235,7 +244,7 @@ private suspend fun readBriefHealth(context: Context): BriefHealthUi {
             val now = System.currentTimeMillis()
             val snapshot = BriefingScheduler.snapshot(context)
             val health = BriefDurablePlanStore.health(InfoAgentDatabase.get(context), snapshot, now)
-            val recent = health.slots.map { record ->
+            fun entryFor(record: BriefDurablePlanStore.SlotHealth) =
                 BriefHealthEntry(
                     windowLabel = record.slot.label,
                     scheduledLabel = record.expectedAt?.let { briefHealthTime(it, now, snapshot.zone) }
@@ -243,7 +252,7 @@ private suspend fun readBriefHealth(context: Context): BriefHealthUi {
                     phase = briefHealthPhase(record.phase),
                     completionLabel = record.completedAt?.let { briefHealthTime(it, now, snapshot.zone) },
                 )
-            }
+            val recent = health.slots.map(::entryFor)
             val localNow = Instant.ofEpochMilli(now).atZone(snapshot.zone)
             val next = health.nextPlanAt?.let { at ->
                 val label = snapshot.slots.firstOrNull { slot ->
@@ -251,7 +260,7 @@ private suspend fun readBriefHealth(context: Context): BriefHealthUi {
                 }?.label.orEmpty()
                 BriefHealthEntry(label, briefHealthTime(at, now, snapshot.zone), BriefHealthPhase.Planned)
             }
-            basic.copy(next = next, recent = recent)
+            basic.copy(next = next, recent = recent, lastMissed = health.lastMissed?.let(::entryFor))
         }
     } catch (e: CancellationException) {
         throw e
@@ -266,6 +275,7 @@ internal fun briefHealthPhase(phase: HealthPhase): BriefHealthPhase = when (phas
     HealthPhase.DUE_UNCLAIMED -> BriefHealthPhase.DueUnclaimed
     HealthPhase.RUNNING_UNCONFIRMED -> BriefHealthPhase.StartedUnconfirmed
     HealthPhase.RETRY -> BriefHealthPhase.WaitingRetry
+    HealthPhase.MISSED_WINDOW -> BriefHealthPhase.MissedWindow
     HealthPhase.GENERATED -> BriefHealthPhase.Generated
     HealthPhase.GENERATED_LATE -> BriefHealthPhase.GeneratedLate
     HealthPhase.NO_CONTENT -> BriefHealthPhase.NoContent

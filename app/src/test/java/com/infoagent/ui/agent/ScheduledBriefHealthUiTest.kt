@@ -29,6 +29,7 @@ class ScheduledBriefHealthUiTest {
                 BriefHealthEntry("下午", "13:30", BriefHealthPhase.Failed, "14:01"),
                 BriefHealthEntry("晚间", "22:00", BriefHealthPhase.GeneratedLate, "22:19"),
             ),
+            lastMissed = BriefHealthEntry("晚间", "12月15日 22:00", BriefHealthPhase.MissedWindow),
             alert = BriefAlertSetting.ChannelBlocked,
             capture = BriefCaptureSetting.NotConnected,
             backgroundRestricted = true,
@@ -46,6 +47,9 @@ class ScheduledBriefHealthUiTest {
         compose.onNodeWithText("正常跳过", substring = true).assertDoesNotExist()
         compose.onNodeWithText("查看详情").performClick()
         compose.onNodeWithText("正常跳过：没有相关内容").assertExists()
+        compose.onNodeWithText("此前错过的档期").assertExists()
+        compose.onNodeWithText("12月15日 22:00 晚间").assertExists()
+        compose.onNodeWithText("超过补跑时限，未补跑").assertExists()
         compose.onNodeWithText("本次生成失败", substring = true).assertExists()
         compose.onNodeWithText("已生成，完成时间晚于计划", substring = true).assertExists()
         compose.onNodeWithText("系统后台：当前限制此应用").assertExists()
@@ -67,6 +71,7 @@ class ScheduledBriefHealthUiTest {
         )).summary()
         assertEquals("有档期已到时，尚未记录领取", summary(HealthPhase.DUE_UNCLAIMED))
         assertEquals("有一份简报已启动，结果尚未确认", summary(HealthPhase.RUNNING_UNCONFIRMED))
+        assertEquals(BriefHealthPhase.MissedWindow, briefHealthPhase(HealthPhase.MISSED_WINDOW))
         assertEquals(BriefHealthPhase.NoContent, briefHealthPhase(HealthPhase.NO_CONTENT))
         assertEquals(BriefHealthPhase.SetupNeeded, briefHealthPhase(HealthPhase.MODEL_CONFIG))
         assertEquals(BriefHealthPhase.Limited, briefHealthPhase(HealthPhase.BUDGET))
