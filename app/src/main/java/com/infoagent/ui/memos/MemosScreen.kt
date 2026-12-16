@@ -5,9 +5,6 @@ import com.infoagent.ui.design.WorkspaceDraftField
 import com.infoagent.ui.design.LiquidMenuItem
 import com.infoagent.ui.design.LiquidCheckbox
 
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import com.infoagent.ui.design.LiquidFilterChip
 import kotlinx.coroutines.launch
 
@@ -25,6 +22,11 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -44,6 +46,7 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.DragIndicator
 import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material3.AlertDialog
@@ -79,6 +82,7 @@ import com.infoagent.data.db.MemoItemEntity
 import com.infoagent.ui.design.GlassPill
 import com.infoagent.ui.design.GlassSurface
 import com.infoagent.ui.design.Radius
+import com.infoagent.ui.design.WorkspaceToolbarAction
 import com.infoagent.ui.util.TimeFormat
 import com.infoagent.ui.theme.WeChatGreen
 
@@ -88,7 +92,7 @@ import com.infoagent.ui.theme.WeChatGreen
  * - 勾选有颜色/缩放动效；
  * - AI 条目带渐变徽标与来源芯片。
  */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun MemosScreen(vm: MemosViewModel = viewModel()) {
     val daily by vm.daily.collectAsState(initial = emptyList())
@@ -152,20 +156,13 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
         LazyColumn(Modifier.fillMaxSize(), state = memoListState, contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = dock)) {
             item("memo-top") {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("待处理", style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text("${daily.count { it.done == 0L } + stage.count { it.done == 0L } + temp.count { it.done == 0L } + crossDayDatedTemp.size} 件",
-                                style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold)
-                        }
-                        LiquidButton(onClick = { openEditor(if (visibleKind == "ALL") "TEMP" else visibleKind) }) {
-                            Icon(Icons.Outlined.Add, null, Modifier.size(18.dp))
-                            Text("新增备忘")
-                        }
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    MemoOverview(
+                        pending = daily.count { it.done == 0L } + stage.count { it.done == 0L } +
+                            temp.count { it.done == 0L } + crossDayDatedTemp.size,
+                        onAdd = { openEditor(if (visibleKind == "ALL") "TEMP" else visibleKind) },
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         for ((kind, name) in listOf("ALL" to "全部", "TEMP" to "临时", "DAILY" to "每日", "STAGE" to "阶段")) {
                             LiquidFilterChip(visibleKind == kind, onClick = {
                                 visibleKind = kind
@@ -370,7 +367,7 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
                 val active = facts.count { it.validTo == null && it.status != "DISMISSED" }
                 SectionHeaderPlain(
                     title = "长期记忆",
-                    subtitle = if (active == 0) "AI 从消息里记下的稳定事实会出现在这里" else "$active 条有效 · 生成简报时会带上",
+                    subtitle = if (active == 0) "暂无有效记忆" else "$active 条有效 · 仅你主动添加的偏好供简报参考",
                 )
             }
             run {
@@ -431,6 +428,7 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
             text = editingText,
             time = editingTime,
             aiDeadline = editingAiDeadline,
+            dateLabel = editingAssignedTime?.let { com.infoagent.data.util.DayBoundary.dayOf(it) },
             onDismiss = { editorVisible = false },
             onConfirm = confirm@{ text, timeText ->
                 val ts = vm.parseEditedTime(timeText, editingAssignedTime)
@@ -442,6 +440,32 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
                 editorVisible = false
             },
         )
+    }
+}
+
+@Composable
+private fun MemoOverview(pending: Int, onAdd: () -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val compact = maxWidth / LocalDensity.current.fontScale < 238.dp
+        val label: @Composable () -> Unit = {
+            Text("待处理 $pending 件", style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold)
+        }
+        val add: @Composable () -> Unit = {
+            LiquidButton(onClick = onAdd) {
+                Icon(Icons.Outlined.Add, null, Modifier.size(18.dp))
+                Text("新增备忘")
+            }
+        }
+        if (compact) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) { label(); add() }
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(Modifier.weight(1f)) { label() }
+                add()
+            }
+        }
     }
 }
 
@@ -498,9 +522,9 @@ private fun DoneToggle(count: Int, expanded: Boolean, onToggle: () -> Unit) {
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
-private fun MemoRow(
+internal fun MemoRow(
     item: MemoItemEntity,
     modifier: Modifier = Modifier,
     onToggle: (Boolean) -> Unit,
@@ -515,7 +539,14 @@ private fun MemoRow(
     onDragStep: (Int) -> Unit,
     onConfirmReminder: (suspend () -> Boolean)? = null,
 ) {
-    var menu by remember { mutableStateOf(false) }
+    var menu by remember(item.id) { mutableStateOf(false) }
+    var confirmDelete by remember(item.id) { mutableStateOf(false) }
+    if (confirmDelete) {
+        MemoDeleteDialog(
+            onDismiss = { confirmDelete = false },
+            onConfirm = { confirmDelete = false; onDelete() },
+        )
+    }
     var dragOffset by remember { mutableFloatStateOf(0f) }
     val currentDragStep by androidx.compose.runtime.rememberUpdatedState(onDragStep)
     var dragging by remember { mutableStateOf(false) }
@@ -562,20 +593,18 @@ private fun MemoRow(
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (timeLabel.isNotEmpty()) {
-                        Icon(Icons.Outlined.Schedule, contentDescription = null, modifier = Modifier.size(13.dp))
-                        Spacer(Modifier.width(3.dp))
-                        Text(if (item.origin == "AI") "截止 $timeLabel" else timeLabel,
-                            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                        Spacer(Modifier.width(8.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Outlined.Schedule, contentDescription = null, modifier = Modifier.size(13.dp))
+                            Spacer(Modifier.width(3.dp))
+                            Text(if (item.origin == "AI") "截止 $timeLabel" else timeLabel,
+                                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
                     if (isAiMemo(item.origin)) AiBadge()
-                    if (item.sourceConv != null) {
-                        Spacer(Modifier.width(6.dp))
-                        SourceChip(item.sourceApp ?: "wechat", item.sourceConv, onSource)
-                    }
                 }
+                if (item.sourceConv != null) SourceChip(item.sourceApp, item.sourceConv, onSource)
                 if (onConfirmReminder != null) {
                     LiquidButton(enabled = !confirmingReminder, onClick = {
                         if (!confirmingReminder) {
@@ -603,7 +632,8 @@ private fun MemoRow(
             // 拖动手柄：向上/向下越过阈值即换位
             if (onMoveUp != null || onMoveDown != null) Box(
                 Modifier
-                    .size(40.dp)
+                    .size(48.dp)
+                    .testTag("memo-drag-" + item.id)
                     .pointerInput(item.id) {
                         detectDragGestures(
                             onDragStart = { dragging = true; dragOffset = 0f },
@@ -632,7 +662,9 @@ private fun MemoRow(
                 )
             }
             Box {
-                LiquidIconButton(onClick = { menu = true }) { Text("⋮", style = MaterialTheme.typography.titleMedium) }
+                WorkspaceToolbarAction("更多备忘操作", onClick = { menu = true }) {
+                    Icon(Icons.Outlined.MoreVert, contentDescription = null, modifier = Modifier.size(20.dp))
+                }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     if (item.sourceMsgId != null) {
                         LiquidMenuItem(text = { Text("查看原消息") }, onClick = { menu = false; onSource() })
@@ -650,11 +682,27 @@ private fun MemoRow(
                     if (onPromoteToStage != null) {
                         LiquidMenuItem(text = { Text("升级为阶段事件") }, onClick = { menu = false; onPromoteToStage() })
                     }
-                    LiquidMenuItem(text = { Text("删除", color = MaterialTheme.colorScheme.error) }, onClick = { menu = false; onDelete() })
+                    LiquidMenuItem(text = { Text("删除…", color = MaterialTheme.colorScheme.error) },
+                        onClick = { menu = false; confirmDelete = true })
                 }
             }
         }
     }
+}
+
+@Composable
+internal fun MemoDeleteDialog(onDismiss: () -> Unit, onConfirm: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("删除备忘？") },
+        text = { Text("删除后可从回收站恢复。") },
+        dismissButton = { LiquidTextButton(onClick = onDismiss) { Text("取消") } },
+        confirmButton = {
+            LiquidTextButton(onClick = onConfirm) {
+                Text("删除", color = MaterialTheme.colorScheme.error)
+            }
+        },
+    )
 }
 
 @Composable
@@ -676,10 +724,12 @@ private fun AiBadge() {
 }
 
 @Composable
-private fun SourceChip(app: String, conv: String, onSource: () -> Unit) {
-    LiquidTextButton(onClick = onSource, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 3.dp)) {
+private fun SourceChip(app: String?, conv: String, onSource: () -> Unit) {
+    val name = when (app) { "qq" -> "QQ"; "wechat" -> "微信"; else -> "原消息" }
+    LiquidTextButton(onClick = onSource,
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 2.dp)) {
         Text(
-            "${if (app == "qq") "QQ" else "微信"}·$conv",
+            "$name · $conv",
             style = MaterialTheme.typography.labelSmall,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -691,7 +741,14 @@ internal typealias MemoEditorHost = @Composable (dismiss: () -> Unit, content: @
 
 /** Native dialog stays the production default; a one-root host makes its real form testable. */
 internal val LocalMemoEditorHost = androidx.compose.runtime.compositionLocalOf<MemoEditorHost> {
-    { dismiss, content -> androidx.compose.ui.window.Dialog(onDismissRequest = dismiss, content = content) }
+    { dismiss, content ->
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = dismiss,
+            properties = androidx.compose.ui.window.DialogProperties(decorFitsSystemWindows = false),
+        ) {
+            Box(Modifier.systemBarsPadding().imePadding()) { content() }
+        }
+    }
 }
 
 @Composable
@@ -702,6 +759,7 @@ internal fun MemoEditorDialog(
     onDismiss: () -> Unit,
     onConfirm: (String, String) -> Unit,
     aiDeadline: Boolean = false,
+    dateLabel: String? = null,
 ) {
     LocalMemoEditorHost.current(onDismiss) {
         var visible by remember { mutableStateOf(false) }
@@ -710,6 +768,7 @@ internal fun MemoEditorDialog(
             spring(dampingRatio = 0.85f, stiffness = 480f), label = "editorEnter")
         MemoEditorForm(
             title, text, time, onDismiss, onConfirm, aiDeadline,
+            dateLabel = dateLabel,
             modifier = Modifier.graphicsLayer {
                 alpha = progress.coerceIn(0f, 1f)
                 scaleX = 0.94f + 0.06f * progress
@@ -726,6 +785,7 @@ internal fun MemoEditorForm(
     onDismiss: () -> Unit, onConfirm: (String, String) -> Unit,
     aiDeadline: Boolean = false,
     modifier: Modifier = Modifier,
+    dateLabel: String? = null,
 ) {
     var textValue by rememberSaveable(text) { mutableStateOf(text) }
     var timeValue by rememberSaveable(time) { mutableStateOf(time) }
@@ -742,19 +802,31 @@ internal fun MemoEditorForm(
             label = "内容", placeholder = "例如，周五前交实训报告",
             modifier = Modifier.testTag("memo-draft"),
         )
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            com.infoagent.ui.util.TimeField(
-                label = if (aiDeadline) "截止时间（不自动提醒）" else "提醒时间", value = timeValue,
-                onChange = { timeValue = it }, modifier = Modifier.weight(1f),
-            )
-            if (timeValue.isNotBlank()) LiquidTextButton(onClick = { timeValue = "" }) { Text("清除") }
+        if (!dateLabel.isNullOrBlank() && timeValue.isNotBlank()) {
+            Text("日期 · $dateLabel", color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.labelMedium)
+        }
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val stack = maxWidth / LocalDensity.current.fontScale < 256.dp
+            val label = if (aiDeadline) "截止时间（不自动提醒）" else "提醒时间"
+            if (stack) {
+                Column(Modifier.fillMaxWidth()) {
+                    com.infoagent.ui.util.TimeField(label, timeValue, { timeValue = it }, Modifier.fillMaxWidth())
+                    if (timeValue.isNotBlank()) LiquidTextButton(onClick = { timeValue = "" }) { Text("清除") }
+                }
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    com.infoagent.ui.util.TimeField(label, timeValue, { timeValue = it }, Modifier.weight(1f))
+                    if (timeValue.isNotBlank()) LiquidTextButton(onClick = { timeValue = "" }) { Text("清除") }
+                }
+            }
         }
         Text(when {
             aiDeadline -> "保存只会更改截止时间。需要通知，在备忘里点「确认设置提醒」。"
             timeValue.isBlank() -> "只保存待办，不会设置提醒。"
             else -> "提醒使用你选的时间；已过去的时间不会触发。"
         },
-            modifier = Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.bodySmall)
 
     }
@@ -827,8 +899,8 @@ private fun MemoryRow(
             )
         }
         Box {
-            LiquidIconButton(onClick = { menu = true }, modifier = Modifier.size(28.dp)) {
-                Text("⋯", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            WorkspaceToolbarAction("更多记忆操作", onClick = { menu = true }) {
+                Icon(Icons.Outlined.MoreVert, contentDescription = null, modifier = Modifier.size(20.dp))
             }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 LiquidMenuItem(
