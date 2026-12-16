@@ -99,13 +99,11 @@ fun TodayScreen(onCapture: () -> Unit, vm: TodayViewModel = viewModel()) {
     val day = Instant.ofEpochMilli(current.now).atZone(ZoneId.systemDefault())
     val stamp = day.format(DateTimeFormatter.ofPattern("M月d日  EEEE", Locale.CHINA))
     val rows = current.receipts
-    val sections = remember(current.items) { splitTodayAgenda(current.items) }
+    val sections = remember(current.items, htmlLight) { splitTodayAgenda(current.items, compact = htmlLight) }
     val htmlLight = colors.background.luminance() >= 0.5f
     val taskCount = current.items.count { it is AgendaItem.Task }
-    val priorityIds = (listOfNotNull(sections.lead) + sections.next)
-        .filterIsInstance<AgendaItem.Task>().map { it.memo.id }.toSet()
-    val aiPreview = current.freshAiMemos.filterNot { it.id in priorityIds }.take(2)
-    val displayedMemoIds = aiPreview.map { it.id }.toSet()
+    val agendaMemoIds = current.items.filterIsInstance<AgendaItem.Task>().mapTo(hashSetOf()) { it.memo.id }
+    val aiPreview = current.freshAiMemos.filterNot { it.id in agendaMemoIds }.take(2)
     val replyCount = current.items.count { it is AgendaItem.Note && it.receipt.kind == Attention.Kind.REPLY }
     val worthReading = current.items.size - taskCount - replyCount
     val access = NotificationAccess.isGranted(context)
@@ -243,15 +241,12 @@ fun TodayScreen(onCapture: () -> Unit, vm: TodayViewModel = viewModel()) {
                         if (!htmlLight) item("agenda-next-title") { AgendaHeading("接下来") }
                         agendaRows(sections.next, hero = false)
                     }
-                    item("today-memos-shelf") {
-                        TodayMemosShelf(total = taskCount, previews = aiPreview, onOpen = onMemos,
-                            onSource = { source = it })
+                    if (aiPreview.isNotEmpty()) item("today-memos-shelf") {
+                        TodayMemosShelf(previews = aiPreview, onOpen = onMemos, onSource = { source = it })
                     }
                     for (group in sections.remaining) {
-                        val remaining = group.items.filterNot { it is AgendaItem.Task && it.memo.id in displayedMemoIds }
-                        if (remaining.isEmpty()) continue
-                        item("agenda-section-" + group.title) { AgendaHeading(group.title, remaining.size) }
-                        agendaRows(remaining, hero = false)
+                        item("agenda-section-" + group.title) { AgendaHeading(group.title, group.items.size) }
+                        agendaRows(group.items, hero = false)
                     }
                     if (!htmlLight) item("agenda-receipts") {
                         LiquidTextButton(onClick = { log = true }, modifier = Modifier.padding(top = 20.dp)) {
@@ -274,23 +269,12 @@ fun TodayScreen(onCapture: () -> Unit, vm: TodayViewModel = viewModel()) {
 
 @Composable
 private fun TodayMemosShelf(
-    total: Int, previews: List<MemoItemEntity>, onOpen: () -> Unit, onSource: (Long) -> Unit,
+    previews: List<MemoItemEntity>, onOpen: () -> Unit, onSource: (Long) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    Column(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 3.dp).testTag("today-memos-shelf")) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Column(Modifier.weight(1f)) {
-                Text("备忘", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                Text(
-                    if (total == 0) "今天没有到期待办" else "今日待处理 $total 条",
-                    color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
-                )
-            }
-            LiquidTextButton(onClick = onOpen) {
-                Text("打开备忘")
-                Icon(Icons.Outlined.ChevronRight, null, Modifier.size(16.dp))
-            }
-        }
+    Column(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 2.dp).testTag("today-memos-shelf")) {
+        Text("AI 新整理", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(bottom = 3.dp))
         previews.forEach { memo ->
             HorizontalDivider(color = colors.outlineVariant.copy(alpha = .45f))
             Column(Modifier.fillMaxWidth().clickable {
@@ -387,31 +371,36 @@ private fun AgendaRow(item: AgendaItem, lead: Boolean, now: Long, modifier: Modi
     Row(modifier.fillMaxWidth().then(surface).clickable {
         if (source != null) onSource(source) else onMemos()
     }.padding(start = if (lead) 20.dp else 2.dp, end = if (lead) 8.dp else 0.dp,
-        top = if (lead) if (dark) 22.dp else 20.dp else if (dark) 16.dp else 12.dp,
-        bottom = if (lead) if (dark) 22.dp else 20.dp else if (dark) 16.dp else 12.dp),
+        top = if (lead) if (dark) 22.dp else 14.dp else if (dark) 16.dp else 8.dp,
+        bottom = if (lead) if (dark) 22.dp else 14.dp else if (dark) 16.dp else 8.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
-            Text(label, color = accent, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            Text(label, color = accent, fontSize = if (dark) 14.sp else 13.sp, fontWeight = FontWeight.Medium)
             Spacer(Modifier.height(if (dark) 7.dp else 4.dp))
             Text(task?.text ?: note?.message?.content.orEmpty(),
                 style = if (dark) {
                     if (lead) MaterialTheme.typography.titleLarge else MaterialTheme.typography.bodyLarge
-                } else MaterialTheme.typography.bodyLarge.copy(fontSize = if (lead) 22.sp else 17.sp,
-                    lineHeight = if (lead) 28.sp else 24.sp),
+                } else MaterialTheme.typography.bodyLarge.copy(fontSize = if (lead) 21.sp else 16.sp,
+                    lineHeight = if (lead) 26.sp else 21.sp),
                 fontWeight = if (lead) if (dark) FontWeight.Bold else FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = if (lead) 4 else 2, overflow = TextOverflow.Ellipsis)
-            if (task != null) {
-                Text(if (com.infoagent.ui.memos.isAiMemo(task.origin)) "AI 根据消息整理" else "手动待办",
-                    modifier = Modifier.padding(top = 5.dp), style = MaterialTheme.typography.labelMedium,
-                    color = if (com.infoagent.ui.memos.isAiMemo(task.origin)) colors.primary else colors.onSurfaceVariant)
-            }
+            val ai = task != null && com.infoagent.ui.memos.isAiMemo(task.origin)
             if (source != null) {
-                val origin = note?.message?.let { if (it.source == "paste") "粘贴" else if (it.appSource == "qq") "QQ" else "微信" }
-                    ?: task?.sourceConv?.takeIf { it.isNotBlank() } ?: "消息"
+                val origin = note?.message?.let {
+                    if (it.source == "paste") "粘贴" else if (it.appSource == "qq") "QQ" else "微信"
+                } ?: when (task?.sourceApp) {
+                    "qq" -> "QQ"
+                    "wechat" -> "微信"
+                    else -> "消息"
+                }
+                val sourceLabel = if (ai) "AI 整理 · $origin · 查看原话" else "$origin · 查看原话"
                 if (dark) LiquidTextButton(onClick = { onSource(source) }, modifier = Modifier.padding(top = 6.dp)) {
-                    Text("$origin · 查看原话")
-                } else Text("$origin · 查看原话", style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
+                    Text(sourceLabel)
+                } else Text(sourceLabel, style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant, modifier = Modifier.padding(top = 3.dp))
+            } else if (ai) {
+                Text("AI 整理", modifier = Modifier.padding(top = 3.dp),
+                    style = MaterialTheme.typography.labelMedium, color = colors.primary)
             }
         }
         if (lead && dark) {

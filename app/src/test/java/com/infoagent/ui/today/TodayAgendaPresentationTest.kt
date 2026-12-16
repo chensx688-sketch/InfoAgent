@@ -51,4 +51,17 @@ class TodayAgendaPresentationTest {
         assertTrue(layout.next.isEmpty())
         assertTrue(layout.remaining.isEmpty())
     }
+
+    @Test fun compactPreviewShowsReadingBeforeTaskBacklogWithoutLosingItems() {
+        val tasks = listOf(memo(1, now + 2), memo(2, now + 5_000_000), memo(3, now + 6_000_000),
+            memo(4, now + 7_000_000), memo(5, kind = "DAILY"))
+        val ranked = TodayAgenda.rank(listOf(receipt(1, Attention.Kind.REPLY),
+            receipt(2, Attention.Kind.REPLY), receipt(3, Attention.Kind.IMPORTANT)), tasks, now)
+        val compact = splitTodayAgenda(ranked, compact = true)
+        assertEquals("memo-1", compact.lead?.key)
+        assertEquals(listOf("msg-1", "msg-2", "memo-2", "msg-3"), compact.next.map { it.key })
+        val shown = listOfNotNull(compact.lead) + compact.next + compact.remaining.flatMap { it.items }
+        assertEquals(ranked.map { it.key }.toSet(), shown.map { it.key }.toSet())
+        assertEquals(ranked.size, shown.size)
+    }
 }

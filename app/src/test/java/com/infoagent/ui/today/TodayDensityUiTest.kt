@@ -1,0 +1,70 @@
+package com.infoagent.ui.today
+
+import android.app.Application
+import androidx.activity.ComponentActivity
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.unit.Density
+import com.infoagent.InfoAgentAppUi
+import com.infoagent.data.db.ConversationEntity
+import com.infoagent.data.db.InfoAgentDatabase
+import com.infoagent.data.db.MemoItemEntity
+import com.infoagent.data.db.WechatMessageEntity
+import com.infoagent.data.util.DayBoundary
+import com.infoagent.ui.theme.InfoAgentTheme
+import kotlinx.coroutines.runBlocking
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.SQLiteMode
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = Application::class, qualifiers = "w411dp-h914dp-xhdpi")
+@SQLiteMode(SQLiteMode.Mode.NATIVE)
+class TodayDensityUiTest {
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test fun topSignalsAndBothActionsFitDespiteATaskBacklogAtOnePointTwoFive() {
+        val db = InfoAgentDatabase.get(compose.activity.applicationContext)
+        val day = DayBoundary.today()
+        val now = System.currentTimeMillis()
+        val important = "实训地点改到二号楼 302，记得带尺子。"
+        runBlocking {
+            db.memoDao().insert(MemoItemEntity(kind = "TEMP", cycleDate = day, text = "提交实训测量手簿",
+                sortOrder = 0, assignedTime = now, sourceApp = "qq", sourceMsgId = 100L,
+                origin = "AI", createdAt = now, updatedAt = now))
+            repeat(8) { i ->
+                db.memoDao().insert(MemoItemEntity(kind = "TEMP", cycleDate = day, text = "稍后待办 $i",
+                    sortOrder = i + 1L, createdAt = now, updatedAt = now))
+            }
+            listOf("明天早上 8 点到实训楼门口，可以吗？", "能不能把今天的测量数据发我一份？", important)
+                .forEachIndexed { index, text ->
+                    val peer = "fixture-$index"
+                    val timestamp = now - index
+                    db.messageDao().insertConversationIgnore(ConversationEntity(peerId = peer,
+                        name = "合成会话 $index", priority = if (index == 2) 1 else 0, lastTs = timestamp))
+                    db.messageDao().insert(WechatMessageEntity(peerId = peer, peerName = "合成会话 $index",
+                        direction = "IN", msgType = "text", content = text, ts = timestamp,
+                        firstTs = timestamp, lastTs = timestamp, dedupKey = peer))
+                }
+        }
+        compose.setContent {
+            val density = LocalDensity.current.density
+            CompositionLocalProvider(LocalDensity provides Density(density, 1.25f)) {
+                InfoAgentTheme(darkTheme = false) { InfoAgentAppUi() }
+            }
+        }
+        compose.waitUntil(15_000) { compose.onAllNodes(hasText("提交实训测量手簿")).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("全部备忘").assertIsDisplayed()
+        compose.onNodeWithContentDescription("添加待办").assertIsDisplayed()
+        compose.onNodeWithText("AI 整理 · QQ · 查看原话").assertIsDisplayed()
+        compose.onNodeWithText(important).assertIsDisplayed()
+    }
+}
