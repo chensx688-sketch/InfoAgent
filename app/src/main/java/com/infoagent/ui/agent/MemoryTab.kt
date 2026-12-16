@@ -1,4 +1,10 @@
 package com.infoagent.ui.agent
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.saveable.rememberSaveable
 
 import com.infoagent.ui.design.LiquidTextButton
 import androidx.compose.foundation.layout.Arrangement
@@ -52,21 +58,29 @@ internal fun MemoryTab(
     onRemember: (String) -> Unit,
     onClearMessage: () -> Unit,
     editorHost: MemoryEditorHost = { dismiss, title, body, confirm, cancel ->
-        AlertDialog(onDismissRequest = dismiss, title = title, text = body, confirmButton = confirm, dismissButton = cancel)
+        AlertDialog(
+            onDismissRequest = dismiss, title = title,
+            text = { Column(Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState())) { body() } },
+            confirmButton = confirm, dismissButton = cancel, modifier = Modifier.imePadding(),
+        )
     },
 ) {
     val paneActive = com.infoagent.ui.nav.LocalWorkspacePaneActive.current
-    var editing by remember { mutableStateOf<MemoryFactEntity?>(null) }
-    var writing by remember { mutableStateOf(false) }
+    var editingId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var writing by rememberSaveable { mutableStateOf(false) }
+    var writingDraft by rememberSaveable { mutableStateOf("") }
+    var editingDraft by rememberSaveable { mutableStateOf("") }
+    var pendingDismiss by rememberSaveable { mutableStateOf<Long?>(null) }
+    fun startWriting() { writingDraft = ""; writing = true }
     if (paneActive && writing) {
-        var draft by remember { mutableStateOf("") }
+        val draft = writingDraft
         editorHost(
             { writing = false },
             { Text("记住一条偏好") },
             {
                 Column {
-                    OutlinedTextField(value = draft, onValueChange = { draft = it.take(160) },
-                        modifier = Modifier.testTag("memory-add-input"),
+                    OutlinedTextField(value = draft, onValueChange = { writingDraft = it.take(160) },
+                        modifier = Modifier.fillMaxWidth().testTag("memory-add-input"),
                         label = { Text("简报偏好") },
                         placeholder = { Text("例如，优先摘要老师发的实训安排") })
                     Text("近期主动记录的偏好会优先供简报参考，不会创建待办或闹钟。",
@@ -74,9 +88,9 @@ internal fun MemoryTab(
                 }
             },
             {
-                LiquidTextButton(enabled = draft.isNotBlank(), onClick = { onRemember(draft); writing = false }) { Text("记住") }
+                LiquidTextButton(enabled = draft.isNotBlank(), modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp), onClick = { onRemember(draft.trim()); writing = false }) { Text("记住") }
             },
-            { LiquidTextButton(onClick = { writing = false }) { Text("取消") } },
+            { LiquidTextButton(onClick = { writing = false }, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) { Text("取消") } },
         )
     }
     val active = remember(facts) { facts.filter(::isActiveMemory) }
@@ -90,7 +104,7 @@ internal fun MemoryTab(
             WorkspaceHeader(
                 title = "长期记忆",
             ) {
-                WorkspaceToolbarAction("添加偏好", onClick = { writing = true }) {
+                WorkspaceToolbarAction("添加偏好", onClick = ::startWriting) {
                     Icon(Icons.Outlined.Add, contentDescription = null)
                 }
             }
@@ -111,9 +125,9 @@ internal fun MemoryTab(
             } else {
                 WorkspaceMessage(
                     title = "还没有生效的记忆",
-                    body = "可以添加偏好，也可以让简报从重复出现的习惯中学习。",
+                    body = "添加一条偏好，让以后的简报知道你更关心什么。",
                     actionLabel = "添加偏好",
-                    onAction = { writing = true },
+                    onAction = ::startWriting,
                 )
             }
         }
@@ -123,9 +137,16 @@ internal fun MemoryTab(
                     title = fact.factText.orEmpty(),
                     supportingText = memoryLabel(fact),
                 )
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    LiquidTextButton(onClick = { editing = fact }) { Text("编辑") }
-                    LiquidTextButton(onClick = { onDismiss(fact.id) }) { Text("停用") }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    LiquidTextButton(
+                        onClick = { editingDraft = fact.factText.orEmpty(); editingId = fact.id },
+                        modifier = Modifier.sizeIn(minWidth = 64.dp, minHeight = 48.dp),
+                    ) { Text("编辑") }
+                    LiquidTextButton(
+                        onClick = { pendingDismiss = fact.id },
+                        modifier = Modifier.sizeIn(minWidth = 64.dp, minHeight = 48.dp),
+                    ) { Text("停用", color = MaterialTheme.colorScheme.error) }
                 }
             }
         }
@@ -137,34 +158,53 @@ internal fun MemoryTab(
             }
         }
     }
-    editing?.takeIf { paneActive }?.let { fact ->
-        var text by remember(fact.id) { mutableStateOf(fact.factText.orEmpty()) }
+    active.firstOrNull { it.id == editingId }?.takeIf { paneActive }?.let { fact ->
         editorHost(
-            { editing = null },
+            { editingId = null },
             { Text("编辑记忆") },
             {
-                OutlinedTextField(
-                    value = text,
-                    onValueChange = { text = it.take(160) },
+                OutlinedTextField(value = editingDraft, onValueChange = { editingDraft = it.take(160) },
                     modifier = Modifier.fillMaxWidth().testTag("memory-edit-input"),
-                    label = { Text("事实描述") },
-                )
+                    label = { Text("事实描述") })
             },
             {
-                LiquidTextButton(enabled = text.isNotBlank(), onClick = { onEdit(fact.id, text); editing = null }) { Text("保存") }
+                LiquidTextButton(enabled = editingDraft.isNotBlank(),
+                    onClick = { onEdit(fact.id, editingDraft.trim()); editingId = null },
+                    modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) { Text("保存") }
             },
-            { LiquidTextButton(onClick = { editing = null }) { Text("取消") } },
+            { LiquidTextButton(onClick = { editingId = null },
+                modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) { Text("取消") } },
         )
     }
+    active.firstOrNull { it.id == pendingDismiss }?.takeIf { paneActive }?.let { fact ->
+        editorHost(
+            { pendingDismiss = null },
+            { Text("停用这条记忆？") },
+            { Text("停用后这条记忆不再生效，原记录仍在历史记录中。") },
+            { LiquidTextButton(onClick = { pendingDismiss = null; onDismiss(fact.id) },
+                modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
+                Text("确认停用", color = MaterialTheme.colorScheme.error)
+            } },
+            { LiquidTextButton(onClick = { pendingDismiss = null },
+                modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) { Text("取消") } },
+        )
+    }
+
 }
 
 internal fun isActiveMemory(fact: MemoryFactEntity): Boolean =
     fact.validTo == null && (fact.status == "ACTIVE" || fact.status == "EDITED")
 
 private fun memoryLabel(fact: MemoryFactEntity): String =
-    if (fact.sourceRefs == "user") "你添加的偏好" else when (fact.category) {
-        "HABIT" -> "自动提取 · 习惯"
-        "PREFERENCE" -> "自动提取 · 偏好"
-        "RELATION" -> "自动提取 · 关系"
-        else -> "自动提取 · 规律"
+    if (fact.sourceRefs == "user") "你添加的偏好" else {
+        val sources = fact.sourceRefs.orEmpty().split(',').map { it.trim() }.distinct()
+            .count { ref -> ref.substringBefore(':') in setOf("memo", "archive") &&
+                ref.substringAfter(':', "").toLongOrNull()?.let { it > 0 } == true }
+        val category = when (fact.category) {
+            "HABIT" -> "习惯"
+            "PREFERENCE" -> "偏好"
+            "RELATION" -> "关系"
+            else -> "规律"
+        }
+        "自动提取 · $category · 仅本机" + if (sources == 0) "" else " · $sources 条备忘依据"
     }

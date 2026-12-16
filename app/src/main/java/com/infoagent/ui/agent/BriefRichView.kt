@@ -1,4 +1,7 @@
 package com.infoagent.ui.agent
+import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 
 import com.infoagent.ui.design.LiquidTextButton
 import androidx.compose.foundation.background
@@ -61,6 +64,7 @@ import com.infoagent.ui.agent.viz.TrendLegend
  *   - Arc Browse for Me / Perplexity：每条结论都挂来源，读者才知道凭什么
  *   - iOS/Android 通知摘要：默认折叠成一句，需要时展开
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun BriefRichView(
     brief: Brief,
@@ -97,7 +101,7 @@ fun BriefRichView(
                 title = "谁在说",
                 subtitle = if (treeMode) "会话 ${lens.topics.size} 个" else "${lens.counters.points} 条要点",
                 action = {
-                    LiquidTextButton(onClick = { treeMode = !treeMode }, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp)) {
+                    LiquidTextButton(modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp), onClick = { treeMode = !treeMode }, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp)) {
                         Text(
                             if (treeMode) "看卡片" else "看关系图",
                             style = MaterialTheme.typography.labelSmall,
@@ -211,11 +215,12 @@ fun BriefRichView(
                             )
                         }
                         if (onVote != null) {
-                            Row {
-                                LiquidTextButton(onClick = { onVote(index, rec.refs, true) }) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                LiquidTextButton(modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp), onClick = { onVote(index, rec.refs, true) }) {
                                     Text("👍 准", style = MaterialTheme.typography.labelSmall)
                                 }
-                                LiquidTextButton(onClick = { onVote(index, rec.refs, false) }) {
+                                LiquidTextButton(modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp), onClick = { onVote(index, rec.refs, false) }) {
                                     Text("👎 不准", style = MaterialTheme.typography.labelSmall)
                                 }
                             }
@@ -326,7 +331,7 @@ private fun AdviceSection(advice: List<com.infoagent.agent.model.Advice>, onOpen
                                     Spacer(Modifier.height(2.dp))
                                     Text(say, style = MaterialTheme.typography.bodyMedium)
                                     Spacer(Modifier.height(6.dp))
-                                    LiquidTextButton(onClick = {
+                                    LiquidTextButton(modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp), onClick = {
                                         clipboard.setText(androidx.compose.ui.text.AnnotatedString(say))
                                         copiedIndex = index
                                     }) {
@@ -630,30 +635,14 @@ private fun SectionCard(
                 }
                 Spacer(Modifier.width(8.dp))
                 Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.weight(1f))
-                if (action != null) {
-                    action()
-                } else {
-                    subtitle?.let {
-                        Text(
-                            it,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.width(150.dp),
-                        )
-                    }
-                }
             }
-            if (action != null && subtitle != null) {
-                Text(
-                    subtitle,
-                    style = MaterialTheme.typography.labelSmall,
+            if (subtitle != null) {
+                Text(subtitle, style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                    modifier = Modifier.padding(top = 4.dp))
+            }
+            if (action != null) {
+                Box(Modifier.padding(top = 5.dp)) { action() }
             }
             Spacer(Modifier.height(10.dp))
             content()
@@ -718,6 +707,7 @@ private fun TodoRow(line: com.infoagent.ui.agent.viz.TodoLine) {
 private fun RefChip(refs: List<Long>, onOpenRefs: (List<Long>) -> Unit) {
     com.infoagent.ui.design.LiquidTextButton(
         onClick = { onOpenRefs(refs) },
+        modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 4.dp),
     ) {
         Text(

@@ -1,4 +1,7 @@
 package com.infoagent.ui.agent
+import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 
 import com.infoagent.ui.design.LiquidIconButton
 import androidx.compose.foundation.background
@@ -52,18 +55,19 @@ fun RefFocusScreen(
     androidx.activity.compose.BackHandler(enabled = com.infoagent.ui.nav.LocalWorkspacePaneActive.current, onBack = onClose)
     Column(Modifier.fillMaxSize()) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            LiquidIconButton(onClick = onClose) {
+            LiquidIconButton(onClick = onClose, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
                 Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回")
             }
-            Column(Modifier.weight(1f)) {
+            Column(Modifier.weight(1f).padding(start = 8.dp)) {
                 Text(
                     focus.title.ifBlank { "原文" },
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
+                    maxLines = 2,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                 )
                 Text(
                     if (focus.focusedCount > 0) {
@@ -123,6 +127,7 @@ fun RefFocusScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun RefMessageRow(row: RefRow) {
     val msg = row.msg
@@ -141,29 +146,26 @@ private fun RefMessageRow(row: RefRow) {
             modifier = Modifier.weight(1f).padding(start = 6.dp),
         ) {
             Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(
                         com.infoagent.ui.messages.MessageTranscript.speakerOf(msg),
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = if (row.focused) accent else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Spacer(Modifier.width(6.dp))
                     Text(
                         timeText(msg.ts),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     if (msg.recalled == 1L) {
-                        Spacer(Modifier.width(6.dp))
-                        Text(
+                            Text(
                             "已撤回",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.error,
                         )
                     }
                     if (row.focused) {
-                        Spacer(Modifier.weight(1f))
                         Text(
                             "简报依据",
                             style = MaterialTheme.typography.labelSmall,

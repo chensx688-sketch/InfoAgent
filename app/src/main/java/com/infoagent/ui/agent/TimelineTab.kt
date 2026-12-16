@@ -1,4 +1,5 @@
 package com.infoagent.ui.agent
+import androidx.compose.foundation.layout.sizeIn
 
 import com.infoagent.ui.design.LiquidTextButton
 import com.infoagent.ui.design.LiquidButton
@@ -138,11 +139,15 @@ fun TimelineTab(
     ) {
         item("brief-overview") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                WorkspaceHeader(title = "每日简报", eyebrow = date) {
-                    WorkspaceToolbarAction("前一天", onClick = { vm.shiftDate(-1) }) {
+                WorkspaceHeader(title = "每日简报")
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Text(date, modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    WorkspaceToolbarAction("前一天", onClick = { vm.shiftDate(-1) }, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
                         Icon(Icons.Filled.ArrowBack, contentDescription = null)
                     }
-                    WorkspaceToolbarAction("后一天", onClick = { vm.shiftDate(1) }, enabled = !isToday) {
+                    WorkspaceToolbarAction("后一天", onClick = { vm.shiftDate(1) }, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp), enabled = !isToday) {
                         Icon(Icons.Filled.ArrowForward, contentDescription = null)
                     }
                 }
@@ -157,7 +162,7 @@ fun TimelineTab(
                                 conclusion?.ifBlank { TimelineSummary.fallback(entry) } ?: "正在读取结论…",
                                 style = MaterialTheme.typography.bodyLarge,
                             )
-                            LiquidTextButton(onClick = {
+                            LiquidTextButton(modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp), onClick = {
                                 pendingTarget = entry.id
                                 vm.markRead(entry.id)
                             }) { Text("展开依据与原话") }
@@ -165,7 +170,7 @@ fun TimelineTab(
                     }
                 }
                 if (isToday && lead == null) {
-                    LiquidButton(onClick = vm::appendSlice, enabled = !generating) {
+                    LiquidButton(modifier = Modifier.sizeIn(minHeight = 48.dp), onClick = vm::appendSlice, enabled = !generating) {
                         Text(if (generating) "正在生成…" else "生成简报")
                     }
                 }
@@ -198,7 +203,7 @@ fun TimelineTab(
                 if (daySlices.isNotEmpty()) {
                     WorkspaceSectionHeading("简报条目", detail = summaryOf(daySlices).ifBlank { null })
                     if (isToday && lead != null && !generating) {
-                        LiquidTextButton(onClick = vm::appendSlice) { Text("补一份简报") }
+                        LiquidTextButton(modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp), onClick = vm::appendSlice) { Text("补一份简报") }
                     }
                 }
                 when {
@@ -257,7 +262,7 @@ fun TimelineTab(
             item("usage") {
                 var showUsage by rememberSaveable { mutableStateOf(false) }
                 Column {
-                    LiquidTextButton(onClick = { showUsage = !showUsage }) {
+                    LiquidTextButton(modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp), onClick = { showUsage = !showUsage }) {
                         Text(if (showUsage) "收起用量与安排" else "查看用量与安排")
                     }
                     if (showUsage) {
@@ -397,7 +402,7 @@ private fun SliceRow(
                         color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     if (slice.error?.let(::isModelSetupIssue) == true) {
-                        LiquidTextButton(onClick = onOpenSettings) { Text("设置模型") }
+                        LiquidTextButton(modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp), onClick = onOpenSettings) { Text("设置模型") }
                     }
                 }
                 if (ok && brief != null) {
@@ -418,11 +423,11 @@ private fun SliceRow(
                         color = MaterialTheme.colorScheme.error,
                     )
                     // P3-8④：解析失败但 state=OK 时也要能重试
-                    LiquidTextButton(onClick = onRetry, enabled = retryEnabled) { Text("重试") }
+                    LiquidTextButton(modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp), onClick = onRetry, enabled = retryEnabled) { Text("重试") }
                 }
             }
             if (failed) {
-                LiquidTextButton(onClick = onRetry, enabled = retryEnabled) { Text("重试这段") }
+                LiquidTextButton(modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp), onClick = onRetry, enabled = retryEnabled) { Text("重试这段") }
             }
             if (!last) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         }
@@ -497,9 +502,9 @@ private fun FreshnessStrip(
                 )
             }
             if (!freshness.listenerOn) {
-                LiquidTextButton(onClick = onGrant) { Text("去开启", style = MaterialTheme.typography.labelSmall) }
+                LiquidTextButton(modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp), onClick = onGrant) { Text("去开启", style = MaterialTheme.typography.labelSmall) }
             } else if (!freshness.connected) {
-                LiquidTextButton(onClick = onReconnect) { Text("重新连接", style = MaterialTheme.typography.labelSmall) }
+                LiquidTextButton(modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp), onClick = onReconnect) { Text("重新连接", style = MaterialTheme.typography.labelSmall) }
             }
         }
     }
