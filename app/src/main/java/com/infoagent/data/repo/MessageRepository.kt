@@ -41,8 +41,21 @@ class MessageRepository(private val db: InfoAgentDatabase) {
     private val dao = db.messageDao()
 
     suspend fun ingest(msg: IncomingMessage): IngestResult = db.withTransaction {
+        ingestInTransaction(msg)
+    }
+
+    /** Keep an explicit paste all-or-nothing, including conversation and FTS mutations. */
+    internal suspend fun ingestPasteBatch(messages: List<IncomingMessage>): Int = db.withTransaction {
+        var added = 0
+        for (message in messages) {
+            if (ingestInTransaction(message) is IngestResult.Created) added++
+        }
+        added
+    }
+
+    private suspend fun ingestInTransaction(msg: IncomingMessage): IngestResult {
         // 采集范围：用户点名「不收这个会话」时最先拦掉，省得先入库再清理
-        if (dao.conversation(msg.peerId)?.muted == 1L) return@withTransaction IngestResult.Muted
+        if (dao.conversation(msg.peerId)?.muted == 1L) return IngestResult.Muted
 
         val dedupKey = DedupKeys.messageDedupKey(
             appSource = msg.appSource,
@@ -58,7 +71,7 @@ class MessageRepository(private val db: InfoAgentDatabase) {
             // D06：重复通知只刷新 last_ts，不新增
             dao.touchLastTs(dedupKey, msg.ts)
             dao.touchConversation(msg.peerId, msg.ts)
-            return@withTransaction IngestResult.Duplicate(existing.id)
+            return IngestResult.Duplicate(existing.id)
         }
         val id = dao.insert(
             WechatMessageEntity(
@@ -90,7 +103,7 @@ class MessageRepository(private val db: InfoAgentDatabase) {
             ),
         )
         dao.updateConversationFromMessage(msg.peerId, msg.peerName, groupFlag, msg.ts)
-        IngestResult.Created(id)
+        return IngestResult.Created(id)
     }
 
     /** 删除消息：先入回收站（B1 接线），再物理删除主表与 FTS */
