@@ -26,12 +26,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Matrix
 import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
@@ -83,6 +86,41 @@ internal fun dockOptics(sdk: Int, hasBackdrop: Boolean): DockOptics = when {
 internal fun dockLensPosition(x: Float, width: Float, horizontalInset: Float, itemCount: Int): Float =
     (((x - horizontalInset) / (width - 2 * horizontalInset).coerceAtLeast(1f)) * itemCount - 0.5f)
         .coerceIn(0f, (itemCount - 1).coerceAtLeast(0).toFloat())
+
+/** Fixed under the foreground mark, not under the moving refractive viewport. */
+internal object DockDarkInk {
+    val selected = Color(0xFFDDC8B7)
+    val resting = Color(0xFFDDD9D5)
+    val backing = Color(0xFF080807)
+    val radiusX = 28.dp
+    val radiusY = 23.dp
+    val downwardBias = 3.dp
+    const val core = 0.48f
+    const val coreAlpha = 0.72f
+
+    fun stops() = arrayOf(
+        0f to backing.copy(alpha = coreAlpha),
+        core to backing.copy(alpha = coreAlpha),
+        0.75f to backing.copy(alpha = 0.36f),
+        1f to backing.copy(alpha = 0f),
+    )
+}
+
+private fun Modifier.darkDockInkBacking() = drawWithCache {
+    val radiusX = DockDarkInk.radiusX.toPx().coerceAtMost(size.width / 2)
+    val radiusY = DockDarkInk.radiusY.toPx().coerceAtMost(size.height / 2)
+    if (radiusX <= 0f || radiusY <= 0f) {
+        onDrawBehind {}
+    } else {
+        val mark = Offset(size.width * 0.5f, size.height * 0.5f + DockDarkInk.downwardBias.toPx())
+        val brush = Brush.radialGradient(*DockDarkInk.stops(), center = mark, radius = radiusX)
+        onDrawBehind {
+            scale(scaleX = 1f, scaleY = radiusY / radiusX, pivot = mark) {
+                drawCircle(brush, radius = radiusX, center = mark)
+            }
+        }
+    }
+}
 
 @Composable
 fun FloatingGlassDock(
@@ -239,7 +277,11 @@ fun FloatingGlassDock(
                 items.forEachIndexed { i, item ->
                     val active = index == i
                     val tint by animateColorAsState(
-                        if (active) colors.primary else colors.onSurface.copy(alpha = if (dark) 0.73f else 0.65f),
+                        when {
+                            dark && !compactSegment -> if (active) DockDarkInk.selected else DockDarkInk.resting
+                            active -> colors.primary
+                            else -> colors.onSurface.copy(alpha = if (dark) 0.73f else 0.65f)
+                        },
                         animationSpec = if (reduceMotion) snap() else Motion.color,
                         label = "dockTabColor",
                     )
@@ -259,7 +301,9 @@ fun FloatingGlassDock(
                                 fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                    } else Column(tab, horizontalAlignment = Alignment.CenterHorizontally,
+                    } else Column(
+                        tab.then(if (dark) Modifier.darkDockInkBacking() else Modifier),
+                        horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center) {
                         Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(24.dp))
                         Text(item.label, color = tint, style = MaterialTheme.typography.labelSmall,
