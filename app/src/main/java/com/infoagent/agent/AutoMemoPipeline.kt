@@ -358,8 +358,8 @@ class AutoMemoPipeline(
             val groundedDue = dates.singleOrNull()
             // A model can't salvage an expired/ambiguous source by returning null or a new date.
             // Undated same-day actions are fine; they cannot gain a guessed time, even in the title.
-            if (checks.any { it == null } ||
-                (dates.isEmpty() && (item.due != null || AutoMemoDueEvidence.mentionsTime(item.title))) ||
+            if (checks.any { it == null } || AutoMemoDueEvidence.mentionsTime(item.title) ||
+                (dates.isEmpty() && item.due != null) ||
                 (dates.isNotEmpty() && (groundedDue == null || groundedDue <= now || due != groundedDue))
             ) {
                 dropped++
@@ -401,7 +401,7 @@ class AutoMemoPipeline(
         val displayed = text.take(160)
         val dates = AutoMemoDueEvidence.instants(displayed, message.ts, zone, allowRelative = sameDay)
         // Don't interpret a trailing old date that the model never saw as an untimed current action.
-        if (text.length > displayed.length && AutoMemoDueEvidence.mentionsTime(text.drop(displayed.length))) return null
+        if (text.length > displayed.length && AutoMemoDueEvidence.mentionsTime(text.drop(displayed.length - 16))) return null
         if (dates.isNotEmpty()) return TimingEvidence(dates).takeIf { dates.size == 1 && dates.single() > now }
         return TimingEvidence(emptySet()).takeIf { sameDay && !AutoMemoDueEvidence.mentionsTime(text) }
     }

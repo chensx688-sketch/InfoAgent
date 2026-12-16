@@ -271,7 +271,7 @@ class AutoMemoPipelineTest {
         val msgs = db.messageDao().messagesSince(0, 10)
         val first = msgs.first()
         val payload = """
-        {"items":[{"title":"明天下午三点带合同开会","due":"2026-11-05T15:00:00+08:00","urgency":"urgent","source_msg_ids":[${first.id}]}],"skip":false}
+        {"items":[{"title":"带合同开会","due":"2026-11-05T15:00:00+08:00","urgency":"urgent","source_msg_ids":[${first.id}]}],"skip":false}
         """.trimIndent()
         val client = FakeClient(payload)
 
@@ -304,8 +304,9 @@ class AutoMemoPipelineTest {
         db.memoDao().insert(
             MemoItemEntity(kind = "TEMP", text = "明天下午三点带合同开会！", sortOrder = 1, cycleDate = "2026-11-04", createdAt = 1, updatedAt = 1),
         )
+        val id = db.messageDao().messagesSince(0, 10).first().id
         val client = FakeClient(
-            """{"items":[{"title":"明天下午三点带合同开会","source_msg_ids":[]}],"skip":false}""",
+            """{"items":[{"title":"带合同开会","due":"2026-11-05T15:00:00+08:00","source_msg_ids":[$id]}],"skip":false}""",
         )
         pipeline(client).run()
         // 原有 1 条 + 不新增重复
@@ -397,12 +398,12 @@ class AutoMemoPipelineTest {
         val id = message("a", "2026-11-05T15:00:00+08:00 开会")
         val client = FakeClient(
             """{"items":[{"title":"过期事项","due":"2026-09-01T15:00:00+08:00","source_msg_ids":[$id]},""" +
-                """{"title":"明天开会","due":"2026-11-05T15:00:00+08:00","source_msg_ids":[$id]}]}""",
+                """{"title":"参加会议","due":"2026-11-05T15:00:00+08:00","source_msg_ids":[$id]}]}""",
         )
         val outcome = pipeline(client).run()
         assertTrue(outcome is AutoMemoPipeline.Outcome.Created)
         val memos = db.memoDao().list("2026-11-04", "TEMP")
-        assertEquals("只保留未过期的一条", listOf("明天开会"), memos.map { it.text })
+        assertEquals("只保留未过期的一条", listOf("参加会议"), memos.map { it.text })
         // due 带显式 +08:00，解析结果是绝对时间；不能用系统时区的 dayRange 去比，
         // 否则 CI（UTC）会差 8 小时。这里按绝对时刻断言。
         assertEquals(
@@ -508,6 +509,7 @@ class AutoMemoPipelineTest {
         val conflict = add("丙", "明天下午四点带仪器")
         val due = now.plusDays(1).withHour(15).toOffsetDateTime()
         val client = FakeClient("""{"items":[
+            {"title":"晚上六点交作业","due":"$due","source_msg_ids":[$exact]},
             {"title":"交作业","due":"$due","source_msg_ids":[$exact,$exact]},
             {"title":"寄合同","due":"$due","source_msg_ids":[$vague]},
             {"title":"带仪器","due":"$due","source_msg_ids":[$conflict]}
