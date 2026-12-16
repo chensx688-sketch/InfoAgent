@@ -12,10 +12,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -24,6 +26,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -37,6 +40,8 @@ import com.infoagent.data.repo.AgendaItem
 import com.infoagent.data.repo.RefFocus
 import com.infoagent.ui.agent.RefFocusScreen
 import com.infoagent.ui.design.LocalDockInset
+import com.infoagent.ui.memos.MemosScreen
+import com.infoagent.ui.memos.isAiMemo
 import com.infoagent.ui.util.TimeFormat
 import com.infoagent.ui.nav.LocalWorkspacePaneActive
 import kotlinx.coroutines.CancellationException
@@ -47,8 +52,35 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 @Composable
-fun TodayScreen(onMemos: () -> Unit, onCapture: () -> Unit, vm: TodayViewModel = viewModel()) {
+fun TodayScreen(onCapture: () -> Unit, vm: TodayViewModel = viewModel()) {
     val paneActive = LocalWorkspacePaneActive.current
+    var memosOpen by rememberSaveable { mutableStateOf(false) }
+    val memosState = rememberSaveableStateHolder()
+    val agendaScroll = rememberLazyListState()
+    val logScroll = rememberLazyListState()
+    var adding by rememberSaveable { mutableStateOf(false) }
+    var log by rememberSaveable { mutableStateOf(false) }
+    var source by rememberSaveable { mutableStateOf<Long?>(null) }
+    val onMemos = { memosOpen = true }
+    if (memosOpen) {
+        BackHandler(enabled = paneActive) { memosOpen = false }
+        Column(Modifier.fillMaxSize().testTag("today-inline-memos")) {
+            Row(Modifier.fillMaxWidth().padding(start = 19.dp, end = 19.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                LiquidTextButton(onClick = { memosOpen = false }) {
+                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, null, Modifier.size(18.dp))
+                    Text("返回今日")
+                }
+                Text("备忘", style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            }
+            Box(Modifier.weight(1f)) {
+                memosState.SaveableStateProvider("today-memos-content") { MemosScreen() }
+            }
+        }
+        return
+    }
     val state by vm.state.collectAsState()
     val current = state ?: return Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         CircularProgressIndicator()
@@ -59,11 +91,6 @@ fun TodayScreen(onMemos: () -> Unit, onCapture: () -> Unit, vm: TodayViewModel =
         }
         return
     }
-    var adding by rememberSaveable { mutableStateOf(false) }
-    var log by rememberSaveable { mutableStateOf(false) }
-    var source by rememberSaveable { mutableStateOf<Long?>(null) }
-    val agendaScroll = rememberLazyListState()
-    val logScroll = rememberLazyListState()
     val bottom = LocalDockInset.current
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
@@ -75,6 +102,7 @@ fun TodayScreen(onMemos: () -> Unit, onCapture: () -> Unit, vm: TodayViewModel =
     val sections = remember(current.items) { splitTodayAgenda(current.items) }
     val htmlLight = colors.background.luminance() >= 0.5f
     val taskCount = current.items.count { it is AgendaItem.Task }
+    val aiTaskCount = current.items.count { it is AgendaItem.Task && isAiMemo(it.memo.origin) }
     val replyCount = current.items.count { it is AgendaItem.Note && it.receipt.kind == Attention.Kind.REPLY }
     val worthReading = current.items.size - taskCount - replyCount
     val access = NotificationAccess.isGranted(context)
@@ -212,6 +240,9 @@ fun TodayScreen(onMemos: () -> Unit, onCapture: () -> Unit, vm: TodayViewModel =
                         if (!htmlLight) item("agenda-next-title") { AgendaHeading("接下来") }
                         agendaRows(sections.next, hero = false)
                     }
+                    item("today-memos-shelf") {
+                        TodayMemosShelf(total = taskCount, ai = aiTaskCount, onOpen = onMemos)
+                    }
                     for (group in sections.remaining) {
                         item("agenda-section-" + group.title) { AgendaHeading(group.title, group.items.size) }
                         agendaRows(group.items, hero = false)
@@ -232,6 +263,28 @@ fun TodayScreen(onMemos: () -> Unit, onCapture: () -> Unit, vm: TodayViewModel =
             }
         }
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = bottom))
+    }
+}
+
+@Composable
+private fun TodayMemosShelf(total: Int, ai: Int, onOpen: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Row(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 3.dp).testTag("today-memos-shelf"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(Modifier.weight(1f)) {
+            Text("备忘", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text(
+                if (total == 0) "今天没有待处理的备忘"
+                else if (ai == 0) "今日待处理 $total 条"
+                else "今日待处理 $total 条 · AI 整理 $ai 条",
+                color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        LiquidTextButton(onClick = onOpen) {
+            Text("打开备忘")
+            Icon(Icons.Outlined.ChevronRight, null, Modifier.size(16.dp))
+        }
     }
 }
 

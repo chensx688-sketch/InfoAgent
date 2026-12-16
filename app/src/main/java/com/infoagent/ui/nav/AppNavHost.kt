@@ -217,7 +217,6 @@ fun AppNavHost(startRoute: String = "today", deepLink: DeepLink? = null, request
                                             Box(Modifier.weight(1f)) {
                                                 when (index) {
                                                     0 -> TodayScreen(
-                                                        onMemos = { nav.navigate("memos") { launchSingleTop = true } },
                                                         onCapture = { nav.navigate("settings/capture") { launchSingleTop = true } },
                                                     )
                                                     1 -> MessagesScreen(onOpenAiMemos = {

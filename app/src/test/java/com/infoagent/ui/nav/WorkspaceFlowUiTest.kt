@@ -117,4 +117,34 @@ class WorkspaceFlowUiTest {
         waitFor("添加今日待办")
         compose.onNodeWithText("取消").performClick()
     }
+
+    @Test fun savedAiAndManualMemosOpenInsideTheTodayWorkspace() {
+        val db = InfoAgentDatabase.get(compose.activity.applicationContext)
+        val day = DayBoundary.today()
+        val now = System.currentTimeMillis()
+        val todayCutoff = DayBoundary.dayRange(day)[1]
+        runBlocking {
+            db.memoDao().insert(MemoItemEntity(kind = "TEMP", text = "已写入的 AI 备忘", origin = "AI",
+                sortOrder = 1, cycleDate = day, assignedTime = todayCutoff + 60_000,
+                createdAt = now, updatedAt = now))
+            db.memoDao().insert(MemoItemEntity(kind = "TEMP", text = "今日手写备忘", origin = "MANUAL",
+                sortOrder = 2, cycleDate = day, createdAt = now, updatedAt = now))
+        }
+        compose.setContent { InfoAgentTheme(darkTheme = false) { AppNavHost() } }
+        waitFor("今日手写备忘")
+        // Opening from Today keeps the bottom tab selected and reads the persisted memo list.
+        compose.onNodeWithText("全部备忘").assertIsDisplayed().performClick()
+        waitFor("已写入的 AI 备忘")
+        compose.onNodeWithTag("today-inline-memos").assertIsDisplayed()
+        compose.onNode(hasText("今日") and hasClickAction()).assertIsSelected()
+        compose.onNodeWithText("已写入的 AI 备忘").assertIsDisplayed()
+        val saved = runBlocking { db.memoDao().list(day, "TEMP") }
+        assertEquals(listOf("AI", "MANUAL"), saved.map { it.origin })
+        assertEquals(todayCutoff + 60_000, saved.first().assignedTime)
+        compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        waitFor("今日手写备忘")
+        compose.onNodeWithTag("today-inline-memos").assertDoesNotExist()
+        compose.onNodeWithText("全部备忘").assertIsDisplayed()
+    }
+
 }
