@@ -10,6 +10,7 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -37,6 +38,7 @@ import com.infoagent.ui.design.WorkspaceHeader
 import com.infoagent.ui.design.WorkspaceToolbarAction
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -243,53 +245,25 @@ private fun SettingsTab(
 
         if (show("brief")) {
         Spacer(Modifier.height(16.dp))
-        Text("简报时间", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+        Text("简报时间", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold)
         var briefConfigurationChanged by remember { mutableStateOf(0) }
         Text(
             "按保存的时间安排生成；系统可能延迟，通知关闭不影响在应用内查看。",
-            style = MaterialTheme.typography.labelSmall,
+            style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 6.dp),
         )
         val savedBriefingTimes = remember { com.infoagent.remind.BriefingPrefs.times(context) }
         val morningTime = remember { androidx.compose.runtime.mutableStateOf(savedBriefingTimes.morning.text()) }
         val afternoonTime = remember { androidx.compose.runtime.mutableStateOf(savedBriefingTimes.afternoon.text()) }
         val eveningTime = remember { androidx.compose.runtime.mutableStateOf(savedBriefingTimes.evening.text()) }
-        SettingsActions(Modifier.padding(top = 6.dp)) {
-            com.infoagent.ui.util.TimeField(
-                label = "上午",
-                value = morningTime.value,
-                onChange = { morningTime.value = it },
-            )
-            com.infoagent.ui.util.TimeField(
-                label = "下午",
-                value = afternoonTime.value,
-                onChange = { afternoonTime.value = it },
-            )
-            com.infoagent.ui.util.TimeField(
-                label = "晚间",
-                value = eveningTime.value,
-                onChange = { eveningTime.value = it },
-            )
-        }
-        LiquidTextButton(onClick = {
-            val morning = morningTime.value
-            val afternoon = afternoonTime.value
-            val evening = eveningTime.value
-            scope.launch {
-                val invalid = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    com.infoagent.remind.BriefingPrefs.saveTimes(context, morning, afternoon, evening)
-                }
-                if (invalid != null) {
-                    val duration = if (invalid == "时间格式应为 HH:mm") android.widget.Toast.LENGTH_SHORT
-                        else android.widget.Toast.LENGTH_LONG
-                    android.widget.Toast.makeText(context, invalid, duration).show()
-                } else {
-                    com.infoagent.remind.BriefingScheduler.scheduleAll(context)
-                    briefConfigurationChanged++
-                    android.widget.Toast.makeText(context, "已保存简报时间", android.widget.Toast.LENGTH_SHORT).show()
-                }
-            }
-        }) { Text("保存并重排") }
+        BriefTimeScheduleFields(
+            morning = morningTime.value, onMorning = { morningTime.value = it },
+            afternoon = afternoonTime.value, onAfternoon = { afternoonTime.value = it },
+            evening = eveningTime.value, onEvening = { eveningTime.value = it },
+            modifier = Modifier.padding(top = 14.dp),
+        )
         // A2：把窗口覆盖范围直接写出来（按当前输入实时计算，不必先保存）
         val coverage = remember(
             morningTime.value, afternoonTime.value, eveningTime.value,
@@ -309,8 +283,29 @@ private fun SettingsTab(
             coverage,
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(bottom = 4.dp),
+            modifier = Modifier.padding(top = 10.dp, bottom = 14.dp),
         )
+        LiquidButton(onClick = {
+            val morning = morningTime.value
+            val afternoon = afternoonTime.value
+            val evening = eveningTime.value
+            scope.launch {
+                val invalid = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    com.infoagent.remind.BriefingPrefs.saveTimes(context, morning, afternoon, evening)
+                }
+                if (invalid != null) {
+                    val duration = if (invalid == "时间格式应为 HH:mm") android.widget.Toast.LENGTH_SHORT
+                        else android.widget.Toast.LENGTH_LONG
+                    android.widget.Toast.makeText(context, invalid, duration).show()
+                } else {
+                    com.infoagent.remind.BriefingScheduler.scheduleAll(context)
+                    briefConfigurationChanged++
+                    android.widget.Toast.makeText(context, "已保存简报时间", android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
+        }, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("保存并重排") }
+        HorizontalDivider(Modifier.padding(top = 18.dp, bottom = 8.dp),
+            color = MaterialTheme.colorScheme.outlineVariant)
         ScheduledBriefHealthSection(context, briefConfigurationChanged)
         }
 
@@ -568,6 +563,20 @@ private fun SettingsTab(
  */
 
 
+@Composable
+internal fun BriefTimeScheduleFields(
+    morning: String, onMorning: (String) -> Unit,
+    afternoon: String, onAfternoon: (String) -> Unit,
+    evening: String, onEvening: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        com.infoagent.ui.util.TimeField("上午", morning, onMorning, roomyRow = true)
+        com.infoagent.ui.util.TimeField("下午", afternoon, onAfternoon, roomyRow = true)
+        com.infoagent.ui.util.TimeField("晚间", evening, onEvening, roomyRow = true)
+    }
+}
+
 internal enum class ConnectionFeedbackTone { Success, Warning, Error }
 
 internal fun modelCheckFeedbackTone(message: String): ConnectionFeedbackTone = when (message) {
@@ -606,8 +615,9 @@ internal fun ModelConnectionForm(
         if (saveFeedback == "已保存") apiKey = ""
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("模型接口", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Text("模型接口", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold)
         ModelSettingField(baseUrl, { baseUrl = it }, "接口地址", "https://api.deepseek.com/v1", KeyboardType.Uri)
         ModelSettingField(model, { model = it }, "模型名", "deepseek-chat")
         ModelSettingField(apiKey, { apiKey = it }, "API 密钥",
@@ -617,14 +627,21 @@ internal fun ModelConnectionForm(
             "密钥加密保存在本机。开启相关功能后，自动整理、简报和记忆会把所需内容发给该接口。",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        SettingsActions {
-            LiquidButton(onClick = {
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        Text("保存与测试", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
+        Text(
+            "测试只发送一条简短请求，不含聊天记录，可能产生少量费用。",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            LiquidButton(modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp), onClick = {
                 focusManager.clearFocus()
                 onSave(baseUrl, model, endpoint, temperature, maxTokens.toIntOrNull() ?: 0, apiKey)
             }) {
                 Text("保存设置")
             }
-            LiquidTextButton(
+            LiquidOutlinedButton(
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 onClick = {
                     if (checkJob == null) {
                         focusManager.clearFocus()
@@ -642,10 +659,6 @@ internal fun ModelConnectionForm(
                 enabled = !checking,
             ) { Text(if (checking) "测试中…" else "测试连接") }
         }
-        Text(
-            "测试只发送一条简短请求，不含聊天记录，可能产生少量费用。",
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
         checkText?.let { ConnectionFeedback(it, modelCheckFeedbackTone(it)) }
         saveFeedback?.let {
             ConnectionFeedback(
@@ -654,9 +667,11 @@ internal fun ModelConnectionForm(
                 onDismiss = onClearSaveFeedback,
             )
         }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         LiquidTextButton(
             onClick = { advanced = !advanced },
-            modifier = Modifier.semantics { stateDescription = if (advanced) "已展开" else "已收起" },
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                .semantics { stateDescription = if (advanced) "已展开" else "已收起" },
         ) { Text(if (advanced) "收起进阶设置" else "进阶设置") }
         if (advanced) {
             ModelSettingField(endpoint, { endpoint = it }, "接口路径", keyboardType = KeyboardType.Uri)

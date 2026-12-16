@@ -19,7 +19,6 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
@@ -648,45 +647,50 @@ private fun SheetAction(
 
 
 
-/** Keep the input wide and wrap navigation onto its own row on small/large-text layouts. */
+/** Keep the text field full width, with result navigation on its own consistently spaced line. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ConversationSearchControls(
     query: String, onQueryChange: (String) -> Unit, hitCount: Int, cursor: Int,
     onPrevious: () -> Unit, onNext: () -> Unit,
 ) {
-    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
-        val separate = maxWidth < 340.dp || androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.25f
-        val field: @Composable (Modifier) -> Unit = { modifier ->
-            OutlinedTextField(
-                value = query, onValueChange = onQueryChange, modifier = modifier,
-                singleLine = true, label = { Text("本会话内搜索") },
-                shape = RoundedCornerShape(12.dp),
-                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
-                    imeAction = androidx.compose.ui.text.input.ImeAction.Search,
-                ),
-                keyboardActions = androidx.compose.foundation.text.KeyboardActions(
-                    onSearch = { defaultKeyboardAction(androidx.compose.ui.text.input.ImeAction.Done) },
-                ),
-            )
-        }
-        val controls: @Composable () -> Unit = {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(if (hitCount == 0) "未找到" else "${cursor.coerceIn(0, hitCount - 1) + 1}/$hitCount",
-                    style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                LiquidIconButton(enabled = hitCount > 0, modifier = Modifier.size(48.dp), onClick = onPrevious) {
-                    Icon(Icons.Outlined.KeyboardArrowUp, contentDescription = "上一条命中")
+    val colors = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 12.dp)) {
+        OutlinedTextField(
+            value = query, onValueChange = onQueryChange, modifier = Modifier.fillMaxWidth(),
+            singleLine = true, label = { Text("本会话内搜索") },
+            shape = RoundedCornerShape(16.dp),
+            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                imeAction = androidx.compose.ui.text.input.ImeAction.Search,
+            ),
+            keyboardActions = androidx.compose.foundation.text.KeyboardActions(
+                onSearch = { defaultKeyboardAction(androidx.compose.ui.text.input.ImeAction.Done) },
+            ),
+        )
+        if (query.isNotBlank()) {
+            // On extremely narrow windows the controls can wrap as a pair without shrinking targets.
+            FlowRow(
+                Modifier.fillMaxWidth().padding(top = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                val result = when {
+                    hitCount == 0 -> "未找到"
+                    else -> "第 ${cursor.coerceIn(0, hitCount - 1) + 1} 条，共 $hitCount 条"
                 }
-                LiquidIconButton(enabled = hitCount > 0, modifier = Modifier.size(48.dp), onClick = onNext) {
-                    Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = "下一条命中")
+                Text(result, modifier = Modifier.align(Alignment.CenterVertically),
+                    style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                if (hitCount > 0) Row(Modifier.align(Alignment.CenterVertically),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    LiquidIconButton(modifier = Modifier.size(48.dp), onClick = onPrevious) {
+                        Icon(Icons.Outlined.KeyboardArrowUp, contentDescription = "上一条命中")
+                    }
+                    LiquidIconButton(modifier = Modifier.size(48.dp), onClick = onNext) {
+                        Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = "下一条命中")
+                    }
                 }
             }
         }
-        if (separate) Column {
-            field(Modifier.fillMaxWidth())
-            if (query.isNotBlank()) Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.End) { controls() }
-        } else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            field(Modifier.weight(1f))
-            if (query.isNotBlank()) controls()
-        }
+        HorizontalDivider(Modifier.padding(top = 12.dp), color = colors.outlineVariant)
     }
 }

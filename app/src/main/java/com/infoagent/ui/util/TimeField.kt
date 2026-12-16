@@ -1,13 +1,14 @@
 package com.infoagent.ui.util
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -25,6 +26,7 @@ fun TimeField(
     value: String,
     onChange: (String) -> Unit,
     modifier: Modifier = Modifier,
+    roomyRow: Boolean = false,
 ) {
     val context = LocalContext.current
     val (hour, minute) = rememberTime(value)
@@ -39,10 +41,12 @@ fun TimeField(
                 true,
             ).show()
         },
-        modifier = modifier,
+        modifier = if (roomyRow) modifier.fillMaxWidth().heightIn(min = 52.dp) else modifier,
     ) {
         Row(
-            Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+            (if (roomyRow) Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)
+            else Modifier.padding(horizontal = 12.dp, vertical = 12.dp)),
+            horizontalArrangement = Arrangement.spacedBy(if (roomyRow) 6.dp else 0.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
@@ -51,7 +55,10 @@ fun TimeField(
                 tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.padding(end = 8.dp),
             )
-            Text(
+            if (roomyRow) {
+                Text(label, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                Text(value.ifBlank { "未设置" }, style = MaterialTheme.typography.bodyLarge)
+            } else Text(
                 if (value.isBlank()) "$label：未设置" else "$label：$value",
                 style = MaterialTheme.typography.bodyMedium,
             )

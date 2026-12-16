@@ -53,6 +53,20 @@ class MessageSubpageUiTest {
         assertEquals(1, next)
     }
 
+    @Test fun noSearchHitHidesUnusableNavigationAndKeepsInput() {
+        val query = mutableStateOf("")
+        compose.setContent {
+            InfoAgentTheme(darkTheme = false) {
+                ConversationSearchControls(query.value, { query.value = it }, 0, 0, {}, {})
+            }
+        }
+        compose.onNodeWithText("未找到").assertDoesNotExist()
+        compose.onNode(hasSetTextAction()).performTextInput("合成零结果")
+        compose.onNodeWithText("未找到").assertIsDisplayed()
+        compose.onNodeWithContentDescription("上一条命中").assertDoesNotExist()
+        compose.onNodeWithContentDescription("下一条命中").assertDoesNotExist()
+    }
+
     @Test fun recalledOriginalDoesNotExposeCopyAndKeepsTheConversationAction() {
         var opened = false
         compose.setContent {
