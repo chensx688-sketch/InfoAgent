@@ -158,14 +158,14 @@ internal fun CloudSettingsSection(context: android.content.Context) {
         label = { Text("更新令牌（仓库私有时必填，read-only）") },
         singleLine = true,
         visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
         modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
     )
-    Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+    Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         LiquidTextButton(enabled = !busy, onClick = {
             settings.setUpdaterToken(updaterToken)
             hint = if (updaterToken.isBlank()) "已清空更新令牌（仓库私有后无法更新）" else "更新令牌已保存"
         }) { Text("保存令牌") }
-        Spacer(Modifier.width(6.dp))
         Text(
             if (updaterToken.isBlank()) "未填：只能读公开仓库" else "已填：清单只走直连 raw（jsDelivr 读不到私有内容）",
             style = MaterialTheme.typography.labelSmall,
@@ -180,12 +180,11 @@ internal fun CloudSettingsSection(context: android.content.Context) {
         modifier = Modifier.padding(top = 6.dp),
     )
 
-    Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+    SettingsActions(Modifier.padding(top = 10.dp)) {
         LiquidButton(enabled = !busy, onClick = {
             persist()
             hint = "已保存"
         }) { Text("保存") }
-        Spacer(Modifier.width(10.dp))
         LiquidOutlinedButton(enabled = !busy, onClick = {
             persist()
             scope.launch {
@@ -326,7 +325,7 @@ internal fun CloudSettingsSection(context: android.content.Context) {
         modifier = Modifier.padding(top = 2.dp),
     )
 
-    Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    SettingsActions(Modifier.padding(top = 8.dp)) {
         LiquidFilterChip(selected = mode == ReportMode.NONE, onClick = { mode = ReportMode.NONE }, label = { Text("关闭") })
         LiquidFilterChip(selected = mode == ReportMode.WEBHOOK, onClick = { mode = ReportMode.WEBHOOK }, label = { Text("Webhook") })
         LiquidFilterChip(selected = mode == ReportMode.GIST, onClick = { mode = ReportMode.GIST }, label = { Text("Gist") })

@@ -1,4 +1,7 @@
 package com.infoagent.ui.agent
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.foundation.text.KeyboardOptions
 import com.infoagent.ui.design.LiquidSwitch
 
 import com.infoagent.ui.design.LiquidTextButton
@@ -92,8 +95,8 @@ internal fun CaptureScopeSection(context: android.content.Context) {
 
     Text("采集范围", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
     Text(
-        "实时采集现在开着。关掉某个群/个人，它的通知就不会再进简报（已存的历史保留）。" +
-            "已选 ${active.size} 个" + if (mutedCount > 0) "，关闭 $mutedCount 个" else "",
+        "决定哪些会话的通知可以采集。关闭某个群聊或个人后，不再采集其新通知，已存历史保留。" +
+            "允许 ${active.size} 个" + if (mutedCount > 0) "，关闭 $mutedCount 个" else "",
         style = MaterialTheme.typography.labelSmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
@@ -114,7 +117,8 @@ internal fun CaptureScopeSection(context: android.content.Context) {
     conversations.take(60).forEach { conv ->
         val on = conv.muted != 1L
         Row(
-            Modifier.fillMaxWidth().padding(vertical = 2.dp),
+            Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
@@ -143,7 +147,7 @@ internal fun CaptureScopeSection(context: android.content.Context) {
     }
     if (conversations.size > 60) {
         Text(
-            "只列出最近 60 个会话（按最近消息时间），其余的默认采集。",
+            "这里仅列出前 60 个会话，其余保持原有设置。",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -154,6 +158,7 @@ internal fun CaptureScopeSection(context: android.content.Context) {
 @Composable
 internal fun EnrichSettingsSection(context: android.content.Context) {
     val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
     val settings = remember { com.infoagent.enrich.EnrichSettings(context.applicationContext) }
     var loaded by remember { mutableStateOf(false) }
     var hasSavedKey by remember { mutableStateOf(false) }
@@ -174,16 +179,19 @@ internal fun EnrichSettingsSection(context: android.content.Context) {
         style = MaterialTheme.typography.bodySmall)
     OutlinedTextField(value = keyEntry, onValueChange = { keyEntry = it },
         label = { Text(if (hasSavedKey) "搜索 Key（已保存，可留空）" else "搜索 Key") },
-        visualTransformation = PasswordVisualTransformation(), singleLine = true,
+        visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+        singleLine = true,
         modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
     OutlinedTextField(value = endpoint, onValueChange = { endpoint = it },
-        label = { Text("搜索接口地址") }, singleLine = true,
+        label = { Text("搜索接口地址") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+        singleLine = true,
         modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
     OutlinedTextField(value = query, onValueChange = { query = it },
         label = { Text("要查什么") }, singleLine = true,
         modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
-    Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    SettingsActions(Modifier.padding(top = 10.dp)) {
         LiquidOutlinedButton(enabled = loaded && !busy, onClick = {
+            focusManager.clearFocus()
             scope.launch {
                 busy = true
                 try {
@@ -196,6 +204,7 @@ internal fun EnrichSettingsSection(context: android.content.Context) {
         }) { Text("保存配置") }
         LiquidButton(enabled = loaded && !busy && query.isNotBlank() && (hasSavedKey || keyEntry.isNotBlank()),
             onClick = {
+                focusManager.clearFocus()
                 val requested = query.trim().take(160)
                 val requestKey = keyEntry
                 val requestEndpoint = endpoint

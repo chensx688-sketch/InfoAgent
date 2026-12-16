@@ -23,6 +23,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -57,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.platform.LocalFocusManager
 import com.infoagent.ui.util.TimeFormat
 import kotlinx.coroutines.launch
 
@@ -69,7 +72,7 @@ fun SettingsScreen(
     val draft by vm.draft.collectAsState()
     val toast by vm.toast.collectAsState()
     val loading by vm.loading.collectAsState()
-    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize().imePadding()) {
         WorkspaceHeader(
             title = when (section) {
                 "model" -> "模型"
@@ -219,7 +222,11 @@ private fun SettingsTab(
             lifecycleOwner.lifecycle.addObserver(observer)
             onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
         }
-        Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.padding(top = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Text(
                 if (granted) "通知使用权已开启" else "通知使用权未开启",
                 style = MaterialTheme.typography.bodySmall,
@@ -247,24 +254,21 @@ private fun SettingsTab(
         val morningTime = remember { androidx.compose.runtime.mutableStateOf(savedBriefingTimes.morning.text()) }
         val afternoonTime = remember { androidx.compose.runtime.mutableStateOf(savedBriefingTimes.afternoon.text()) }
         val eveningTime = remember { androidx.compose.runtime.mutableStateOf(savedBriefingTimes.evening.text()) }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
+        SettingsActions(Modifier.padding(top = 6.dp)) {
             com.infoagent.ui.util.TimeField(
                 label = "上午",
                 value = morningTime.value,
                 onChange = { morningTime.value = it },
-                modifier = Modifier.weight(1f),
             )
             com.infoagent.ui.util.TimeField(
                 label = "下午",
                 value = afternoonTime.value,
                 onChange = { afternoonTime.value = it },
-                modifier = Modifier.weight(1f),
             )
             com.infoagent.ui.util.TimeField(
                 label = "晚间",
                 value = eveningTime.value,
                 onChange = { eveningTime.value = it },
-                modifier = Modifier.weight(1f),
             )
         }
         LiquidTextButton(onClick = {
@@ -319,7 +323,11 @@ private fun SettingsTab(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         val exactOk = remember { com.infoagent.remind.ReminderScheduler.hasExactAlarmPermission(context) }
-        Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.padding(top = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Text(
                 if (exactOk) "精确提醒权限：已授予" else "精确提醒权限：未授予（提醒可能延迟）",
                 style = MaterialTheme.typography.labelSmall,
@@ -349,15 +357,11 @@ private fun SettingsTab(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.height(4.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            LiquidOutlinedButton(
-                onClick = { exportLauncher.launch("infoagent-backup.json") },
-                modifier = Modifier.weight(1f),
-            ) { Text("导出备份") }
-            LiquidOutlinedButton(
-                onClick = { importLauncher.launch(arrayOf("application/json", "text/plain")) },
-                modifier = Modifier.weight(1f),
-            ) { Text("导入恢复") }
+        SettingsActions {
+            LiquidButton(onClick = { exportLauncher.launch("infoagent-backup.json") }) { Text("导出备份") }
+            LiquidOutlinedButton(onClick = { importLauncher.launch(arrayOf("application/json", "text/plain")) }) {
+                Text("导入恢复")
+            }
         }
         Text(
             "备份为本地 JSON（不含 API Key）；导入会做 schema 版本校验，重复消息按 dedup_key 跳过。",
@@ -452,6 +456,7 @@ private fun SettingsTab(
         )
         val db = remember { com.infoagent.data.db.InfoAgentDatabase.get(context) }
         var recycleOpen by remember { mutableStateOf(false) }
+        var confirmRecycleClear by remember { mutableStateOf(false) }
         var recycleItems by remember {
             mutableStateOf<List<com.infoagent.data.db.RecycleEntity>>(emptyList())
         }
@@ -463,28 +468,43 @@ private fun SettingsTab(
         LiquidTextButton(onClick = { recycleOpen = true }) {
             Text(if (recycleItems.isEmpty()) "打开回收站" else "打开回收站（${recycleItems.size} 条）")
         }
-        if (recycleOpen) {
+        if (recycleOpen && confirmRecycleClear) {
+            AlertDialog(
+                onDismissRequest = { confirmRecycleClear = false },
+                title = { Text("永久清空回收站？") },
+                text = { Text("回收站中的消息和备忘将无法恢复。现有未删除的记录不受影响。") },
+                confirmButton = {
+                    LiquidTextButton(onClick = {
+                        confirmRecycleClear = false
+                        scope.launch {
+                            db.memoryDao().clearRecycle()
+                            recycleItems = emptyList()
+                            ioMessage = "回收站已清空"
+                        }
+                    }) { Text("永久清空", color = MaterialTheme.colorScheme.error) }
+                },
+                dismissButton = { LiquidTextButton(onClick = { confirmRecycleClear = false }) { Text("取消") } },
+            )
+        } else if (recycleOpen) {
             AlertDialog(
                 onDismissRequest = { recycleOpen = false },
                 title = { Text("回收站") },
                 text = {
-                    Column(Modifier.height(240.dp).verticalScroll(rememberScrollState())) {
+                    Column(
+                        Modifier.heightIn(max = 250.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         if (recycleItems.isEmpty()) {
                             Text("回收站是空的", style = MaterialTheme.typography.bodySmall)
                         } else {
                             recycleItems.forEach { item ->
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        if (item.kind == "wechat_message") "消息" else "备忘",
-                                        style = MaterialTheme.typography.labelMedium,
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(
-                                        TimeFormat.listTime(item.deletedAt),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.weight(1f),
-                                    )
+                                SettingsActions {
+                                    Column(Modifier.padding(top = 5.dp)) {
+                                        Text(if (item.kind == "wechat_message") "消息" else "备忘",
+                                            style = MaterialTheme.typography.labelMedium)
+                                        Text(TimeFormat.listTime(item.deletedAt), style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
                                     LiquidTextButton(onClick = {
                                         scope.launch {
                                             com.infoagent.data.export.RecycleController(db).restore(item.id)
@@ -494,19 +514,14 @@ private fun SettingsTab(
                                     }) { Text("恢复") }
                                 }
                             }
+                            LiquidTextButton(
+                                modifier = Modifier.padding(top = 10.dp),
+                                onClick = { confirmRecycleClear = true },
+                            ) { Text("清空回收站…", color = MaterialTheme.colorScheme.error) }
                         }
                     }
                 },
-                confirmButton = {
-                    LiquidTextButton(onClick = {
-                        scope.launch {
-                            db.memoryDao().clearRecycle()
-                            recycleItems = emptyList()
-                            ioMessage = "回收站已清空"
-                        }
-                    }) { Text("清空") }
-                },
-                dismissButton = { LiquidTextButton(onClick = { recycleOpen = false }) { Text("关闭") } },
+                confirmButton = { LiquidButton(onClick = { recycleOpen = false }) { Text("关闭") } },
             )
         }
         }
@@ -532,7 +547,8 @@ private fun SettingsTab(
                             "3. 自动整理、简报和记忆会将相关消息、备忘和反馈发送到你配置的模型接口；\n" +
                             "4. 导出备份不含 API Key，且默认关闭系统云备份；\n" +
                             "5. 删除的消息进入回收站，过期自动清理。",
-                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState()),
+                        style = MaterialTheme.typography.bodyMedium,
                     )
                 },
                 confirmButton = { LiquidTextButton(onClick = { privacyOpen = false }) { Text("知道了") } },
@@ -569,6 +585,7 @@ internal fun ModelConnectionForm(
     onClearSaveFeedback: () -> Unit,
 ) {
     val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
     var advanced by rememberSaveable { mutableStateOf(false) }
     var baseUrl by remember { mutableStateOf(draft.baseUrl) }
     var endpoint by remember { mutableStateOf(draft.endpoint) }
@@ -600,13 +617,17 @@ internal fun ModelConnectionForm(
             "密钥加密保存在本机。开启相关功能后，自动整理、简报和记忆会把所需内容发给该接口。",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            LiquidButton(onClick = { onSave(baseUrl, model, endpoint, temperature, maxTokens.toIntOrNull() ?: 0, apiKey) }) {
+        SettingsActions {
+            LiquidButton(onClick = {
+                focusManager.clearFocus()
+                onSave(baseUrl, model, endpoint, temperature, maxTokens.toIntOrNull() ?: 0, apiKey)
+            }) {
                 Text("保存设置")
             }
             LiquidTextButton(
                 onClick = {
                     if (checkJob == null) {
+                        focusManager.clearFocus()
                         checkText = null
                         checkJob = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
                             try {
@@ -690,12 +711,13 @@ private fun ConnectionFeedback(
             else colors.surfaceContainerHigh,
         modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
     ) {
-        Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.Top) {
-            Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(20.dp))
-            Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.labelMedium, color = color)
-                Text(message, style = MaterialTheme.typography.bodySmall, color = color)
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
+                Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(20.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(title, style = MaterialTheme.typography.labelMedium, color = color)
+                    Text(message, style = MaterialTheme.typography.bodySmall, color = color)
+                }
             }
             if (onDismiss != null) LiquidTextButton(onClick = onDismiss) { Text("知道了") }
         }

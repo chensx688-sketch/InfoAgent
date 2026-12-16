@@ -1,4 +1,5 @@
 package com.infoagent.ui.agent
+import androidx.compose.foundation.layout.Arrangement
 import com.infoagent.ui.design.LiquidRadioRow
 
 
@@ -181,7 +182,7 @@ fun SettingsHomeScreen(
             onDismissRequest = { themePicker = false },
             title = { Text("主题") },
             text = {
-                Column(Modifier.selectableGroup()) {
+                Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(
                         ThemeMode.SYSTEM to "跟随系统",
                         ThemeMode.LIGHT to "始终浅色",
@@ -215,7 +216,7 @@ fun SettingsHomeScreen(
                         }.onSuccess { message = "已清空本机数据" }
                             .onFailure { message = "清空失败：${it.message?.take(80)}" }
                     }
-                }) { Text("清空", color = MaterialTheme.colorScheme.error) }
+                }) { Text("永久清空", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = { LiquidTextButton(onClick = { confirmClear = false }) { Text("取消") } },
         )
