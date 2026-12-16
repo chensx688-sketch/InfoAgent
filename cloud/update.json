@@ -1,15 +1,15 @@
 {
-  "versionCode": 59,
-  "versionName": "1.10.8",
-  "apkUrl": "https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.8/app-release.apk",
+  "versionCode": 60,
+  "versionName": "1.10.9",
+  "apkUrl": "https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.9/app-release.apk",
   "apkUrls": [
-    "https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.8/app-release.apk",
-    "https://ghfast.top/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.8/app-release.apk",
-    "https://gh-proxy.com/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.8/app-release.apk",
-    "https://ghproxy.net/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.8/app-release.apk"
+    "https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.9/app-release.apk",
+    "https://ghfast.top/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.9/app-release.apk",
+    "https://gh-proxy.com/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.9/app-release.apk",
+    "https://ghproxy.net/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.9/app-release.apk"
   ],
-  "sha256": "1ff5ba98cdb0b2c1b8253c73d1b1f96a685b8b460c4c6d48e30189eddcd56bd3",
-  "notes": "底栏显示真实背景折射，拖动与放手过渡更连贯。深色改为中性近黑；按钮、筛选、菜单和开关统一玻璃细边与按压反馈。",
+  "sha256": "e7ac2a65a130b2902ef88b721cc16fdf54601ba3dc11a55c87af4c2cc61624bc",
+  "notes": "减少无关消息和猜测日期入备忘，修复可信截止跨夜遗漏；今日备忘、定时简报运行状态和二级页布局改进，去除自动天气。上下滚动掉帧留待下一版；未支持小米超级岛。",
   "minSdk": 26,
   "keyChange": false
 }
