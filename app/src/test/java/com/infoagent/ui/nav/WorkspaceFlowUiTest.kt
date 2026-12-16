@@ -181,6 +181,8 @@ class WorkspaceFlowUiTest {
                 }) { AppNavHost(startRoute = "memos") }
             }
         }
+        waitFor("1 件")
+        compose.onNodeWithText("1 件").assertIsDisplayed()
         compose.waitUntil(15_000) { compose.onAllNodes(hasScrollAction()).fetchSemanticsNodes().isNotEmpty() }
         compose.onNode(hasScrollAction()).performScrollToNode(hasText(label))
         compose.onNodeWithText("跨日待办").assertIsDisplayed()

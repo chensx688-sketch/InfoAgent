@@ -155,7 +155,7 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
                         Column(Modifier.weight(1f)) {
                             Text("待处理", style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text("${daily.count { it.done == 0L } + stage.count { it.done == 0L } + temp.count { it.done == 0L }} 件",
+                            Text("${daily.count { it.done == 0L } + stage.count { it.done == 0L } + temp.count { it.done == 0L } + crossDayDatedTemp.size} 件",
                                 style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold)
                         }
                         LiquidButton(onClick = { openEditor(if (visibleKind == "ALL") "TEMP" else visibleKind) }) {
