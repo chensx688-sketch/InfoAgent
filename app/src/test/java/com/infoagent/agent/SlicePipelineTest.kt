@@ -537,10 +537,9 @@ class SlicePipelineTest {
         """.trimIndent()
         val manual = pipe.generate("MANUAL", force = true, manual = true)
         assertTrue(manual.brief != null)
-        assertTrue(thirdParty in client.lastUserPrompt)
-        assertTrue("use=仅供上下文" in client.lastUserPrompt)
+        assertTrue(thirdParty !in client.lastUserPrompt)
         assertTrue(muted !in client.lastUserPrompt && ignored !in client.lastUserPrompt)
-        assertTrue(manual.brief?.wechatPoints?.any { it.refs == listOf(id) } == true)
+        assertTrue(manual.brief?.wechatPoints?.isEmpty() == true)
         assertTrue(manual.brief?.advice?.isEmpty() == true)
         assertTrue(manual.brief?.plan?.timeline?.isEmpty() == true)
         // Same period is now covered; automatic continuation doesn't send the messages again.
@@ -630,8 +629,10 @@ class SlicePipelineTest {
         assertTrue("用户确认过的待办" in client.lastUserPrompt)
         val manual = pipe.generate("MANUAL", force = true, manual = true)
         assertTrue(manual.brief != null)
-        assertTrue("错误草稿：给老师交表" in client.lastUserPrompt)
-        assertTrue("没有任何原话的旧 AI 草稿" in client.lastUserPrompt)
+        assertTrue("错误草稿：给老师交表" !in client.lastUserPrompt)
+        assertTrue("没有任何原话的旧 AI 草稿" !in client.lastUserPrompt)
+        assertTrue("用户手写的待办" in client.lastUserPrompt)
+        assertTrue("用户确认过的待办" in client.lastUserPrompt)
     }
 
     @Test fun automaticIncrementPreservesOnlyIdsFromPriorGeneratedProse() = runBlocking {

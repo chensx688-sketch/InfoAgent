@@ -112,7 +112,7 @@ class BriefingPipeline(
         val scheduledMaterial = !manual && window != "MANUAL"
         // C3：读库异常必须落到 BriefRun.error，否则 UI 的 running 会永久卡住
         val gathered = try {
-            gather(window, bizDate, now, config, boundsProvider(), scheduled = scheduledMaterial)
+            gather(window, bizDate, now, config, boundsProvider())
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
             return@withContext BriefRun(null, 0, error = "读取素材失败：${e.message?.take(80)}")
@@ -439,7 +439,6 @@ class BriefingPipeline(
                 bounds = boundsProvider(),
                 rangeOverride = longArrayOf(from, to),
                 messagesOverride = fresh,
-                scheduled = scheduledMaterial,
             )
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
@@ -476,7 +475,7 @@ class BriefingPipeline(
         }
 
         val prevSummary = try {
-            priorDigest(prev, scheduled = scheduledMaterial)
+            priorDigest(prev)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -605,7 +604,7 @@ class BriefingPipeline(
 
     private val BRIEF_SOURCE_SCOPE = """
 
-        【本地筛选范围】元数据 use=仅供上下文 的消息可在手动简报中说明背景，但不能单独当成用户本人
+        【本地筛选范围】元数据 use=仅供上下文 的消息可说明背景，但不能单独当成用户本人
         的任务、答复、提醒或承诺。群里明确交给旁人的事只作背景；不要把普通 @昵称 判成用户。
         计划中 source=chat 的每一项还必须提供 refs（真正支持此用户行动的消息编号）；仅背景不放入聊天计划。
     """.trimIndent().let { "\n\n$it" }
@@ -735,7 +734,7 @@ class BriefingPipeline(
         )
     }
 
-    private suspend fun acceptedScheduledMemos(
+    private suspend fun acceptedBriefMemos(
         memos: List<com.infoagent.data.db.MemoItemEntity>,
         scope: MaterialScope,
     ): List<com.infoagent.data.db.MemoItemEntity> {
@@ -751,7 +750,7 @@ class BriefingPipeline(
         }
     }
 
-    private suspend fun priorDigest(prev: com.infoagent.data.db.BriefSliceEntity?, scheduled: Boolean): String {
+    private suspend fun priorDigest(prev: com.infoagent.data.db.BriefSliceEntity?): String {
         val payload = prev?.payloadJson ?: return ""
         val points = (SafeParser.parseBrief(payload, prev.trigger) as? SafeParser.Result.Ok)
             ?.value?.let(::sanitize)?.wechatPoints?.take(20).orEmpty()
@@ -761,16 +760,12 @@ class BriefingPipeline(
         val scope = materialScope()
         val eligible = db.messageDao().byIds(linked).filter {
             it.peerId !in scope.muted && it.peerId !in scope.ignored && it.recalled == 0L &&
-                it.archived == 0L && (!scheduled || scope.evaluate(it).scheduledEligible)
+                it.archived == 0L && scope.evaluate(it).scheduledEligible
         }.associateBy { it.id }
-        if (scheduled) {
-            // Older stored prose could include unrelated material despite a surviving eligible citation.
-            return eligible.keys.sorted().takeIf { it.isNotEmpty() }?.joinToString(
-                prefix = "已覆盖的证据编号：", separator = "、",
-            ).orEmpty()
-        }
-        return points.filter { p -> p.refs.isNotEmpty() && p.refs.all { eligible[it]?.peerName == p.conv } }
-            .joinToString("\n") { "· ${it.conv}：${it.point}" }
+        // A generic brief only deduplicates by IDs; do not send old generated prose again.
+        return eligible.keys.sorted().takeIf { it.isNotEmpty() }?.joinToString(
+            prefix = "已覆盖的证据编号：", separator = "、",
+        ).orEmpty()
     }
 
     private suspend fun gather(
@@ -782,7 +777,6 @@ class BriefingPipeline(
         rangeOverride: LongArray? = null,
         /** v4：增量片段直接给「新消息列表」（按 id 取），不再靠时间窗筛 */
         messagesOverride: List<WechatMessageEntity>? = null,
-        scheduled: Boolean,
     ): Gathered {
         val range = rangeOverride ?: windowRange(window, bizDate, now, bounds)
         val raw = messagesOverride ?: db.messageDao().messagesBetween(range[0], range[1])
@@ -793,7 +787,7 @@ class BriefingPipeline(
         val priority = scope.priority
         val permitted = all.filterNot { it.peerId in scope.ignored }
         val classifications = permitted.associate { it.id to scope.evaluate(it) }
-        val selected = if (scheduled) permitted.filter { classifications.getValue(it.id).scheduledEligible } else permitted
+        val selected = permitted.filter { classifications.getValue(it.id).scheduledEligible }
         val prioritySourceIds = classifications.filterValues { it.priorityEligible }.keys
         val lines = promptLines(selected, focus, priority, prioritySourceIds)
         val refs = lines.picked.map {
@@ -808,9 +802,8 @@ class BriefingPipeline(
         val dailyRows = db.memoDao().list(bizDate, "DAILY")
         val tempRows = db.memoDao().list(bizDate, "TEMP").filter { it.done == 0L }
         val stageRows = db.memoDao().listKind("STAGE")
-        val allowedMemos = if (scheduled) acceptedScheduledMemos(dailyRows + tempRows + stageRows, scope)
-            .mapTo(hashSetOf()) { it.id } else null
-        fun allowed(m: com.infoagent.data.db.MemoItemEntity) = allowedMemos == null || m.id in allowedMemos
+        val allowedMemos = acceptedBriefMemos(dailyRows + tempRows + stageRows, scope).mapTo(hashSetOf()) { it.id }
+        fun allowed(m: com.infoagent.data.db.MemoItemEntity) = m.id in allowedMemos
         val daily = dailyRows.filter(::allowed)
         val temp = tempRows.filter(::allowed)
         val stage = stageRows.filter(::allowed)
@@ -930,15 +923,15 @@ class BriefingPipeline(
         val scope = materialScope()
         val all = db.messageDao().messagesBetween(range[0], range[1])
             .filterNot { it.peerId in scope.muted || it.peerId in scope.ignored }
-        val priorityIds = all.filter { scope.evaluate(it).priorityEligible }.mapTo(hashSetOf()) { it.id }
-        // This preview is shown before the explicit manual generation action.
-        val picked = promptLines(all, scope.focus, scope.priority, priorityIds)
+        val selected = all.filter { scope.evaluate(it).scheduledEligible }
+        val priorityIds = selected.filter { scope.evaluate(it).priorityEligible }.mapTo(hashSetOf()) { it.id }
+        val picked = promptLines(selected, scope.focus, scope.priority, priorityIds)
         BriefStats(
             materialCount = picked.count,
             windowStart = range[0],
             windowEnd = range[1],
             estInputTokens = picked.chars * 2 / 3,
-            droppedNoise = all.count { !com.infoagent.capture.Attention.canSummarize(it) },
+            droppedNoise = all.size - selected.size + selected.count { !Attention.canSummarize(it) },
         )
     }
 
