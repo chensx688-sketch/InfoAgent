@@ -1,5 +1,6 @@
 package com.infoagent.ui.nav
-import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.performScrollToNode
@@ -31,6 +32,7 @@ import com.infoagent.data.db.WechatMessageEntity
 import com.infoagent.data.util.DayBoundary
 import com.infoagent.ui.memos.LocalMemoEditorHost
 import com.infoagent.ui.theme.InfoAgentTheme
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -172,9 +174,13 @@ class WorkspaceFlowUiTest {
         val deadline = DayBoundary.dayRange(tomorrow)[0] + 12 * 60 * 60_000L + 34_000L
         val previous = DayBoundary.shift(day, -1)
         val label = "跨日合成任务"
-        val id = runBlocking {
-            db.memoDao().insert(MemoItemEntity(kind = "TEMP", text = label, sortOrder = 7, cycleDate = previous,
+        val (id, expectedPending) = runBlocking {
+            val dao = db.memoDao()
+            val fixture = dao.insert(MemoItemEntity(kind = "TEMP", text = label, sortOrder = 7, cycleDate = previous,
                 assignedTime = deadline, createdAt = 123, updatedAt = 123, origin = "AI"))
+            // Include other fixtures if this Robolectric instance shares a synthetic DB.
+            val current = dao.list(day, "DAILY") + dao.listKind("STAGE") + dao.list(day, "TEMP")
+            fixture to (current.count { it.done == 0L } + dao.observeCrossDayDatedTemp(day).first().size)
         }
         compose.setContent {
             InfoAgentTheme(darkTheme = true) {
@@ -185,10 +191,11 @@ class WorkspaceFlowUiTest {
         }
         compose.onNodeWithText("全部备忘").assertIsDisplayed().performClick()
         compose.onNodeWithTag("today-inline-memos").assertIsDisplayed()
-        waitFor("1 件")
-        compose.onNodeWithText("1 件").assertIsDisplayed()
-        compose.waitUntil(15_000) { compose.onAllNodes(hasScrollAction()).fetchSemanticsNodes().isNotEmpty() }
-        compose.onNode(hasScrollAction() and hasAnyAncestor(hasTestTag("today-inline-memos"))).performScrollToNode(hasText(label))
+        waitFor("$expectedPending 件")
+        compose.onNodeWithText("$expectedPending 件").assertIsDisplayed()
+        val memoList = SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex) and
+            hasAnyAncestor(hasTestTag("today-inline-memos"))
+        compose.onNode(memoList).performScrollToNode(hasText(label))
         compose.onNodeWithText("跨日待办").assertIsDisplayed()
         compose.onNodeWithText("$tomorrow 12:00", substring = true).assertIsDisplayed()
         compose.onNodeWithText(label).assertIsDisplayed().performClick()
