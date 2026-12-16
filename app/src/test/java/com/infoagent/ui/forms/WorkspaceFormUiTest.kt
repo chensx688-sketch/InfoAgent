@@ -4,17 +4,27 @@ import android.app.Application
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.Text
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
 import com.infoagent.ui.memos.MemoEditorForm
+import com.infoagent.ui.design.WorkspaceForm
+import com.infoagent.ui.design.NestedActionGroup
+import com.infoagent.ui.design.LiquidButton
+import com.infoagent.ui.design.LiquidTextButton
 import com.infoagent.ui.messages.ImportForm
 import com.infoagent.ui.messages.TextImportResult
 import com.infoagent.ui.theme.InfoAgentTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -87,5 +97,53 @@ class WorkspaceFormUiTest {
         assertEquals(original, submitted)
         compose.runOnIdle { resultCallback!!.invoke(TextImportResult("已导入 2 条新消息")) }
         assertEquals("已导入 2 条新消息", finished)
+    }
+
+    @Test fun smallKeyboardSizedWindowKeepsBothDraftAndSaveReachable() {
+        var submitted = ""
+        compose.setContent {
+            val density = LocalDensity.current.density
+            CompositionLocalProvider(LocalDensity provides Density(density, fontScale = 1.5f)) {
+                InfoAgentTheme(darkTheme = true) {
+                    Box(Modifier.width(272.dp).height(176.dp)) {
+                        val draft = remember { mutableStateOf("") }
+                        WorkspaceForm("编辑当前事项", "保存这一条备忘", draft.value.isNotBlank(), {},
+                            { submitted = draft.value }) {
+                            com.infoagent.ui.design.WorkspaceDraftField(draft.value, { draft.value = it },
+                                label = "合成草稿", placeholder = "写下重点")
+                            repeat(10) { Text("只用于模拟短窗口的内容 $it") }
+                        }
+                    }
+                }
+            }
+        }
+        compose.onNode(hasSetTextAction()).performScrollTo().performTextReplacement("输入不丢失")
+        compose.onNodeWithText("保存这一条备忘").performScrollTo().assertIsDisplayed()
+            .assertHeightIsAtLeast(48.dp).performClick()
+        assertEquals("输入不丢失", submitted)
+    }
+
+    @Test fun narrowLargeButtonsWrapWithSeparateTouchTargets() {
+        var chosen = 0
+        compose.setContent {
+            val density = LocalDensity.current.density
+            CompositionLocalProvider(LocalDensity provides Density(density, fontScale = 1.5f)) {
+                InfoAgentTheme(darkTheme = false) {
+                    Box(Modifier.width(240.dp)) {
+                        NestedActionGroup {
+                            LiquidTextButton(onClick = { chosen = 1 }) { Text("取消返回列表") }
+                            LiquidButton(onClick = { chosen = 2 }) { Text("确认保存整条记录") }
+                        }
+                    }
+                }
+            }
+        }
+        val first = compose.onNodeWithText("取消返回列表").assertHeightIsAtLeast(48.dp)
+        val second = compose.onNodeWithText("确认保存整条记录").assertHeightIsAtLeast(48.dp)
+        assertTrue(second.fetchSemanticsNode().boundsInRoot.top > first.fetchSemanticsNode().boundsInRoot.bottom)
+        first.performClick()
+        assertEquals(1, chosen)
+        second.performClick()
+        assertEquals(2, chosen)
     }
 }

@@ -1,7 +1,6 @@
 package com.infoagent.ui.onboarding
 
 import com.infoagent.ui.design.LiquidTextButton
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.Column
@@ -11,8 +10,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
@@ -29,12 +28,14 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -44,8 +45,9 @@ import com.infoagent.data.settings.SettingsRepository
 import com.infoagent.ui.design.FrostedBackground
 import com.infoagent.ui.design.GhostPill
 import com.infoagent.ui.design.GlassSurface
-import com.infoagent.ui.design.GlowOrb
 import com.infoagent.ui.design.PrimaryPill
+import com.infoagent.ui.design.NestedActionGroup
+import com.infoagent.ui.design.LiquidButton
 import com.infoagent.ui.design.Space
 import kotlinx.coroutines.launch
 
@@ -58,12 +60,13 @@ fun OnboardingScreen(onDone: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val settings = remember { SettingsRepository(context) }
-    var step by remember { mutableIntStateOf(0) }
+    var step by rememberSaveable { mutableIntStateOf(0) }
     var granted by remember { mutableStateOf(NotificationAccess.isGranted(context)) }
     var baseUrl by remember { mutableStateOf("https://api.deepseek.com/v1") }
     var model by remember { mutableStateOf("deepseek-chat") }
     var apiKey by remember { mutableStateOf("") }
     var saveError by remember { mutableStateOf<String?>(null) }
+    var saving by remember { mutableStateOf(false) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -102,19 +105,25 @@ fun OnboardingScreen(onDone: () -> Unit) {
                     model = model,
                     apiKey = apiKey,
                     error = saveError,
+                    saving = saving,
                     onBaseUrl = { baseUrl = it },
                     onModel = { model = it },
                     onKey = { apiKey = it },
                     onSave = {
-                        scope.launch {
-                            saveError = try {
-                                settings.saveApi(baseUrl, "/chat/completions", model, 0.3, 2048, apiKey)
-                            } catch (e: kotlinx.coroutines.CancellationException) {
-                                throw e
-                            } catch (_: Exception) {
-                                "无法保存，请检查本机存储后重试"
+                        if (!saving) {
+                            saving = true
+                            scope.launch {
+                                try {
+                                    saveError = settings.saveApi(baseUrl, "/chat/completions", model, 0.3, 2048, apiKey)
+                                    if (saveError == null) step = 3
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                    saveError = "无法保存，请检查本机存储后重试"
+                                } finally {
+                                    saving = false
+                                }
                             }
-                            if (saveError == null) step = 3
                         }
                     },
                 )
@@ -122,31 +131,21 @@ fun OnboardingScreen(onDone: () -> Unit) {
             }
 
             Spacer(Modifier.height(Space.xl))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.md)) {
+            NestedActionGroup(horizontalAlignment = Alignment.CenterHorizontally) {
                 if (step > 0) {
-                    GhostPill(
-                        text = "上一步",
-                        modifier = Modifier.weight(1f),
-                        onClick = { step-- },
-                    )
+                    LiquidTextButton(enabled = !saving, onClick = { step-- }) { Text("上一步") }
                 }
                 when (step) {
                     0 -> PrimaryPill(
                         text = "开始配置",
-                        modifier = Modifier.weight(1f),
                         onClick = {
                             granted = NotificationAccess.isGranted(context)
                             step = 1
                         },
                     )
-                    2 -> GhostPill(
-                        text = "先跳过，稍后再填",
-                        modifier = Modifier.weight(1f),
-                        onClick = { step = 3 },
-                    )
+                    2 -> LiquidTextButton(enabled = !saving, onClick = { step = 3 }) { Text("先跳过，稍后再填") }
                     3 -> PrimaryPill(
                         text = "开始使用",
-                        modifier = Modifier.weight(1f),
                         onClick = {
                             scope.launch {
                                 settings.markOnboarded()
@@ -155,8 +154,7 @@ fun OnboardingScreen(onDone: () -> Unit) {
                         },
                     )
                     else -> PrimaryPill(
-                        text = if (granted) "已开启，下一步" else "下一步",
-                        modifier = Modifier.weight(1f),
+                        text = if (granted) "已开启，下一步" else "暂不授权，继续",
                         onClick = { step++ },
                     )
                 }
@@ -174,7 +172,7 @@ fun OnboardingScreen(onDone: () -> Unit) {
             }
             Spacer(Modifier.height(Space.md))
             Text(
-                "消息保存在本机。配置 AI 后，自动整理、简报与记忆会把所需内容发送给所选模型服务。",
+                "消息先保存在本机。配置模型后，自动整理和简报只发送本机筛出的相关内容。",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -246,6 +244,7 @@ private fun StepApi(
     model: String,
     apiKey: String,
     error: String?,
+    saving: Boolean,
     onBaseUrl: (String) -> Unit,
     onModel: (String) -> Unit,
     onKey: (String) -> Unit,
@@ -254,7 +253,7 @@ private fun StepApi(
     var showAdvanced by remember { mutableStateOf(false) }
     GlassSurface(modifier = Modifier.fillMaxWidth(), strong = true, shadow = 12.dp) {
         Column(Modifier.padding(Space.xl)) {
-            Text("连接智能大脑（可选）", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
+            Text("连接模型（可选）", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
             Spacer(Modifier.height(Space.xs))
             Text(
                 "填入密钥后，小助理就能自动帮你总结报告、提取待办；密钥加密存在手机本机。",
@@ -266,10 +265,12 @@ private fun StepApi(
                 onValueChange = onKey,
                 label = { Text("智能服务密钥（API Key）") },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
                 visualTransformation = PasswordVisualTransformation(),
+                enabled = !saving,
                 modifier = Modifier.fillMaxWidth().padding(top = Space.md),
             )
-            LiquidTextButton(onClick = { showAdvanced = !showAdvanced }) {
+            LiquidTextButton(enabled = !saving, onClick = { showAdvanced = !showAdvanced }) {
                 Text(if (showAdvanced) "收起高级选项" else "高级选项（默认 DeepSeek，一般不用改）")
             }
             if (showAdvanced) {
@@ -278,6 +279,7 @@ private fun StepApi(
                     onValueChange = onBaseUrl,
                     label = { Text("服务地址") },
                     singleLine = true,
+                    enabled = !saving,
                     modifier = Modifier.fillMaxWidth().padding(top = Space.xs),
                 )
                 OutlinedTextField(
@@ -285,6 +287,7 @@ private fun StepApi(
                     onValueChange = onModel,
                     label = { Text("模型名称") },
                     singleLine = true,
+                    enabled = !saving,
                     modifier = Modifier.fillMaxWidth().padding(top = Space.sm),
                 )
             }
@@ -293,11 +296,11 @@ private fun StepApi(
                 Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
             }
             Spacer(Modifier.height(Space.md))
-            PrimaryPill(
-                text = "保存并继续",
+            LiquidButton(
                 modifier = Modifier.fillMaxWidth(),
+                enabled = !saving,
                 onClick = onSave,
-            )
+            ) { Text(if (saving) "正在保存…" else "保存并继续") }
         }
     }
 }
@@ -316,7 +319,7 @@ private fun StepDone() {
             Text("小助理已就位", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
             Spacer(Modifier.height(Space.sm))
             Text(
-                "默认每天 10:00 / 13:30 / 22:00 定时为你整理一份简报；\n随时也可以在「消息」页手动导入，在「备忘」页记一笔。",
+                "默认把简报安排在 10:00、13:30、22:00，系统有时会延后。你也可以在「消息」里手动导入，或到「今日」随时记一笔。",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

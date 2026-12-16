@@ -8,9 +8,25 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 
-/** Native dialogs already resize to the IME. Only the body scrolls inside that space. */
+/** Keep nested actions out of locally cramped equal-width rows. Children wrap at their measured widths. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun NestedActionGroup(
+    modifier: Modifier = Modifier,
+    horizontalAlignment: Alignment.Horizontal = Alignment.End,
+    content: @Composable () -> Unit,
+) {
+    FlowRow(
+        modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(12.dp, horizontalAlignment),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) { content() }
+}
+
+/** Native dialogs resize to the IME. When that leaves very little space, scroll the full form. */
 @Composable
 internal fun WorkspaceForm(
     title: String,
@@ -28,23 +44,26 @@ internal fun WorkspaceForm(
         shape = RoundedCornerShape(26.dp),
         color = colors.surfaceContainerLow,
     ) {
-        Column(Modifier.padding(horizontal = 20.dp, vertical = 16.dp)) {
-            Text(title, style = MaterialTheme.typography.titleLarge)
-            Spacer(Modifier.height(10.dp))
-            Column(
-                Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                content = body,
-            )
-            Spacer(Modifier.height(12.dp))
-            // Anchor actions outside the scroll so long drafts cannot hide them.
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                LiquidTextButton(enabled = !busy, onClick = onCancel) { Text("取消") }
-                LiquidButton(enabled = canSubmit && !busy, onClick = onSubmit) { Text(actionLabel) }
+        BoxWithConstraints {
+            val font = LocalDensity.current.fontScale.coerceIn(1f, 1.6f)
+            val tinyViewport = maxHeight < 208.dp * font
+            val formScroll = rememberScrollState()
+            val bodyScroll = rememberScrollState()
+            val frame = if (tinyViewport) Modifier.verticalScroll(formScroll) else Modifier
+            Column(frame.padding(horizontal = 20.dp, vertical = 16.dp)) {
+                Text(title, style = MaterialTheme.typography.titleLarge)
+                Spacer(Modifier.height(12.dp))
+                val bodyFrame = if (tinyViewport) Modifier else Modifier.weight(1f, fill = false).verticalScroll(bodyScroll)
+                Column(bodyFrame, verticalArrangement = Arrangement.spacedBy(12.dp), content = body)
+                Spacer(Modifier.height(14.dp))
+                HorizontalDivider(color = colors.outlineVariant)
+                Spacer(Modifier.height(10.dp))
+                // Ordinarily the actions sit outside the draft scroller. With a very short
+                // keyboard-resized window, an entire-form scroller keeps both draft and Save reachable.
+                NestedActionGroup {
+                    LiquidTextButton(enabled = !busy, onClick = onCancel) { Text("取消") }
+                    LiquidButton(enabled = canSubmit && !busy, onClick = onSubmit) { Text(actionLabel) }
+                }
             }
         }
     }

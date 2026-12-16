@@ -235,7 +235,18 @@ fun TodayScreen(onCapture: () -> Unit, vm: TodayViewModel = viewModel()) {
                 }
             }
         }
-        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = bottom))
+        TodayFeedbackHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = bottom))
+    }
+}
+
+@Composable
+internal fun TodayFeedbackHost(state: SnackbarHostState, modifier: Modifier = Modifier) {
+    SnackbarHost(state, modifier) { data ->
+        BoxWithConstraints {
+            val belowText = data.visuals.actionLabel != null &&
+                (maxWidth < 350.dp || LocalDensity.current.fontScale >= 1.25f)
+            Snackbar(data, actionOnNewLine = belowText)
+        }
     }
 }
 
