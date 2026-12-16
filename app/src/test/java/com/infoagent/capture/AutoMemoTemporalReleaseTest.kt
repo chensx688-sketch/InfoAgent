@@ -164,7 +164,9 @@ class AutoMemoTemporalReleaseTest {
 
     @Test fun sameDayUntimedLandsOnceWithExactSourceAndNoReminderAfterReplayAndReopen() = runBlocking {
         val (note, captured) = arrive("请把合同发给我", "2026-12-16T18:30:00", "催合同的合成会话")
-        val fake = FakeModel(fakeItem("发送合同", captured.id, null))
+        // Reject the invented time first; accept only the genuine no-deadline response.
+        val fake = FakeModel(fakeItem("发送合同", captured.id, "2026-12-16T20:00:00+08:00"),
+            fakeItem("发送合同", captured.id, null))
         val first = automation(fake).run() as AutoMemoPipeline.Outcome.Created
         assertEquals(1, first.count)
         val memoId = first.memoIds.single()
@@ -210,6 +212,7 @@ class AutoMemoTemporalReleaseTest {
         assertEquals(at("2026-12-16T20:00:00"), memo.assignedTime)
         assertEquals(captured.id, database.memoDao().sourcesOfMemo(memo.id).single().msgId)
         assertEquals(memo.id, todayTasks().single().memo.id)
+        assertFalse(memo.id in database.memoDao().missingReminders(now))
         assertNoReminder()
     }
 }
