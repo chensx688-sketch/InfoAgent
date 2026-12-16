@@ -89,7 +89,11 @@ class NotifyCaptureService : NotificationListenerService() {
         // MessagingStyle 语义：CONVERSATION_TITLE 才是会话名，TITLE 可能是最后发言人/应用名
         val conversationTitle = extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)
             ?.toString()?.takeIf { it.isNotBlank() }
-        val structured = runCatching { readMessages(extras, sbn.postTime) }.getOrDefault(emptyList())
+        val platformMessaging = extras.getString(Notification.EXTRA_TEMPLATE) == Notification.MessagingStyle::class.java.name
+        val explicitGroup = if (Build.VERSION.SDK_INT >= 28 && platformMessaging &&
+            extras.containsKey(Notification.EXTRA_IS_GROUP_CONVERSATION)
+        ) extras.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION) else null
+        val structured = runCatching { readMessages(extras, sbn.postTime, platformMessaging) }.getOrDefault(emptyList())
         val raw = RawNotification(
             packageName = sbn.packageName,
             title = conversationTitle ?: extras.getCharSequence(Notification.EXTRA_TITLE)?.toString(),
@@ -100,6 +104,7 @@ class NotifyCaptureService : NotificationListenerService() {
             postTime = sbn.postTime,
             messages = structured,
             isGroupConversation = conversationTitle != null,
+            explicitGroupConversation = explicitGroup,
         )
 
         // A5：先查会话是否群聊，再决定是否按「发送者: 内容」切分（查询放到 IO 协程）
@@ -109,7 +114,7 @@ class NotifyCaptureService : NotificationListenerService() {
             val conv = runCatching { db.messageDao().conversation(peer) }.getOrNull()
             // N1：群聊判定不再依赖「会话表已标记」（否则新群永远判成单聊）
             val systemGroup = runCatching {
-                (Build.VERSION.SDK_INT >= 30 &&
+                (Build.VERSION.SDK_INT >= 28 &&
                     extras.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION, false)) ||
                     structured.mapNotNull { it.sender?.trim()?.takeIf { s -> s.isNotBlank() } }
                         .distinct().size >= 2
@@ -149,7 +154,7 @@ class NotifyCaptureService : NotificationListenerService() {
      * API 28+ 发送者在 sender_person；老 ROM / QQ 可能只有 sender 字符串，读不到就回退文本解析。
      */
     @Suppress("DEPRECATION")
-    private fun readMessages(extras: Bundle, fallbackTs: Long): List<RawMessage> {
+    private fun readMessages(extras: Bundle, fallbackTs: Long, platformMessaging: Boolean): List<RawMessage> {
         val arr = extras.getParcelableArray(Notification.EXTRA_MESSAGES) ?: return emptyList()
         return arr.mapNotNull { item ->
             val b = item as? Bundle ?: return@mapNotNull null
@@ -157,19 +162,22 @@ class NotifyCaptureService : NotificationListenerService() {
                 ?: return@mapNotNull null
             // sender_person（Person）是 API 28 才有的；老系统只有 sender 字符串。
             // 单独抽成带 @RequiresApi 的函数，lint 才能确认调用点确实做了版本判断。
-            val sender = (if (Build.VERSION.SDK_INT >= 28) personName(b) else null)
-                ?.toString()?.takeIf { it.isNotBlank() }
-                ?: b.getCharSequence("sender")?.toString()?.takeIf { it.isNotBlank() }
+            val person = if (Build.VERSION.SDK_INT >= 28) readPerson(b) else null
+            val legacySender = b.getCharSequence("sender")
+            val sender = person?.name?.toString()?.takeIf { it.isNotBlank() }
+                ?: legacySender?.toString()?.takeIf { it.isNotBlank() }
             val time = b.getLong("time", 0L).takeIf { it > 0L } ?: fallbackTs
-            RawMessage(sender = sender, text = text, time = time)
+            // Android's own MessagingStyle defines absent Person/sender as the current user.
+            // Do not assume this for vendor-shaped extras or blank names.
+            val self = platformMessaging && person == null && legacySender == null
+            RawMessage(sender = sender, text = text, time = time, isSelf = self)
         }.sortedBy { it.time }
     }
 
-    /** 只在 API 28+ 调用（调用点已判版本）；Person#getName 本身也是 28 才有的 */
+    /** 只在 API 28+ 调用（调用点已判版本）；Person 本身也是 28 才有的 */
     @androidx.annotation.RequiresApi(28)
     @Suppress("DEPRECATION")
-    private fun personName(b: Bundle): CharSequence? =
-        (b.getParcelable("sender_person") as? Person)?.name
+    private fun readPerson(b: Bundle): Person? = b.getParcelable("sender_person") as? Person
 
     private fun writeOutcome(outcome: String) {
         state(this).edit().putString(KEY_LAST_OUTCOME, outcome).apply()

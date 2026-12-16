@@ -9,6 +9,7 @@ data class RawMessage(
     val sender: String?,
     val text: String,
     val time: Long,
+    val isSelf: Boolean = false,
 )
 
 /** 通知的原始快照（由 NotificationListenerService 组装，便于纯逻辑测试） */
@@ -29,6 +30,8 @@ data class RawNotification(
     val messages: List<RawMessage> = emptyList(),
     /** EXTRA_CONVERSATION_TITLE 非空：系统明确这是群会话 */
     val isGroupConversation: Boolean = false,
+    /** A platform MessagingStyle can explicitly declare a named conversation non-group. */
+    val explicitGroupConversation: Boolean? = null,
 )
 
 sealed interface ParseOutcome {
@@ -121,6 +124,7 @@ object NotificationParser {
         if (raw.messages.isNotEmpty()) {
             val structured = parseStructured(raw, peerName)
             if (structured.isNotEmpty()) return ParseOutcome.Messages(structured)
+            if (raw.messages.all { it.isSelf }) return ParseOutcome.Ignored
         }
 
         var body = (raw.bigText?.takeIf { it.isNotBlank() } ?: raw.text?.takeIf { it.isNotBlank() }).orEmpty()
@@ -249,10 +253,10 @@ object NotificationParser {
      * 群判定优先用系统信号（会话标题/群标记），避免单聊「备注名 ≠ 资料名」被误判成群。
      */
     private fun parseStructured(raw: RawNotification, peerName: String): List<IncomingMessage> {
-        val senders = raw.messages
+        val senders = raw.messages.asSequence().filterNot { it.isSelf }
             .mapNotNull { it.sender?.trim()?.takeIf { s -> s.isNotBlank() } }
-            .distinct()
-        val group = raw.knownGroup || raw.isGroupConversation || senders.size >= 2
+            .distinct().take(2).count()
+        val group = raw.explicitGroupConversation ?: (raw.knownGroup || raw.isGroupConversation || senders >= 2)
         val key = buildString {
             if (!raw.tag.isNullOrBlank()) append(raw.tag)
             append(':').append(raw.category.orEmpty())
@@ -260,6 +264,7 @@ object NotificationParser {
         val isQQ = raw.packageName == QQ
         val occurrences = mutableMapOf<Triple<Long, String, String>, Int>()
         return raw.messages.mapNotNull { m ->
+            if (m.isSelf) return@mapNotNull null
             val text = MessageSanitizer.stripCountPrefix(m.text).trim()
             if (text.isEmpty() || text == peerName) return@mapNotNull null
             // 折叠摘要、撤回、系统提示不进入正文（与文本路径同规则）
