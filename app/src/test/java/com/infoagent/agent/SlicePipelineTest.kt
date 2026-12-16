@@ -82,8 +82,8 @@ class SlicePipelineTest {
             repo.ingest(IncomingMessage("wechat", "王总", "王总", "王总", "IN", "text", text, ts))
         }
         val eligible = "历史片段：你能不能在九点开会前把文件发给我？"
-        val future = "次日片段：下午开会"
-        val late = "补到的旧通知：上午开会"
+        val future = "次日片段：你能不能在下午开会前带上文件？"
+        val late = "补到的旧通知：你能不能在上午开会前带上文件？"
         ingest(eligible, expected - 10_000L)
         ingest(future, expected + 86_400_000L)
         ingest(late, expected - 7_200_000L)
@@ -131,7 +131,7 @@ class SlicePipelineTest {
 
     private suspend fun seed2() {
         MessageRepository(db).ingest(
-            IncomingMessage("wechat", "李总", "李总", "李总", "IN", "text", "报价单已发你", now - 60_000L),
+            IncomingMessage("wechat", "李总", "李总", "李总", "IN", "text", "合同报价单已发送给你", now - 60_000L),
         )
     }
 
@@ -140,7 +140,7 @@ class SlicePipelineTest {
         val from = now - 3_600_000L
         val oldEnding = now - 600_000L
         val initial = IncomingMessage(
-            "wechat", "跨日值班", "跨日值班", "实训小组", "IN", "text",
+            "wechat", "跨日值班", "跨日值班", "跨日值班", "IN", "text",
             "旧的待办原话，不应重复进入", from + 30_000L,
         )
         val source = InfoAgentDatabase.build(context, "slice-legacy-src.db")
@@ -286,7 +286,7 @@ class SlicePipelineTest {
         // 按时间窗切的话它会被永久挡在水位线之外，正是「再补一份还是旧内容」的成因
         now += 60 * 60_000L
         MessageRepository(db).ingest(
-            IncomingMessage("wechat", "李总", "李总", "李总", "IN", "text", "合同今天下午必须签", now - 2 * 3_600_000L),
+            IncomingMessage("wechat", "李总", "李总", "李总", "IN", "text", "合同今天下午必须签字", now - 2 * 3_600_000L),
         )
 
         val second = pipeline(client).generateSlice("MANUAL", force = true)
@@ -326,7 +326,7 @@ class SlicePipelineTest {
         val good = FakeClient(payload)
         val retry = pipeline(good).generateSlice("MANUAL", force = true)
         assertEquals("OK", retry.state)
-        assertTrue("失败片段覆盖过的消息必须还能被读到", good.lastPrompt.contains("报价单已发你"))
+        assertTrue("失败片段覆盖过的消息必须还能被读到", good.lastPrompt.contains("合同报价单已发送给你"))
     }
 
     @Test
