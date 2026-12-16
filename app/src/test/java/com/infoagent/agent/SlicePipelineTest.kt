@@ -108,7 +108,7 @@ class SlicePipelineTest {
         val yesterday = "2026-11-03"
         val expected = com.infoagent.data.util.DayBoundary.dayRange(yesterday)[0] + 10 * 3_600_000L
         MessageRepository(db).ingest(IncomingMessage(
-            "wechat", "合成会话", "合成会话", "同学", "IN", "text", "记得交测量手簿", expected - 1000L,
+            "wechat", "合成会话", "合成会话", "合成会话", "IN", "text", "记得交测量手簿", expected - 1000L,
         ))
         val dao = db.agentDao()
         dao.ensureBudget(today, BudgetGuard.USE_BRIEF)
@@ -491,14 +491,14 @@ class SlicePipelineTest {
         val dao = db.messageDao()
         val repo = MessageRepository(db)
         suspend fun add(peer: String, text: String, group: Boolean = false) {
-            repo.ingest(IncomingMessage("wechat", peer, peer, "测试同学", "IN", "text", text, now - 5000, isGroup = group))
+            repo.ingest(IncomingMessage("wechat", peer, peer, if (group) "测试同学" else peer, "IN", "text", text, now - 5000, isGroup = group))
         }
         suspend fun rule(peer: String, action: String) {
             dao.insertWatchRule(com.infoagent.data.db.WatchRuleEntity(ruleType = "PEER", value = peer, action = action, createdAt = now))
         }
         val direct = "能不能把今天的测量数据发我一份？"
         val notice = "@所有人 群公告：明天实训地点改到二号楼302，记得带尺子。"
-        val selfMention = "@我 能不能把今天的实训数据发我一份？"
+        val selfMention = "[@我] 能不能把今天的实训数据发我一份？"
         val thirdParty = "小王，请你今晚把测量图纸发给老师。"
         val focusedNoise = "绿色文件夹里有照片"
         val muted = "你能不能把黄色图纸发我一份？"
