@@ -178,9 +178,11 @@ class WorkspaceFlowUiTest {
             InfoAgentTheme(darkTheme = true) {
                 CompositionLocalProvider(LocalMemoEditorHost provides { _, editor ->
                     Box(Modifier.fillMaxSize().zIndex(1f)) { editor() }
-                }) { AppNavHost(startRoute = "memos") }
+                }) { AppNavHost() }
             }
         }
+        compose.onNodeWithText("全部备忘").assertIsDisplayed().performClick()
+        compose.onNodeWithTag("today-inline-memos").assertIsDisplayed()
         waitFor("1 件")
         compose.onNodeWithText("1 件").assertIsDisplayed()
         compose.waitUntil(15_000) { compose.onAllNodes(hasScrollAction()).fetchSemanticsNodes().isNotEmpty() }
