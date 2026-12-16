@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -72,6 +73,10 @@ fun TodayScreen(onMemos: () -> Unit, onCapture: () -> Unit, vm: TodayViewModel =
     val stamp = day.format(DateTimeFormatter.ofPattern("M月d日  EEEE", Locale.CHINA))
     val rows = current.receipts
     val sections = remember(current.items) { splitTodayAgenda(current.items) }
+    val htmlLight = colors.background.luminance() >= 0.5f
+    val taskCount = current.items.count { it is AgendaItem.Task }
+    val replyCount = current.items.count { it is AgendaItem.Note && it.receipt.kind == Attention.Kind.REPLY }
+    val worthReading = current.items.size - taskCount - replyCount
     val access = NotificationAccess.isGranted(context)
     val connected = NotifyCaptureService.isConnected
 
@@ -104,10 +109,14 @@ fun TodayScreen(onMemos: () -> Unit, onCapture: () -> Unit, vm: TodayViewModel =
         androidx.compose.animation.AnimatedContent(targetState = log, label = "receiptTransition") { showingLog ->
             LazyColumn(
                 state = if (showingLog) logScroll else agendaScroll,
-                contentPadding = PaddingValues(start = 18.dp, end = 18.dp, bottom = bottom + 20.dp),
+                contentPadding = PaddingValues(start = if (htmlLight) 19.dp else 18.dp,
+                    end = if (htmlLight) 19.dp else 18.dp, bottom = bottom + 20.dp),
             ) {
                 item {
-                    Column(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 18.dp)) {
+                    if (htmlLight && !showingLog) {
+                        LightTodayActions(stamp, taskCount, replyCount, worthReading, rows.size,
+                            onMemos = onMemos, onAdd = { adding = true }, onReceipts = { log = true })
+                    } else Column(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 18.dp)) {
                         Text(if (showingLog) "收录明细" else stamp, color = colors.onSurfaceVariant,
                             style = MaterialTheme.typography.labelLarge)
                         Spacer(Modifier.height(10.dp))
@@ -196,18 +205,18 @@ fun TodayScreen(onMemos: () -> Unit, onCapture: () -> Unit, vm: TodayViewModel =
                                 style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(vertical = 18.dp))
                         }
                     } else {
-                        item("agenda-lead-title") { AgendaHeading("先做这一件") }
+                        if (!htmlLight) item("agenda-lead-title") { AgendaHeading("先做这一件") }
                         agendaRows(listOf(sections.lead), hero = true)
                     }
                     if (sections.next.isNotEmpty()) {
-                        item("agenda-next-title") { AgendaHeading("接下来") }
+                        if (!htmlLight) item("agenda-next-title") { AgendaHeading("接下来") }
                         agendaRows(sections.next, hero = false)
                     }
                     for (group in sections.remaining) {
                         item("agenda-section-" + group.title) { AgendaHeading(group.title, group.items.size) }
                         agendaRows(group.items, hero = false)
                     }
-                    item("agenda-receipts") {
+                    if (!htmlLight) item("agenda-receipts") {
                         LiquidTextButton(onClick = { log = true }, modifier = Modifier.padding(top = 20.dp)) {
                             Text("查看收录 · ${rows.size}")
                             Icon(Icons.Outlined.ChevronRight, null, Modifier.size(18.dp))
@@ -223,6 +232,47 @@ fun TodayScreen(onMemos: () -> Unit, onCapture: () -> Unit, vm: TodayViewModel =
             }
         }
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = bottom))
+    }
+}
+
+@Composable
+private fun LightTodayActions(
+    stamp: String, tasks: Int, replies: Int, reading: Int, receipts: Int,
+    onMemos: () -> Unit, onAdd: () -> Unit, onReceipts: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 8.dp)) {
+        val fontScale = LocalDensity.current.fontScale
+        val stack = maxWidth < 300.dp || fontScale >= 1.3f
+        val size = if (maxWidth <= 345.dp && fontScale < 1.25f) 12.sp else 14.sp
+        val actions: @Composable () -> Unit = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                LiquidTextButton(onClick = onMemos, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 5.dp)) {
+                    Text("全部备忘", fontSize = size)
+                    Icon(Icons.Outlined.ChevronRight, null, Modifier.size(15.dp))
+                }
+                LiquidIconButton(onClick = onAdd) {
+                    Icon(Icons.Outlined.Add, "添加待办", tint = colors.primary, modifier = Modifier.size(22.dp))
+                }
+            }
+        }
+        val counter = "待办 $tasks　待回复 $replies　值得看 $reading"
+        Column {
+            if (stack) {
+                Text(stamp, color = colors.onSurfaceVariant, fontSize = size)
+                actions()
+            } else Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(stamp, Modifier.weight(1f), color = colors.onSurfaceVariant, fontSize = size)
+                actions()
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(counter, Modifier.weight(1f), color = colors.onSurfaceVariant, fontSize = size)
+                LiquidTextButton(onClick = onReceipts, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+                    Text("收录 $receipts", fontSize = size)
+                    Icon(Icons.Outlined.ChevronRight, null, Modifier.size(15.dp))
+                }
+            }
+        }
     }
 }
 
@@ -256,20 +306,25 @@ private fun AgendaRow(item: AgendaItem, lead: Boolean, now: Long, modifier: Modi
         note?.kind == Attention.Kind.REPLY -> colors.primary
         else -> colors.onSurfaceVariant
     }
-    val surface = if (lead) Modifier.clip(RoundedCornerShape(26.dp))
-        .background(Brush.linearGradient(listOf(accent.copy(alpha = 0.16f), colors.surfaceContainerLow)))
-        else Modifier
+    val surface = if (lead) Modifier.clip(RoundedCornerShape(26.dp)).then(
+        if (dark) Modifier.background(Brush.linearGradient(listOf(accent.copy(alpha = 0.16f), colors.surfaceContainerLow)))
+        else Modifier.background(colors.surfaceContainerLow),
+    ) else Modifier
     Row(modifier.fillMaxWidth().then(surface).clickable {
         if (source != null) onSource(source) else onMemos()
     }.padding(start = if (lead) 20.dp else 2.dp, end = if (lead) 8.dp else 0.dp,
-        top = if (lead) 22.dp else 16.dp, bottom = if (lead) 22.dp else 16.dp),
+        top = if (lead) if (dark) 22.dp else 20.dp else if (dark) 16.dp else 12.dp,
+        bottom = if (lead) if (dark) 22.dp else 20.dp else if (dark) 16.dp else 12.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(label, color = accent, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-            Spacer(Modifier.height(7.dp))
+            Spacer(Modifier.height(if (dark) 7.dp else 4.dp))
             Text(task?.text ?: note?.message?.content.orEmpty(),
-                style = if (lead) MaterialTheme.typography.titleLarge else MaterialTheme.typography.bodyLarge,
-                fontWeight = if (lead) FontWeight.Bold else FontWeight.Medium,
+                style = if (dark) {
+                    if (lead) MaterialTheme.typography.titleLarge else MaterialTheme.typography.bodyLarge
+                } else MaterialTheme.typography.bodyLarge.copy(fontSize = if (lead) 22.sp else 17.sp,
+                    lineHeight = if (lead) 28.sp else 24.sp),
+                fontWeight = if (lead) if (dark) FontWeight.Bold else FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = if (lead) 4 else 2, overflow = TextOverflow.Ellipsis)
             if (task != null) {
                 Text(if (com.infoagent.ui.memos.isAiMemo(task.origin)) "AI 根据消息整理" else "手动待办",
@@ -279,10 +334,13 @@ private fun AgendaRow(item: AgendaItem, lead: Boolean, now: Long, modifier: Modi
             if (source != null) {
                 val origin = note?.message?.let { if (it.source == "paste") "粘贴" else if (it.appSource == "qq") "QQ" else "微信" }
                     ?: task?.sourceConv?.takeIf { it.isNotBlank() } ?: "消息"
-                LiquidTextButton(onClick = { onSource(source) }, modifier = Modifier.padding(top = 6.dp)) { Text("$origin · 查看原话") }
+                if (dark) LiquidTextButton(onClick = { onSource(source) }, modifier = Modifier.padding(top = 6.dp)) {
+                    Text("$origin · 查看原话")
+                } else Text("$origin · 查看原话", style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
             }
         }
-        if (lead) {
+        if (lead && dark) {
             LiquidTextButton(onClick = onDone) { Text(if (task == null) "已处理" else "完成") }
         } else LiquidIconButton(onClick = onDone) {
             Icon(Icons.Outlined.CheckCircleOutline, if (task == null) "标为已处理" else "完成待办",

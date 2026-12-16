@@ -28,6 +28,7 @@ import com.infoagent.ui.theme.InfoAgentTheme
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -88,5 +89,32 @@ class WorkspaceFlowUiTest {
         compose.onNodeWithText("备份与回收站").assertIsDisplayed()
         compose.onNodeWithContentDescription("返回").performClick()
         compose.onNodeWithTag("liquid-dock").assertIsDisplayed()
+    }
+    @Test fun lightTodayShowsCompactActionsAndRankedLeadOnTheRealHost() {
+        val db = InfoAgentDatabase.get(compose.activity.applicationContext)
+        val day = DayBoundary.today()
+        val now = System.currentTimeMillis()
+        runBlocking {
+            db.memoDao().insert(MemoItemEntity(kind = "TEMP", text = "光色样例首项", sortOrder = 1,
+                cycleDate = day, assignedTime = now + 5 * 60_000, createdAt = now, updatedAt = now))
+            db.memoDao().insert(MemoItemEntity(kind = "TEMP", text = "光色样例次项", sortOrder = 2,
+                cycleDate = day, createdAt = now, updatedAt = now))
+        }
+        compose.setContent {
+            InfoAgentTheme(darkTheme = false) {
+                CompositionLocalProvider(LocalMemoEditorHost provides { _, editor ->
+                    Box(Modifier.fillMaxSize().zIndex(1f)) { editor() }
+                }) { AppNavHost() }
+            }
+        }
+        waitFor("光色样例首项")
+        compose.onNodeWithText("全部备忘").assertIsDisplayed()
+        compose.onNodeWithText("收录 0").assertIsDisplayed()
+        val lead = compose.onNodeWithText("光色样例首项").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val next = compose.onNodeWithText("光色样例次项").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertTrue(lead.top < next.top)
+        compose.onNodeWithContentDescription("添加待办").performClick()
+        waitFor("添加今日待办")
+        compose.onNodeWithText("取消").performClick()
     }
 }
