@@ -152,15 +152,17 @@ class AutoMemoPipeline(
             return Outcome.Failed(reason)
         }
 
+        val zone = DayBoundary.zone
+        val requestNow = clock()
         val lines = messages.map { m ->
             // 给“明天下午”提供消息当天的日期和时区，避免跨天处理时按调用时间猜测。
-            val sent = java.time.Instant.ofEpochMilli(m.ts).atZone(DayBoundary.zone)
+            val sent = java.time.Instant.ofEpochMilli(m.ts).atZone(zone)
                 .toOffsetDateTime().withSecond(0).withNano(0)
             "[#${m.id}] $sent ${JSONObject.quote(m.sender.ifEmpty { m.peerName })}: " +
                 "${JSONObject.quote(m.content.take(160))}（${JSONObject.quote(m.peerName)}）"
         }
         val prompt = listOf(
-            ChatMessage("system", Prompts.autoMemoSystem(dateProvider())),
+            ChatMessage("system", Prompts.autoMemoSystem(dateProvider(), zone, requestNow)),
             ChatMessage("user", Prompts.autoMemoUserPrompt(lines)),
         )
 
@@ -208,7 +210,7 @@ class AutoMemoPipeline(
             is SafeParser.Result.Failed -> fail(parsed.reason, "parse")
             is SafeParser.Result.Ok -> {
                 val created = db.withTransaction {
-                    val inserted = insertItems(parsed.value, messages)
+                    val inserted = insertItems(parsed.value, messages, zone)
                     db.agentDao().updateJob(
                         jobId,
                         "DONE",
@@ -291,12 +293,15 @@ class AutoMemoPipeline(
         if (cursor >= end) return null
         // 时间下限：宁可漏整理几天前的消息，也不要把无法执行的历史待办塞进列表。
         // SQL 直接过滤旧消息，游标仍按页推进，超出窗口的内容不会被送出。
-        val sinceTs = clock() - SCAN_WINDOW_DAYS * 24L * 60 * 60 * 1000
+        val now = clock()
+        val zone = DayBoundary.zone
+        val sinceTs = now - SCAN_WINDOW_DAYS * 24L * 60 * 60 * 1000
         val candidates = ArrayList<WechatMessageEntity>(limit)
         while (cursor < end) {
             val page = db.messageDao().autoMemoCandidates(cursor, end, sinceTs, PAGE_SIZE)
             for (message in page) {
-                if (!com.infoagent.capture.Attention.canSummarize(message)) continue
+                if (message.ts > now || !com.infoagent.capture.Attention.canSummarize(message)) continue
+                if (evidenceFor(message, now, zone) == null) continue
                 candidates.add(message)
                 // 到达上限后不能跳到页尾，余下的有效消息还未发送。
                 if (candidates.size == limit) return Batch(candidates, message.id, start)
@@ -312,10 +317,11 @@ class AutoMemoPipeline(
     private suspend fun insertItems(
         items: List<AutoMemoItem>,
         messages: List<WechatMessageEntity>,
+        zone: java.time.ZoneId,
     ): InsertResult {
         if (items.isEmpty()) return InsertResult(emptyList(), 0)
         val today = dateProvider()
-        val todayStart = DayBoundary.dayRange(today)[0]
+        val now = clock()
         val sentIds = messages.mapTo(mutableSetOf()) { it.id }
         val live = db.messageDao().byIds(sentIds.toList()).associateBy { it.id }
         val muted = messages.map { it.peerId }.distinct().filter {
@@ -337,22 +343,28 @@ class AutoMemoPipeline(
         for (item in items) {
             val key = normalize(item.title)
             if (key.isBlank() || key in existingTitles) continue
-            val due = parseIso(item.due)
-            // 早于今天 00:00 的 due 说明这是过期事件：不建备忘，只计数便于排查。
-            if (due != null && due < todayStart) {
+            val cited = item.sourceMsgIds.distinct()
+            val sources = cited.mapNotNull { byId[it] }
+            val sourceMsg = sources.firstOrNull()
+            if (sourceMsg == null || sources.size != cited.size || sources.any {
+                    it.appSource != sourceMsg.appSource || it.peerId != sourceMsg.peerId
+                }) {
                 dropped++
                 continue
             }
-            val cited = item.sourceMsgIds.distinct().filter { it in sentIds }
-            val sources = cited.mapNotNull { byId[it] }
-            if (sources.size != cited.size) continue
-            val sourceMsg = sources.firstOrNull() ?: continue
-            val evidence = if (due == null || sources.any {
-                AutoMemoDueEvidence.isUncertain(it.content.take(160))
-            }) emptySet() else sources.flatMap {
-                AutoMemoDueEvidence.instants(it.content.take(160), it.ts, DayBoundary.zone)
-            }.toSet()
-            val groundedDue = due?.takeIf { evidence.singleOrNull() == it }
+            val checks = sources.map { evidenceFor(it, now, zone) }
+            val dates = checks.filterNotNull().flatMap { it.instants }.toSet()
+            val due = parseIso(item.due)
+            val groundedDue = dates.singleOrNull()
+            // A model can't salvage an expired/ambiguous source by returning null or a new date.
+            // Undated same-day actions are fine; they cannot gain a guessed time, even in the title.
+            if (checks.any { it == null } ||
+                (dates.isEmpty() && (item.due != null || AutoMemoDueEvidence.mentionsTime(item.title))) ||
+                (dates.isNotEmpty() && (groundedDue == null || groundedDue <= now || due != groundedDue))
+            ) {
+                dropped++
+                continue
+            }
             val memoId = db.memoDao().insert(
                 MemoItemEntity(
                     kind = "TEMP",
@@ -377,12 +389,28 @@ class AutoMemoPipeline(
         return InsertResult(ids, dropped)
     }
 
+    private data class TimingEvidence(val instants: Set<Long>)
+
+    private fun evidenceFor(message: WechatMessageEntity, now: Long, zone: java.time.ZoneId): TimingEvidence? {
+        val text = message.content
+        if (message.ts <= 0L || message.ts > now || AutoMemoDueEvidence.isReplay(text) ||
+            AutoMemoDueEvidence.isUncertain(text)
+        ) return null
+        val sameDay = java.time.Instant.ofEpochMilli(message.ts).atZone(zone).toLocalDate() ==
+            java.time.Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+        val displayed = text.take(160)
+        val dates = AutoMemoDueEvidence.instants(displayed, message.ts, zone, allowRelative = sameDay)
+        // Don't interpret a trailing old date that the model never saw as an untimed current action.
+        if (text.length > displayed.length && AutoMemoDueEvidence.mentionsTime(text.drop(displayed.length))) return null
+        if (dates.isNotEmpty()) return TimingEvidence(dates).takeIf { dates.size == 1 && dates.single() > now }
+        return TimingEvidence(emptySet()).takeIf { sameDay && !AutoMemoDueEvidence.mentionsTime(text) }
+    }
+
     private fun normalize(text: String): String = text.lowercase().replace(TITLE_PUNCTUATION, "")
 
     private fun parseIso(text: String?): Long? {
         if (text.isNullOrBlank()) return null
         return runCatching { java.time.OffsetDateTime.parse(text).toInstant().toEpochMilli() }
-            .recoverCatching { java.time.LocalDateTime.parse(text).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli() }
             .getOrNull()
     }
 }

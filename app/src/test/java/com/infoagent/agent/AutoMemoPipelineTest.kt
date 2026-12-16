@@ -55,23 +55,25 @@ class AutoMemoPipelineTest {
         if (::db.isInitialized) db.close()
     }
 
+    private val fixtureNow = java.time.LocalDateTime.parse("2026-11-04T12:00:00")
+        .atZone(DayBoundary.zone).toInstant().toEpochMilli()
+
     private fun pipeline(client: AgentClient, date: String = "2026-11-04") = AutoMemoPipeline(
         db = db,
         client = client,
         configProvider = { ApiConfig("https://example.com", apiKey = "sk-test", model = "deepseek-chat") },
-        clock = { 1_791_000_000_000L },
+        clock = { fixtureNow },
         dateProvider = { date },
     )
 
     private suspend fun seedTwoMessages() {
         val repo = MessageRepository(db)
-        val base = 1_791_000_000_000L
+        val base = fixtureNow
         repo.ingest(IncomingMessage("wechat", "王总", "王总", "王总", "IN", "text", "2026-11-05T15:00:00+08:00 开会，记得带合同", base - 60_000))
         repo.ingest(IncomingMessage("wechat", "家人群", "家人群", "妈妈", "IN", "text", "周末回家吃饭", base - 30_000, isGroup = true))
     }
 
-    private suspend fun message(key: String, text: String, peer: String = "课程群", type: String = "text"): Long {
-        val ts = 1_791_000_000_000L
+    private suspend fun message(key: String, text: String, peer: String = "课程群", type: String = "text", ts: Long = fixtureNow): Long {
         return db.messageDao().insert(
             WechatMessageEntity(
                 peerId = peer, peerName = peer, direction = "IN", msgType = type, content = text,
@@ -91,10 +93,10 @@ class AutoMemoPipelineTest {
             db.messageDao().updateRecalled(message("recalled", "已撤回的消息"), 1)
             repeat(135) { message("noise-$it", "领取红包 $it") }
         }
-        val first = message("a", "明天交作业")
+        val first = message("a", "请交作业")
         message("media", "[图片]")
-        val second = message("b", "下午领仪器")
-        val third = message("c", "晚上还书")
+        val second = message("b", "请领取仪器")
+        val third = message("c", "请归还图书")
         val client = FakeClient("""{"items":[],"skip":true}""")
         pipeline(client).run(batchLimit = 2)
         assertEquals(1, client.calls)
@@ -139,7 +141,7 @@ class AutoMemoPipelineTest {
     @Test
     fun `写入来源失败时不会留下残缺的备忘或跳过原消息`() = runBlocking {
         db = InfoAgentDatabase.build(context, "automemo-atomic.db")
-        val id = message("a", "明天交作业")
+        val id = message("a", "请交作业")
         val client = FakeClient("""{"items":[{"title":"交作业","source_msg_ids":[$id]}]}""")
         val sql = db.openHelper.writableDatabase
         sql.execSQL("CREATE TRIGGER fail_source BEFORE INSERT ON memo_source BEGIN SELECT RAISE(ABORT, 'test'); END")
@@ -185,9 +187,9 @@ class AutoMemoPipelineTest {
     @Test
     fun `整理期间新消息留到下批且只关联本批有效来源`() = runBlocking {
         db = InfoAgentDatabase.build(context, "automemo-snapshot.db")
-        val a = message("a", "明天下午三点\n交作业")
+        val a = message("a", "请\n交作业")
         val b = message("b", "地点在办公室")
-        val client = FakeClient("""{"items":[{"title":"去办公室交作业","source_msg_ids":[999,$a,$a,$b]}]}""")
+        val client = FakeClient("""{"items":[{"title":"去办公室交作业","source_msg_ids":[$a,$a,$b]}]}""")
         client.beforeReply = { message("new", "领取测量仪器") }
         assertTrue(pipeline(client).run() is AutoMemoPipeline.Outcome.Created)
         val memo = db.memoDao().list("2026-11-04", "TEMP").single()
@@ -195,8 +197,8 @@ class AutoMemoPipelineTest {
         assertEquals("课程群", memo.sourceConv)
         assertEquals(listOf(a, b), db.memoDao().sourcesOfMemo(memo.id).map { it.msgId })
         assertEquals(b, db.agentDao().autoMemoProgress())
-        assertTrue(DayBoundary.dayOf(1_791_000_000_000L) in client.prompts.single())
-        assertTrue("明天下午三点\\n交作业" in client.prompts.single())
+        assertTrue(DayBoundary.dayOf(fixtureNow) in client.prompts.single())
+        assertTrue("请\\n交作业" in client.prompts.single())
         val next = FakeClient("""{"items":[]}""")
         pipeline(next).run()
         assertTrue("领取测量仪器" in next.prompts.single())
@@ -368,7 +370,7 @@ class AutoMemoPipelineTest {
     @Test
     fun `六十天前的消息不送模型且游标推进`() = runBlocking {
         db = InfoAgentDatabase.build(context, "automemo-window.db")
-        val base = 1_791_000_000_000L
+        val base = fixtureNow
         val old = messageAt("old", "明天下午三点开会", base - 60L * 24 * 60 * 60 * 1000)
         val client = FakeClient("""{"items":[]}""")
         assertEquals(AutoMemoPipeline.Outcome.Nothing, pipeline(client).run())
@@ -379,7 +381,7 @@ class AutoMemoPipelineTest {
     @Test
     fun `旧消息与近期消息混合时只送近期的`() = runBlocking {
         db = InfoAgentDatabase.build(context, "automemo-window-mix.db")
-        val base = 1_791_000_000_000L
+        val base = fixtureNow
         val old = messageAt("old", "上周的旧事", base - 30L * 24 * 60 * 60 * 1000)
         val fresh = messageAt("fresh", "明天下午三点开会", base - 60_000L)
         val client = FakeClient("""{"items":[]}""")
@@ -420,7 +422,8 @@ class AutoMemoPipelineTest {
         val system = client.systemPrompts.single()
         assertTrue("必须告诉模型今天是哪天", "今天是 2026-11-04" in system)
         assertTrue("相对时间要换算", "明天" in system)
-        assertTrue("不允许输出过去的 due", "早于今天" in system)
+        assertTrue("不允许把过期项改为无日期", "过去、转发" in system)
+        assertTrue(DayBoundary.zone.id in system)
     }
 
     @Test
@@ -491,7 +494,7 @@ class AutoMemoPipelineTest {
         assertTrue(db.memoDao().list("2026-11-04", "TEMP").isEmpty())
     }
     @Test
-    fun exactRelativeDeadlineSurvivesButGuessedAndConflictingTimesStayUnset() = runBlocking {
+    fun exactRelativeDeadlineSurvivesButGuessedAndConflictingItemsAreNotCreated() = runBlocking {
         db = InfoAgentDatabase.build(context, "automemo-grounded-due.db")
         val zone = DayBoundary.zone
         val now = java.time.LocalDateTime.parse("2026-11-04T12:00:00").atZone(zone)
@@ -514,8 +517,7 @@ class AutoMemoPipelineTest {
         assertTrue(run.run() is AutoMemoPipeline.Outcome.Created)
         val tasks = db.memoDao().list("2026-11-04", "TEMP").associateBy { it.text }
         assertEquals(due.toInstant().toEpochMilli(), tasks.getValue("交作业").assignedTime)
-        assertEquals(null, tasks.getValue("寄合同").assignedTime)
-        assertEquals(null, tasks.getValue("带仪器").assignedTime)
+        assertEquals(setOf("交作业"), tasks.keys)
         assertEquals(1, db.memoDao().sourcesOfMemo(tasks.getValue("交作业").id).size)
         assertEquals(exact, tasks.getValue("交作业").sourceMsgId)
         assertEquals(AutoMemoPipeline.Outcome.Nothing, run.run())
@@ -527,8 +529,8 @@ class AutoMemoPipelineTest {
         db = InfoAgentDatabase.build(context, "automemo-revalidate.db")
         db.messageDao().upsertConversation(ConversationEntity("已静音", muted = 1))
         message("mute-before", "排除暗号", "已静音")
-        val mute = message("mute-after", "明天交作业", "稍后静音")
-        val recalled = message("recall-after", "明天还仪器", "稍后撤回")
+        val mute = message("mute-after", "请交作业", "稍后静音")
+        val recalled = message("recall-after", "请还仪器", "稍后撤回")
         val client = FakeClient("""{"items":[
             {"title":"交作业","source_msg_ids":[$mute]},
             {"title":"还仪器","source_msg_ids":[$recalled]}
@@ -543,7 +545,30 @@ class AutoMemoPipelineTest {
         assertTrue(db.memoDao().list("2026-11-04", "TEMP").isEmpty())
     }
 
+    @Test
+    fun staleAndForwardedChronologyNeverReachModelWhileExplicitCurrentActionCreatesMemo() = runBlocking {
+        db = InfoAgentDatabase.build(context, "automemo-chronology.db")
+        val ids = listOf(
+            messageAt("old-undated", "请把表格发给我", fixtureNow - 86_400_000),
+            messageAt("old-relative", "明天下午三点请交记录", fixtureNow - 86_400_000),
+            message("forward", "转发聊天记录：明天下午三点请交稿"),
+            message("same-day-past", "今天上午十点提交报告"),
+            message("old-explicit", "2026-09-01T10:00:00+08:00 集合"),
+            message("unresolved", "改天带工具"),
+            message("future-record", "请归档", ts = fixtureNow + 60_000),
+        )
+        val good = message("clear", "请发测量原始记录")
+        val client = FakeClient("""{"items":[
+            {"title":"跨批引用","source_msg_ids":[$good,${ids.first()}]},
+            {"title":"明天发记录","source_msg_ids":[$good]},
+            {"title":"发送测量记录","source_msg_ids":[$good]}
+        ]}""")
+        assertTrue(pipeline(client).run() is AutoMemoPipeline.Outcome.Created)
+        assertTrue(ids.none { "[#$it]" in client.prompts.single() })
+        val memo = db.memoDao().list("2026-11-04", "TEMP").single()
+        assertEquals("发送测量记录", memo.text)
+        assertEquals(null, memo.assignedTime)
+        assertEquals("AI", memo.origin)
+        assertEquals(good, db.memoDao().sourcesOfMemo(memo.id).single().msgId)
+    }
 }
-
-
-

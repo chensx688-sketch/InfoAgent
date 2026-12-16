@@ -10,14 +10,22 @@ internal object AutoMemoDueEvidence {
     private val relative = Regex("""(今天|明天|后天)\s*(上午|下午|晚上|中午|凌晨)?\s*(?:([01]?\d|2[0-3])[:：]([0-5]\d)|([0-9]{1,2}|[一二两三四五六七八九十]{1,3})点(半|[0-5]?\d分)?)(?![\d分刻点:：半一二两三四五六七八九十])""")
     private val uncertain = Regex("""大概|左右|可能|暂定|改到|改为|改成|不是|不确定|或者|择一|待定|点多|推迟|提前|取消|预计""")
 
+    private val dateOrTime = Regex("""\d{4}[-/年]\d|\d{1,2}(?:[/-]\d{1,2}|月\d)|\d{1,2}[:：]\d{2}|[\d一二两三四五六七八九十]+点(?:半|钟|[\d分]|\b)?|今天|今日|明天|后天|昨天|前天|周末|下周|上周|这周|本周|[周星期][一二三四五六日天]|月底|下月|本月|上月|日期|截止|今晚|今早|上午|下午|中午|凌晨|晚上|一会儿|小时后|天后|有空|改天|稍后""")
+    private val untrustedChronology = Regex("""聊天记录|转发|补发|转述|转录|截图|旧消息|历史消息|消息回放""")
+
+    fun mentionsTime(text: String): Boolean = dateOrTime.containsMatchIn(text)
+
+    fun isReplay(text: String): Boolean = untrustedChronology.containsMatchIn(text)
+
     fun isUncertain(text: String): Boolean = uncertain.containsMatchIn(text)
 
-    fun instants(text: String, sentAt: Long, zone: ZoneId): Set<Long> {
+    fun instants(text: String, sentAt: Long, zone: ZoneId, allowRelative: Boolean = true): Set<Long> {
         if (uncertain.containsMatchIn(text)) return emptySet()
         val day = Instant.ofEpochMilli(sentAt).atZone(zone).toLocalDate()
         val result = iso.findAll(text).mapNotNull {
             runCatching { OffsetDateTime.parse(it.value).toInstant().toEpochMilli() }.getOrNull()
         }.toMutableSet()
+        if (!allowRelative) return result
         for (match in relative.findAll(text)) {
             val (date, period, hh, mm, hourText, minuteText) = match.destructured
             val hour = if (hh.isNotEmpty()) hh.toInt() else

@@ -58,22 +58,28 @@ $UNTRUSTED_RULE"""
      * 自动整理的日期锚点：模型看不到系统时间，只给消息时间就会把「明天」算成消息那天。
      * 这里注入今天（与简报同用 DayBoundary 时区），并要求绝不输出早于今天的 due。
      */
-    fun autoMemoSystem(today: String): String {
+    fun autoMemoSystem(
+        today: String,
+        zone: java.time.ZoneId = java.time.ZoneId.systemDefault(),
+        now: Long = System.currentTimeMillis(),
+    ): String {
         val weekday = runCatching {
             val d = java.time.LocalDate.parse(today)
             listOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")[d.dayOfWeek.value - 1]
         }.getOrNull().orEmpty()
         val dayText = if (weekday.isBlank()) today else "$today（$weekday）"
-        return "今天是 $dayText，时区 Asia/Shanghai。" +
-            "所有相对时间（明天/后天/下周一）都以此日期换算，due 必须是绝对时间；" +
-            "换算后早于今天的 due 一律填 null，不要输出过去的日期。\n$AUTO_MEMO_SYSTEM"
+        val current = java.time.Instant.ofEpochMilli(now).atZone(zone).toOffsetDateTime()
+        return "今天是 $dayText，设备时区 ${zone.id}，处理时刻 $current。" +
+            "每行时间是通知记录时刻，不保证是原始发送时刻。相对时间（明天/后天）只可按该条消息日期理解，不能按处理时刻重算。" +
+            "过去、转发、模糊或时间证据矛盾的事项整条跳过。明确且当日的无时间行动才填 null；" +
+            "有明确未来时间仅输出带时区偏移的 ISO8601，不猜、不改写。\n$AUTO_MEMO_SYSTEM"
     }
 
     const val AUTO_MEMO_SYSTEM = """你从微信/QQ 通知里抽取「需要用户行动的事项」，输出 JSON：
 {"items":[{"title":"不超过 60 字的事项","due":null 或 "ISO8601 时间","urgency":"normal|urgent","source_msg_ids":[消息编号整数]}],"skip":false}
 规则：
 - 只抽取明确需要用户去做/记住的事（约时间、要交东西、要回复、要带东西、要付钱）；纯闲聊、广告、表情不要。
-- due 只在消息里有明确时间时才填（如「明天下午三点」→ 计算成 ISO8601），否则 null。
+- 有明确时间的行动才填 due（如「明天下午三点」→ 带偏移 ISO8601）；只有当日明确且原话没有任何时间限制的行动才能填 null。
 - source_msg_ids 填这条事项依据的消息编号（消息行里 [#123] 的 123）。
 - 没有任何事项时返回 {"items":[],"skip":true}。只输出 JSON。
 $UNTRUSTED_RULE"""
@@ -156,7 +162,7 @@ object ExternalBlock {
     }
 
     fun autoMemoUserPrompt(messageLines: List<String>): String = buildString {
-        appendLine("候选消息（每行：[#id] 时间 发送者: 内容（会话））：")
+        appendLine("新候选消息（每行：[#id] 通知记录时间 发送者: 内容（会话））：")
         messageLines.forEach { appendLine(it) }
         appendLine("请输出 JSON。")
     }
