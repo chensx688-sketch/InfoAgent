@@ -79,7 +79,7 @@ class TodayReceiptsRoomTest {
             assertEquals(Attention.Kind.NORMAL, byId[weak]?.kind)
             assertEquals(Attention.Kind.IMPORTANT, byId[strong]?.kind)
             assertEquals(Attention.Kind.REPLY, byId[direct]?.kind)
-            assertEquals(Attention.Kind.REPLY, byId[mentioned]?.kind)
+            assertEquals(Attention.Kind.NORMAL, byId[mentioned]?.kind)
             assertEquals(Attention.Kind.NORMAL, byId[fakeMention]?.kind)
             assertEquals(Attention.Kind.NORMAL, byId[groupQuestion]?.kind)
             assertEquals(Attention.Kind.IMPORTANT, byId[starred]?.kind)
@@ -93,7 +93,7 @@ class TodayReceiptsRoomTest {
                 cycleDate = "2026-10-03", createdAt = now, updatedAt = now,
             )
             val agenda = TodayAgenda.rank(guarded, listOf(manual), now)
-            assertEquals(setOf(strong, direct, mentioned, starred), agenda.filterIsInstance<AgendaItem.Note>().map { it.receipt.message.id }.toSet())
+            assertEquals(setOf(strong, direct, starred), agenda.filterIsInstance<AgendaItem.Note>().map { it.receipt.message.id }.toSet())
             assertEquals(manual.id, agenda.filterIsInstance<AgendaItem.Task>().single().memo.id)
             assertTrue(db.ftsStore.search("食堂").contains(low))
             assertTrue(db.ftsStore.search("上次考试").contains(weak))

@@ -35,12 +35,12 @@ class NotificationRelevanceTest {
         assertEquals(NotificationRelevance.Kind.LOCAL_ONLY, NotificationRelevance.evaluate(direct.copy(peerName = "宿舍聊天群"), false))
     }
 
-    @Test fun addressHintMustUnambiguouslyStartTheActualNotificationText() {
+    @Test fun evenALeadingGroupAddressHintCanBeTypedByASenderAndStaysLocal() {
         val addressed = message("[有人@我] 麻烦你今晚九点前确认实训表").copy(appSource = "qq")
         val kind = NotificationRelevance.evaluate(addressed, true)
-        assertEquals(NotificationRelevance.Kind.GROUP_ADDRESS_ASK, kind)
-        assertTrue(kind.scheduledEligible)
-        assertTrue(kind.autoMemoEligible)
+        assertEquals(NotificationRelevance.Kind.LOCAL_ONLY, kind)
+        assertFalse(kind.scheduledEligible)
+        assertFalse(kind.autoMemoEligible)
         for (txt in listOf("@任意昵称 请确认报名表", "据说 [有人@我] 麻烦你确认实训表",
             "[有人@我] @阿杰 请确认实训表", "[有人@我] 好的", "[有人@我] 「请今晚确认表格」",
             "[有人@我] 请你问他明天是否提交，后面不用你管")) {

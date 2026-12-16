@@ -521,8 +521,8 @@ class SlicePipelineTest {
         assertEquals("OK", scheduled.state)
         assertEquals(1, client.calls)
         val prompt = client.lastUserPrompt
-        for (included in listOf(direct, notice, selfMention)) assertTrue("Missing: $included", included in prompt)
-        for (excluded in listOf(muted, ignored, focusedNoise, thirdParty, "有人能帮我看一下吗")) {
+        for (included in listOf(direct, notice)) assertTrue("Missing: $included", included in prompt)
+        for (excluded in listOf(muted, ignored, focusedNoise, thirdParty, selfMention, "有人能帮我看一下吗")) {
             assertTrue("Unexpected scheduled brief material: $excluded", excluded !in prompt)
         }
         val id = dao.messagesBetween(now - 60_000, now + 1).single { it.content == thirdParty }.id

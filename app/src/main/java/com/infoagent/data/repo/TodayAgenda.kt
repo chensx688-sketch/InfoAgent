@@ -49,10 +49,8 @@ object TodayAgenda {
                 // A deliberate star is a local user action; it doesn't authorize model input.
                 msg.flagged != 0L -> Attention.Kind.IMPORTANT
                 else -> when (NotificationRelevance.evaluate(msg, group)) {
-                    NotificationRelevance.Kind.DIRECT_ASK,
-                    NotificationRelevance.Kind.GROUP_ADDRESS_ASK -> Attention.Kind.REPLY
+                    NotificationRelevance.Kind.DIRECT_ASK -> Attention.Kind.REPLY
                     NotificationRelevance.Kind.DIRECT_UPDATE,
-                    NotificationRelevance.Kind.GROUP_ADDRESS_UPDATE,
                     NotificationRelevance.Kind.GROUP_NOTICE -> Attention.Kind.IMPORTANT
                     NotificationRelevance.Kind.LOCAL_ONLY -> when (historyKind) {
                         Attention.Kind.AD, Attention.Kind.QUIET -> historyKind

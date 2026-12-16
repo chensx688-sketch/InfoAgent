@@ -6,8 +6,7 @@ import com.infoagent.data.util.MessageSanitizer
 /** Local positive-evidence fence for optional automatic surfaces, never for storage or manual input. */
 object NotificationRelevance {
     enum class Kind(val autoMemoEligible: Boolean) {
-        LOCAL_ONLY(false), DIRECT_ASK(true), DIRECT_UPDATE(true),
-        GROUP_ADDRESS_ASK(true), GROUP_ADDRESS_UPDATE(false), GROUP_NOTICE(false);
+        LOCAL_ONLY(false), DIRECT_ASK(true), DIRECT_UPDATE(true), GROUP_NOTICE(false);
 
         val scheduledEligible: Boolean get() = this != LOCAL_ONLY
         val priorityEligible: Boolean get() = scheduledEligible
@@ -17,7 +16,6 @@ object NotificationRelevance {
         """^(?:>|[「『“]|(?:\[|【)?(?:转发(?:的?消息)?|引用|聊天记录|合并转发|回复\s*[^\s：:]{1,20})(?:\]|】|[：:]|$))""",
     )
     private val quoteBoundary = Regex("""\n\s*(?:>|[「『“]|(?:引用|转发|回复原文)[：:])""")
-    private val mentionMarker = Regex("""^(?:\[(?:有人)?[@＠]我]|【(?:有人)?[@＠]我】)[\s：:]*""")
     private val allMarker = Regex(
         """^(?:[@＠](?:所有人|全体成员)(?=[\s：:，,]|$)|\[@(?:所有人|全体成员)]|【(?:群公告|全员通知|全体通知)】|\[(?:群公告|全员通知|全体通知)]|(?:群公告|全员通知|全体通知)[：:])[\s：:，,]*""",
     )
@@ -68,10 +66,9 @@ object NotificationRelevance {
         val groupLike = group || message.sender == MessageSanitizer.UNKNOWN_SENDER ||
             groupTitle.containsMatchIn(message.peerName) ||
             (message.peerName.isNotBlank() && message.sender.isNotBlank() && message.peerName != message.sender)
-        val selfMarker = mentionMarker.find(raw)
         val groupMarker = allMarker.find(raw)
-        if (!groupLike && (selfMarker != null || groupMarker != null)) return Kind.LOCAL_ONLY
-        val body = (selfMarker ?: groupMarker)?.let { raw.substring(it.range.last + 1) }?.trim() ?: raw
+        if (!groupLike && groupMarker != null) return Kind.LOCAL_ONLY
+        val body = groupMarker?.let { raw.substring(it.range.last + 1) }?.trim() ?: raw
         val meaningful = body.length >= 4 && !NoiseFilter.isPlaceholder(body) && !NoiseFilter.isAck(body)
         if (!meaningful || leadingQuote.containsMatchIn(body) || addressedOthers.containsMatchIn(collectiveSubjects.replace(body, "")) ||
             socialOnly.containsMatchIn(body)) return Kind.LOCAL_ONLY
@@ -84,13 +81,8 @@ object NotificationRelevance {
             (explicitDate.containsMatchIn(body) || changed.containsMatchIn(body))
 
         if (groupLike) {
-            // No Android per-message @ target is provided. Accept only a leading, app-shaped
-            // self hint with substantive content, never a naked @nickname or quoted marker.
-            if (selfMarker != null) return when {
-                actionAsk -> Kind.GROUP_ADDRESS_ASK
-                substantiveUpdate -> Kind.GROUP_ADDRESS_UPDATE
-                else -> Kind.LOCAL_ONLY
-            }
+            // No trusted per-message target is stored. Text such as [有人@我] can also be
+            // typed by a sender; it is not proof of the recipient and stays local.
             if (groupMarker != null && substantiveUpdate) return Kind.GROUP_NOTICE
             return Kind.LOCAL_ONLY
         }

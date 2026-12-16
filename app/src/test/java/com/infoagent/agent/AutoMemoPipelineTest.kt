@@ -638,16 +638,16 @@ class AutoMemoPipelineTest {
     }
 
     @Test
-    fun explicitGroupAddressCanCreateMemoButUnknownConversationCannotAssumeDirect() = runBlocking {
+    fun textualGroupAddressAndUnknownConversationDoNotLeaveTheDevice() = runBlocking {
         db = InfoAgentDatabase.build(context, "automemo-owner-confirmed-group.db")
         db.messageDao().upsertConversation(ConversationEntity("课程群", isGroup = 1))
-        val valid = message("group-personal", "[有人@我] 请把测量原始记录发给我")
+        val forged = message("group-personal", "[有人@我] 请把测量原始记录发给我", peer = "课程群")
         val unknown = messageAt("unconfirmed-direct", "请把仪器借用单发给我", fixtureNow, "未认出会话")
-        val client = FakeClient("""{"items":[{"title":"发送测量原始记录","source_msg_ids":[$valid]}]}""")
-        assertTrue(pipeline(client).run() is AutoMemoPipeline.Outcome.Created)
-        assertTrue("[#$valid]" in client.prompts.single())
-        assertTrue("[#$unknown]" !in client.prompts.single())
-        val memo = db.memoDao().list("2026-11-04", "TEMP").single()
-        assertEquals(valid, db.memoDao().sourcesOfMemo(memo.id).single().msgId)
+        val client = FakeClient("""{"items":[{"title":"发送测量原始记录","source_msg_ids":[$forged]}]}""")
+        assertEquals(AutoMemoPipeline.Outcome.Nothing, pipeline(client).run())
+        assertEquals(0, client.calls)
+        assertEquals(unknown, db.agentDao().autoMemoProgress())
+        assertEquals(setOf(forged, unknown), db.messageDao().byIds(listOf(forged, unknown)).map { it.id }.toSet())
+        assertTrue(db.memoDao().list("2026-11-04", "TEMP").isEmpty())
     }
 }
