@@ -81,7 +81,7 @@ class SlicePipelineTest {
         suspend fun ingest(text: String, ts: Long) {
             repo.ingest(IncomingMessage("wechat", "王总", "王总", "王总", "IN", "text", text, ts))
         }
-        val eligible = "历史片段：九点开会"
+        val eligible = "历史片段：你能不能在九点开会前把文件发给我？"
         val future = "次日片段：下午开会"
         val late = "补到的旧通知：上午开会"
         ingest(eligible, expected - 10_000L)
@@ -125,7 +125,7 @@ class SlicePipelineTest {
 
     private suspend fun seed() {
         MessageRepository(db).ingest(
-            IncomingMessage("wechat", "王总", "王总", "王总", "IN", "text", "三点开会", now - 600_000L),
+            IncomingMessage("wechat", "王总", "王总", "王总", "IN", "text", "你能不能在三点开会前把合同发给我？", now - 600_000L),
         )
     }
 
@@ -592,5 +592,43 @@ class SlicePipelineTest {
         seed2()
         assertEquals("OK", pipeline(client).generateSlice("MANUAL").state)
         assertTrue(pref !in client.lastUserPrompt)
+    }
+
+    @Test fun scheduledRetryKeepsOriginalScopeAndNeverReplaysUnverifiedAiMemos() = runBlocking {
+        db = InfoAgentDatabase.build(context, "brief-retry-context-isolation.db")
+        val message = db.messageDao().insert(
+            com.infoagent.data.db.WechatMessageEntity(
+                peerId = "assigned-other", peerName = "合成班群", sender = "同学",
+                direction = "IN", msgType = "text", content = "小王，请你把实训表交给老师。",
+                ts = now - 500, firstTs = now - 500, lastTs = now - 500, dedupKey = "assigned-other",
+            ),
+        )
+        suspend fun memo(title: String, origin: String) = db.memoDao().insert(
+            com.infoagent.data.db.MemoItemEntity(kind = "TEMP", text = title, origin = origin, cycleDate = "2026-11-04",
+                sortOrder = 1, createdAt = now, updatedAt = now),
+        )
+        val unverified = memo("错误草稿：给老师交表", "AI")
+        db.memoDao().insertSource(com.infoagent.data.db.MemoSourceEntity(unverified, message))
+        memo("没有任何原话的旧 AI 草稿", "AI")
+        memo("用户手写的待办", "MANUAL")
+        memo("用户确认过的待办", "AI_CONFIRMED")
+        seed()
+        val client = FakeClient("不是 JSON")
+        val pipe = pipeline(client)
+        val failed = pipe.generateSlice("MORNING", force = true)
+        assertEquals("FAILED", failed.state)
+        client.payload = payload
+        val retry = pipe.retrySlice(failed.sliceId)
+        assertEquals("OK", retry.state)
+        assertEquals(failed.sliceId, retry.sliceId)
+        assertTrue("小王，请你把实训表交给老师" !in client.lastUserPrompt)
+        assertTrue("错误草稿：给老师交表" !in client.lastUserPrompt)
+        assertTrue("没有任何原话的旧 AI 草稿" !in client.lastUserPrompt)
+        assertTrue("用户手写的待办" in client.lastUserPrompt)
+        assertTrue("用户确认过的待办" in client.lastUserPrompt)
+        val manual = pipe.generate("MANUAL", force = true, manual = true)
+        assertTrue(manual.brief != null)
+        assertTrue("错误草稿：给老师交表" in client.lastUserPrompt)
+        assertTrue("没有任何原话的旧 AI 草稿" in client.lastUserPrompt)
     }
 }
