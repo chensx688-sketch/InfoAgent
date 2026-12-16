@@ -1,36 +1,21 @@
 package com.infoagent.ui.agent
 
-import com.infoagent.ui.design.liquidFinish
-import androidx.compose.foundation.background
-import androidx.compose.ui.draw.clip
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.ui.graphics.Color
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Tab
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.infoagent.ui.design.DockItem
+import com.infoagent.ui.design.DockTabPreview
+import com.infoagent.ui.design.FloatingGlassDock
+import com.infoagent.ui.design.rememberReduceMotion
+import com.infoagent.ui.nav.LocalWorkspacePaneActive
+import com.infoagent.ui.nav.WorkspaceDeck
 
 /** Agent 页（FR-07/08）：简报 / 记忆 / 设置 */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -73,52 +58,48 @@ fun AgentScreen(
         return
     }
 
+    val paneActive = LocalWorkspacePaneActive.current
+    val reduceMotion = rememberReduceMotion()
+    var preview by remember { mutableStateOf<Float?>(null) }
+    LaunchedEffect(tab, paneActive) { preview = null }
     Column(Modifier.fillMaxSize()) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
-                .clip(com.infoagent.ui.design.Radius.pill)
-                .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f))
-                .padding(4.dp).selectableGroup(),
-        ) {
-            listOf("简报", "记忆").forEachIndexed { i, label ->
-                val active = tab == i
-                val source = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
-                val tint by androidx.compose.animation.animateColorAsState(
-                    if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else Color.Transparent,
-                    label = "segmentTint",
+        BriefMemorySwitch(selected = tab, onSelect = { tab = it },
+            onPreview = { preview = it?.lensPosition })
+        WorkspaceDeck(selected = tab, preview = preview, reduceMotion = reduceMotion,
+            foreground = paneActive, modifier = Modifier.weight(1f), routes = briefSections) { selected ->
+            when (selected) {
+                0 -> TimelineTab(
+                    vm = vm,
+                    initialSliceId = pendingSlice,
+                    onOpenRefs = vm::openRefs,
+                    onOpenSettings = onOpenSettings,
                 )
-                Box(
-                    Modifier.weight(1f).clip(com.infoagent.ui.design.Radius.pill)
-                        .liquidFinish(source, tint)
-                        .selectable(active, interactionSource = source, indication = null, role = androidx.compose.ui.semantics.Role.Tab, onClick = { tab = i })
-                        .heightIn(min = 48.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(label, style = MaterialTheme.typography.labelLarge,
-                        color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal)
-                }
+                1 -> MemoryTab(
+                    facts = facts,
+                    message = memoryMessage,
+                    onDismiss = vm::dismissFact,
+                    onEdit = vm::editFact,
+                    onRemember = vm::rememberPreference,
+                    onClearMessage = vm::clearMemoryMessage,
+                )
             }
-        }
-        androidx.compose.animation.AnimatedContent(targetState = tab, label = "briefMemory") { selected ->
-        when (selected) {
-            0 -> TimelineTab(
-                vm = vm,
-                initialSliceId = pendingSlice,
-                onOpenRefs = vm::openRefs,
-                onOpenSettings = onOpenSettings,
-            )
-            1 -> MemoryTab(
-                facts = facts,
-                message = memoryMessage,
-                onDismiss = vm::dismissFact,
-                onEdit = vm::editFact,
-                onRemember = vm::rememberPreference,
-                onClearMessage = vm::clearMemoryMessage,
-            )
-        }
         }
     }
 }
 
-/** 设置独立成页（从抽屉直接进入），不再挂在 Agent 的第三个 Tab 下 */
+private val briefSections = listOf("brief", "memory")
+private val briefItems = listOf(
+    DockItem("brief", "简报", Icons.Outlined.AutoAwesome),
+    DockItem("memory", "记忆", Icons.Outlined.Psychology),
+)
+
+@Composable
+internal fun BriefMemorySwitch(
+    selected: Int, onSelect: (Int) -> Unit, onPreview: (DockTabPreview?) -> Unit,
+) {
+    // This is an inline header. No overlapping content lies behind it; use the native
+    // translucency fallback rather than sampling a parent layer that includes this switch.
+    FloatingGlassDock(items = briefItems, currentRoute = briefSections[selected.coerceIn(0, briefSections.lastIndex)],
+        onSelect = { onSelect(briefSections.indexOf(it.route)) }, onTabPreview = onPreview,
+        compactSegment = true)
+}

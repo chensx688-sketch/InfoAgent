@@ -46,9 +46,10 @@ internal fun WorkspaceDeck(
     reduceMotion: Boolean,
     foreground: Boolean,
     modifier: Modifier = Modifier,
+    routes: List<String> = workspaceRoutes,
     pane: @Composable (index: Int) -> Unit,
 ) {
-    val count = workspaceRoutes.size
+    val count = routes.size
     val previewPosition = preview?.takeUnless { reduceMotion }?.let { workspacePosition(it, selected, count) }
     val committed = workspacePosition(null, selected, count)
     val position = workspacePosition(
@@ -62,7 +63,7 @@ internal fun WorkspaceDeck(
     )
     BoxWithConstraints(modifier.fillMaxSize().clipToBounds()) {
         val viewport = constraints.maxWidth
-        workspaceRoutes.forEachIndexed { index, route ->
+        routes.forEachIndexed { index, route ->
             key(route) {
                 val active = foreground && index == selected
                 val inert = if (active) Modifier else Modifier

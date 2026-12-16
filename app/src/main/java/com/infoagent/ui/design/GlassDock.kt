@@ -92,6 +92,7 @@ fun FloatingGlassDock(
     modifier: Modifier = Modifier,
     backdrop: DockBackdrop? = null,
     onTabPreview: (DockTabPreview?) -> Unit = {},
+    compactSegment: Boolean = false,
 ) {
     if (items.isEmpty()) return
     val colors = MaterialTheme.colorScheme
@@ -117,6 +118,8 @@ fun FloatingGlassDock(
     )
     val pressure = rawPressure.coerceIn(0f, 1f)
     val themeBase = colors.background
+    val railHeight = if (compactSegment) 56.dp else 64.dp
+    val railTag = if (compactSegment) "brief-memory-switch" else "liquid-dock"
     val optics = dockOptics(Build.VERSION.SDK_INT, backdrop != null)
     val shellRim = remember(dark) {
         Brush.linearGradient(listOf(
@@ -133,12 +136,13 @@ fun FloatingGlassDock(
         1f to Color.Black.copy(alpha = if (dark) 0.10f else 0.025f),
     ) }
     Box(
-        modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp, vertical = 12.dp),
+        modifier.fillMaxWidth().then(if (compactSegment) Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+            else Modifier.navigationBarsPadding().padding(horizontal = 20.dp, vertical = 12.dp)),
         contentAlignment = Alignment.Center,
     ) {
         BoxWithConstraints(
-            Modifier.widthIn(max = 440.dp).fillMaxWidth().height(64.dp)
-                .testTag("liquid-dock")
+            Modifier.widthIn(max = 440.dp).fillMaxWidth().height(railHeight)
+                .testTag(railTag)
                 .pointerInput(items, reduceMotion) {
                     val inset = 4.dp.toPx()
                     val cancelMargin = 8.dp.toPx()
@@ -184,9 +188,9 @@ fun FloatingGlassDock(
             // Grow the pixel viewport rather than scaling an already sampled bitmap.
             // This keeps each underlying pixel registered throughout touch, expansion and release.
             val shellWidth = railWidth * (1f + 0.04f * pressure)
-            val shellHeight = 64.dp * (1f + 0.08f * pressure)
+            val shellHeight = railHeight * (1f + 0.08f * pressure)
             val lensWidth = segment * (1f + 0.36f * pressure)
-            val lensHeight = 56.dp * (1f + 0.34f * pressure)
+            val lensHeight = (railHeight - 8.dp) * (1f + 0.34f * pressure)
             val shellPull = 4.dp * (position - items.lastIndex * 0.5f) * pressure
             val lensLeft = 4.dp + segment * position - (lensWidth - segment) * 0.5f
             Box(
@@ -196,17 +200,17 @@ fun FloatingGlassDock(
                     .shadow(if (dark) 3.dp else 6.dp, Radius.pill, ambientColor = Color.Black.copy(alpha = 0.09f),
                         spotColor = Color.Black.copy(alpha = 0.13f))
                     .clip(Radius.pill)
-                    .background(themeBase.copy(alpha = if (optics == DockOptics.Translucent) 0.84f else if (dark) 0.10f else 0.12f))
+                    .background(themeBase.copy(alpha = if (optics == DockOptics.Translucent) (if (compactSegment) 0.38f else 0.84f) else if (dark) 0.10f else 0.12f))
                     .background(clearShell)
                     .border(0.65.dp, shellRim, Radius.pill)
-                    .testTag("liquid-dock-rail"),
+                    .testTag("$railTag-rail"),
             )
             Box(
                 Modifier.align(Alignment.CenterStart)
                     .offset { IntOffset(lensLeft.roundToPx(), 0) }
                     .requiredSize(lensWidth, lensHeight)
                     .clip(Radius.pill)
-                    .testTag("liquid-dock-lens"),
+                    .testTag("$railTag-lens"),
             ) {
                 // At rest there is no sampled overlay: the original background stays visibly sharp.
                 // Only this moving viewport is refracted; the rail and labels are separate.
@@ -245,12 +249,18 @@ fun FloatingGlassDock(
                         "agent" -> Icons.Filled.AutoAwesome
                         else -> item.icon
                     }
-                    Column(
-                        Modifier.weight(1f).fillMaxHeight().clip(Radius.pill)
-                            .selectable(i == selected, role = Role.Tab, onClick = { choose(item) }),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                    ) {
+                    val tab = Modifier.weight(1f).fillMaxHeight().clip(Radius.pill)
+                        .selectable(i == selected, role = Role.Tab, onClick = { choose(item) })
+                    if (compactSegment) {
+                        Row(tab, horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(17.dp))
+                            Text(item.label, color = tint, style = MaterialTheme.typography.labelLarge,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    } else Column(tab, horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center) {
                         Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(24.dp))
                         Text(item.label, color = tint, style = MaterialTheme.typography.labelSmall,
                             fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,

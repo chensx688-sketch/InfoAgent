@@ -115,7 +115,9 @@ fun TimelineTab(
     LaunchedEffect(initialSliceId) {
         if (initialSliceId != null) pendingTarget = initialSliceId
     }
-    LaunchedEffect(daySlices, pendingTarget) {
+    val paneActive = com.infoagent.ui.nav.LocalWorkspacePaneActive.current
+    LaunchedEffect(daySlices, pendingTarget, paneActive) {
+        if (!paneActive) return@LaunchedEffect
         val target = pendingTarget ?: return@LaunchedEffect
         val index = daySlices.indexOfFirst { it.id == target }
         if (index >= 0) {
