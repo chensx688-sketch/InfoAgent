@@ -23,6 +23,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -36,7 +37,11 @@ internal fun LiquidSwitch(
     enabled: Boolean = true,
 ) {
     val source = remember { MutableInteractionSource() }
-    val tint = if (checked) MaterialTheme.colorScheme.primary.copy(alpha = .32f) else Color.Transparent
+    val colors = MaterialTheme.colorScheme
+    val dark = colors.background.luminance() < 0.5f
+    val tint = if (checked) {
+        if (dark) colors.onSurface.copy(alpha = .085f) else colors.primary.copy(alpha = .32f)
+    } else Color.Transparent
     Box(
         Modifier.minimumInteractiveComponentSize().size(46.dp, 26.dp)
             .graphicsLayer { alpha = if (enabled) 1f else .45f }
@@ -49,7 +54,9 @@ internal fun LiquidSwitch(
     ) {
         Box(
             Modifier.size(18.dp).background(
-                if (checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                if (checked) {
+                    if (dark) DarkControlMaterial.SelectedFace else colors.primary
+                } else colors.onSurfaceVariant,
                 CircleShape,
             ),
         )
@@ -88,7 +95,12 @@ internal fun LiquidRadioRow(
     content: @Composable RowScope.() -> Unit,
 ) {
     val source = remember { MutableInteractionSource() }
-    val tint = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = .17f) else Color.Transparent
+    val colors = MaterialTheme.colorScheme
+    val dark = colors.background.luminance() < 0.5f
+    val tint = if (selected) {
+        if (dark) colors.onSurface.copy(alpha = DarkControlMaterial.SelectedRadioFaceAlpha)
+        else colors.primary.copy(alpha = .17f)
+    } else Color.Transparent
     Row(
         Modifier.fillMaxWidth().heightIn(min = 48.dp)
             .graphicsLayer { alpha = if (enabled) 1f else .45f }
@@ -98,7 +110,9 @@ internal fun LiquidRadioRow(
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        val rim = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+        val rim = if (selected) {
+            if (dark) DarkControlMaterial.SelectedFace else colors.primary
+        } else colors.onSurfaceVariant
         Box(Modifier.padding(end = 10.dp).size(19.dp).border(1.5.dp, rim, CircleShape),
             contentAlignment = Alignment.Center,
         ) {

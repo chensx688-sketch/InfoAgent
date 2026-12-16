@@ -23,6 +23,14 @@ import androidx.compose.ui.graphics.*
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 
+/** The dark specimen: a translucent charcoal core, with milk glass only on an active control. */
+internal object DarkControlMaterial {
+    const val PrimaryFaceAlpha = 0.060f
+    const val SelectedRadioFaceAlpha = 0.052f
+    val SelectedFace = Color(0xFFF1F1EE)
+    val SelectedInk = Color(0xFF075AB6)
+}
+
 /** Neutral glass with a narrow bevel; content is always drawn last, never blurred. */
 @Composable
 internal fun Modifier.liquidFinish(
@@ -160,8 +168,9 @@ fun LiquidTextButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled
     Control(onClick, modifier, enabled, contentPadding, Color.Transparent, MaterialTheme.colorScheme.primary, content = content)
 
 internal fun glassActionTint(background: Color, primary: Color, onSurface: Color, selectedChip: Boolean): Color =
-    if (background.luminance() < 0.5f) onSurface.copy(alpha = if (selectedChip) 0.13f else 0.16f)
-    else primary.copy(alpha = if (selectedChip) 0.18f else 0.22f)
+    if (background.luminance() < 0.5f) {
+        if (selectedChip) DarkControlMaterial.SelectedFace else onSurface.copy(alpha = DarkControlMaterial.PrimaryFaceAlpha)
+    } else primary.copy(alpha = if (selectedChip) 0.18f else 0.22f)
 
 @Composable
 fun LiquidButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
@@ -190,9 +199,11 @@ fun LiquidIconButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled
 @Composable
 fun LiquidFilterChip(selected: Boolean, onClick: () -> Unit, label: @Composable () -> Unit) {
     val colors = MaterialTheme.colorScheme
+    val milkGlass = selected && colors.background.luminance() < 0.5f
     Control(onClick, Modifier, true, PaddingValues(horizontal = 12.dp, vertical = 5.dp),
         if (selected) glassActionTint(colors.background, colors.primary, colors.onSurface, selectedChip = true) else Color.Transparent,
-        if (selected) colors.primary else colors.onSurfaceVariant, selected) { label() }
+        if (milkGlass) DarkControlMaterial.SelectedInk else if (selected) colors.primary else colors.onSurfaceVariant,
+        selected) { label() }
 }
 
 @Composable
