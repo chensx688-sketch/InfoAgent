@@ -1,4 +1,14 @@
 package com.infoagent.ui.messages
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.material.icons.outlined.MoreHoriz
+import androidx.compose.material.icons.outlined.Close
+import com.infoagent.ui.design.WorkspaceHeader
+import com.infoagent.ui.design.WorkspaceToolbarAction
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -40,7 +50,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
@@ -68,6 +77,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -108,7 +118,11 @@ import androidx.compose.runtime.derivedStateOf
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
-fun MessagesScreen(vm: MessagesViewModel = viewModel(), onOpenAiMemos: (() -> Unit)? = null) {
+fun MessagesScreen(
+    vm: MessagesViewModel = viewModel(),
+    onOpenAiMemos: (() -> Unit)? = null,
+    headerActions: @Composable RowScope.() -> Unit = {},
+) {
     val paneActive = com.infoagent.ui.nav.LocalWorkspacePaneActive.current
     val reduceMotion = com.infoagent.ui.design.rememberReduceMotion()
     val context = LocalContext.current
@@ -171,6 +185,35 @@ fun MessagesScreen(vm: MessagesViewModel = viewModel(), onOpenAiMemos: (() -> Un
         }
     }
 
+    val conversationScroll = rememberLazyListState()
+    val searchScroll = rememberLazyListState()
+    val requester = remember { FocusRequester() }
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val searchScope = rememberCoroutineScope()
+    var focusRequested by remember { mutableStateOf(false) }
+    var toolsOpen by rememberSaveable { mutableStateOf(false) }
+
+    fun closeSearch() {
+        keyboard?.hide()
+        focus.clearFocus()
+        focusRequested = false
+        searchOpen = false
+        query = ""
+        searchResults = emptyList()
+    }
+    if (paneActive && selectedPeer == null && searchOpen && focusRequested) {
+        androidx.compose.runtime.LaunchedEffect(Unit) {
+            requester.requestFocus()
+            withFrameNanos { }
+            keyboard?.show()
+            focusRequested = false
+        }
+    }
+    androidx.compose.runtime.LaunchedEffect(paneActive) {
+        if (!paneActive) focusRequested = false
+    }
+
     val selectedName = conversations.firstOrNull { it.peerId == selectedPeer }?.name ?: selectedPeer.orEmpty()
 
     aiMemoId?.let { id ->
@@ -195,40 +238,39 @@ fun MessagesScreen(vm: MessagesViewModel = viewModel(), onOpenAiMemos: (() -> Un
     val dock = com.infoagent.ui.design.LocalDockInset.current
     val overlay = selectedPeer == null && !searchOpen && conversations.isNotEmpty()
     Column(Modifier.fillMaxSize().padding(bottom = if (overlay) 0.dp else dock)) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = when {
-                    selectedPeer != null -> selectedName
-                    searchOpen -> "搜索消息"
-                    else -> "消息"
-                },
-                style = MaterialTheme.typography.headlineMedium,
-                modifier = Modifier.weight(1f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (searchOpen && selectedPeer == null) LiquidIconButton(onClick = {
-                searchOpen = !searchOpen
-                if (!searchOpen) {
-                    query = ""
-                    searchResults = emptyList()
+        if (selectedPeer == null && !searchOpen) {
+            WorkspaceHeader(
+                title = "消息",
+                modifier = Modifier.padding(start = 20.dp, end = 16.dp, top = 10.dp, bottom = 7.dp),
+            ) {
+                WorkspaceToolbarAction("搜索聊天原话", onClick = {
+                    focusRequested = true
+                    searchOpen = true
+                }) { Icon(Icons.Outlined.Search, contentDescription = null) }
+                WorkspaceToolbarAction("手动导入", onClick = { importOpen = true }) {
+                    Icon(Icons.Outlined.ContentPaste, contentDescription = null)
                 }
-            }) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "退出搜索") }
-            if (selectedPeer == null) LiquidIconButton(onClick = { importOpen = true }) {
-                Icon(Icons.Outlined.ContentPaste, contentDescription = "手动导入")
+                WorkspaceToolbarAction(
+                    label = if (toolsOpen) "收起采集与 AI" else "采集与 AI",
+                    onClick = { toolsOpen = !toolsOpen },
+                ) { Icon(Icons.Outlined.MoreHoriz, contentDescription = null) }
+                headerActions()
             }
         }
-
-
-        if (!searchOpen && selectedPeer == null) {
-            LiquidTextButton(onClick = { searchOpen = true }, modifier = Modifier.padding(horizontal = 16.dp)) {
-                Icon(Icons.Outlined.Search, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text("搜索聊天原话")
-            }
+        if (selectedPeer == null && !searchOpen && toolsOpen) {
+            if (capture.checked) CaptureStatusCard(
+                permission = capture.permission,
+                connected = capture.serviceBound,
+                rebinding = capture.rebinding,
+                todayCount = capture.todayCount,
+                lastIngestAt = capture.lastIngestAt,
+                onRebind = { vm.rebindCapture() },
+                onOpenSettings = { com.infoagent.capture.NotificationAccess.openSettings(context) },
+                keepAlive = capture.keepAlive,
+                message = capture.message,
+                onStartCapture = { vm.startBackgroundCapture() },
+                onStopKeepAlive = { vm.stopBackgroundCapture() },
+            )
             if (aiMemos.isNotEmpty()) AiInbox(
                 memos = aiMemos,
                 expanded = aiExpanded,
@@ -237,19 +279,6 @@ fun MessagesScreen(vm: MessagesViewModel = viewModel(), onOpenAiMemos: (() -> Un
                 onOriginals = { aiMemoId = it },
             )
         }
-        if (selectedPeer == null && !searchOpen && capture.checked) CaptureStatusCard(
-            permission = capture.permission,
-            connected = capture.serviceBound,
-            rebinding = capture.rebinding,
-            todayCount = capture.todayCount,
-            lastIngestAt = capture.lastIngestAt,
-            onRebind = { vm.rebindCapture() },
-            onOpenSettings = { com.infoagent.capture.NotificationAccess.openSettings(context) },
-            keepAlive = capture.keepAlive,
-            message = capture.message,
-            onStartCapture = { vm.startBackgroundCapture() },
-            onStopKeepAlive = { vm.stopBackgroundCapture() },
-        )
 
         AnimatedVisibility(
             // 搜索框开着时先让搜索占用视线，筛选条等关掉再出来
@@ -299,20 +328,38 @@ fun MessagesScreen(vm: MessagesViewModel = viewModel(), onOpenAiMemos: (() -> Un
                 },
         ) {
             Column {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                 OutlinedTextField(
                     value = query,
                     onValueChange = { q ->
                         query = q
+                        searchScope.launch { searchScroll.scrollToItem(0) }
                     },
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                    modifier = Modifier.weight(1f).focusRequester(requester).testTag("message-search-field"),
                     singleLine = true,
                     placeholder = { Text("关键词、原话") },
+                    trailingIcon = if (query.isNotEmpty()) {
+                        { LiquidIconButton(onClick = {
+                            query = ""
+                            searchScope.launch { searchScroll.scrollToItem(0) }
+                        }) {
+                            Icon(Icons.Outlined.Close, contentDescription = "清除搜索")
+                        } }
+                    } else null,
                 )
+                LiquidTextButton(onClick = { closeSearch() }) { Text("取消") }
+                }
                 Row(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     QuerySource.entries.forEach { source ->
                         LiquidFilterChip(
                             selected = searchSource == source.name,
-                            onClick = { searchSource = source.name },
+                            onClick = {
+                                searchSource = source.name
+                                searchScope.launch { searchScroll.scrollToItem(0) }
+                            },
                             label = { Text(source.label) },
                         )
                     }
@@ -336,9 +383,7 @@ fun MessagesScreen(vm: MessagesViewModel = viewModel(), onOpenAiMemos: (() -> Un
                 selectedPeer = null
                 selectedAnchor = null
             } else if (searchOpen) {
-                searchOpen = false
-                query = ""
-                searchResults = emptyList()
+                closeSearch()
             } else {
                 selectedPeer = null
             }
@@ -355,7 +400,12 @@ fun MessagesScreen(vm: MessagesViewModel = viewModel(), onOpenAiMemos: (() -> Un
                     results = searchResults,
                     query = query,
                     sourceFiltered = searchSource != QuerySource.All.name,
-                    onOpen = { original = it },
+                    listState = searchScroll,
+                    onOpen = {
+                        keyboard?.hide()
+                        focus.clearFocus()
+                        original = it
+                    },
                 )
             }
             selectedPeer == null && searchOpen -> Text("输入关键词查找原话", Modifier.padding(20.dp))
@@ -394,7 +444,7 @@ fun MessagesScreen(vm: MessagesViewModel = viewModel(), onOpenAiMemos: (() -> Un
                     // 置顶的会话固定在最上面（不参与「今天/昨天/更早」分组），其余照旧按天分组
                     val (pinnedRows, restRows) = remember(visible) { ConversationGrouping.splitPinned(visible) }
                     val grouped = remember(restRows) { ConversationGrouping.group(restRows) }
-                    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = dock)) {
+                    LazyColumn(Modifier.fillMaxSize(), state = conversationScroll, contentPadding = PaddingValues(bottom = dock)) {
                         if (pinnedRows.isNotEmpty()) {
                             stickyHeader(key = "header-pinned") {
                                 DayGroupHeader(label = "置顶", count = pinnedRows.size)
@@ -703,15 +753,9 @@ private fun ConversationRow(
 ) {
     var menu by remember { mutableStateOf(false) }
     val color = avatarColor(conv.name)
-    com.infoagent.ui.design.AppCard(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 3.dp)
-            .combinedClickable(onClick = onClick, onLongClick = { menu = true }),
-        shape = com.infoagent.ui.design.Radius.sheet,
-    ) {
-        Box {
-            Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+    Column(modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+        Box(Modifier.fillMaxWidth().combinedClickable(onClick = onClick, onLongClick = { menu = true })) {
+            Row(Modifier.padding(vertical = 10.dp, horizontal = 2.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(
                 Modifier.size(46.dp).background(color.copy(alpha = 0.20f), CircleShape),
                 contentAlignment = Alignment.Center,
@@ -774,19 +818,15 @@ private fun ConversationRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(Modifier.height(2.dp))
-                // 会话列表同时保留要点和最近一条消息。
-                Text(
-                    if (!point.isNullOrBlank()) "要点 · $point" else "共 ${conv.count} 条",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (!point.isNullOrBlank()) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
-                    },
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                if (!point.isNullOrBlank()) {
+                    Text(
+                        "要点 · $point",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 LiquidMenuItem(
@@ -804,12 +844,13 @@ private fun ConversationRow(
             }
             }
         }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
     }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun SearchResults(results: List<SearchHit>, query: String, sourceFiltered: Boolean, onOpen: (WechatMessageEntity) -> Unit) {
+private fun SearchResults(results: List<SearchHit>, query: String, sourceFiltered: Boolean, listState: LazyListState, onOpen: (WechatMessageEntity) -> Unit) {
     if (results.isEmpty()) {
         Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -830,7 +871,7 @@ private fun SearchResults(results: List<SearchHit>, query: String, sourceFiltere
         }
         return
     }
-    LazyColumn(Modifier.fillMaxSize()) {
+    LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
         items(results, key = { it.hit.id }) { row ->
             val m = row.hit
             com.infoagent.ui.design.AppCard(

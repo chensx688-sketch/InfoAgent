@@ -218,7 +218,7 @@ fun AppNavHost(startRoute: String = "today", deepLink: DeepLink? = null, request
                                 composable(WORKSPACE) {
                                     WorkspaceDeck(selected, preview, deckReduce, deckForeground) { index ->
                                         Column(Modifier.fillMaxSize()) {
-                                            WorkspaceHeader(
+                                            if (index != 1) WorkspaceHeader(
                                                 title = tabs[index].label,
                                                 modifier = Modifier.padding(start = 20.dp, end = 16.dp, top = 10.dp, bottom = 7.dp),
                                             ) { GlobalActions(deckDark, ::toggleTheme, ::settings) }
@@ -229,7 +229,7 @@ fun AppNavHost(startRoute: String = "today", deepLink: DeepLink? = null, request
                                                     )
                                                     1 -> MessagesScreen(onOpenAiMemos = {
                                                         nav.navigate("memos") { launchSingleTop = true }
-                                                    })
+                                                    }, headerActions = { GlobalActions(deckDark, ::toggleTheme, ::settings) })
                                                     else -> AgentScreen(onOpenSettings = { nav.navigate("settings/model") })
                                                 }
                                             }
