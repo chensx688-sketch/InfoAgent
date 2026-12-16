@@ -162,9 +162,9 @@ class NotifyCaptureService : NotificationListenerService() {
                 ?: return@mapNotNull null
             // sender_person（Person）是 API 28 才有的；老系统只有 sender 字符串。
             // 单独抽成带 @RequiresApi 的函数，lint 才能确认调用点确实做了版本判断。
-            val person = if (Build.VERSION.SDK_INT >= 28) readPerson(b) else null
+            val person = if (Build.VERSION.SDK_INT >= 28) readPlatformSender(b) else null
             val legacySender = b.getCharSequence("sender")
-            val sender = person?.name?.toString()?.takeIf { it.isNotBlank() }
+            val sender = person?.name?.takeIf { it.isNotBlank() }
                 ?: legacySender?.toString()?.takeIf { it.isNotBlank() }
             val time = b.getLong("time", 0L).takeIf { it > 0L } ?: fallbackTs
             // Android's own MessagingStyle defines absent Person/sender as the current user.
@@ -174,10 +174,14 @@ class NotifyCaptureService : NotificationListenerService() {
         }.sortedBy { it.time }
     }
 
-    /** 只在 API 28+ 调用（调用点已判版本）；Person 本身也是 28 才有的 */
+    // Carry presence as well as the name: a Person with no usable name is not the sender-less
+    // "my own copy" sentinel. Don't leak android.app.Person to a pre-28 call site.
+    private data class PlatformSender(val name: String?)
+
     @androidx.annotation.RequiresApi(28)
     @Suppress("DEPRECATION")
-    private fun readPerson(b: Bundle): Person? = b.getParcelable("sender_person") as? Person
+    private fun readPlatformSender(b: Bundle): PlatformSender? =
+        (b.getParcelable("sender_person") as? Person)?.let { PlatformSender(it.name?.toString()) }
 
     private fun writeOutcome(outcome: String) {
         state(this).edit().putString(KEY_LAST_OUTCOME, outcome).apply()
