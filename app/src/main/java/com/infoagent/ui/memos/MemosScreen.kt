@@ -1,4 +1,7 @@
 package com.infoagent.ui.memos
+import androidx.compose.ui.platform.testTag
+import com.infoagent.ui.design.WorkspaceForm
+import com.infoagent.ui.design.WorkspaceDraftField
 import com.infoagent.ui.design.LiquidMenuItem
 import com.infoagent.ui.design.LiquidCheckbox
 
@@ -50,7 +53,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -669,18 +671,15 @@ internal fun MemoEditorDialog(
         androidx.compose.runtime.LaunchedEffect(Unit) { visible = true }
         val progress by animateFloatAsState(if (visible) 1f else 0f,
             spring(dampingRatio = 0.85f, stiffness = 480f), label = "editorEnter")
-        androidx.compose.material3.Surface(
-            modifier = Modifier.fillMaxWidth().graphicsLayer {
+        MemoEditorForm(
+            title, text, time, onDismiss, onConfirm, aiDeadline,
+            modifier = Modifier.graphicsLayer {
                 alpha = progress.coerceIn(0f, 1f)
                 scaleX = 0.94f + 0.06f * progress
                 scaleY = scaleX
                 translationY = (1f - progress) * 18.dp.toPx()
             },
-            shape = RoundedCornerShape(26.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-        ) {
-            MemoEditorForm(title, text, time, onDismiss, onConfirm, aiDeadline)
-        }
+        )
     }
 }
 
@@ -689,18 +688,23 @@ internal fun MemoEditorForm(
     title: String, text: String, time: String,
     onDismiss: () -> Unit, onConfirm: (String, String) -> Unit,
     aiDeadline: Boolean = false,
+    modifier: Modifier = Modifier,
 ) {
-    var textValue by rememberSaveable { mutableStateOf(text) }
-    var timeValue by rememberSaveable { mutableStateOf(time) }
-    Column(Modifier.fillMaxWidth().verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(20.dp)) {
-        Text(title, style = MaterialTheme.typography.titleLarge)
-        Spacer(Modifier.height(16.dp))
-        OutlinedTextField(
+    var textValue by rememberSaveable(text) { mutableStateOf(text) }
+    var timeValue by rememberSaveable(time) { mutableStateOf(time) }
+    WorkspaceForm(
+        title = title,
+        actionLabel = "保存",
+        canSubmit = textValue.isNotBlank(),
+        onCancel = onDismiss,
+        onSubmit = { onConfirm(textValue.trim(), timeValue) },
+        modifier = modifier,
+    ) {
+        WorkspaceDraftField(
             value = textValue, onValueChange = { textValue = it },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("内容") }, placeholder = { Text("例如，整理测量数据") }, maxLines = 3,
+            label = "内容", placeholder = "例如，周五前交实训报告",
+            modifier = Modifier.testTag("memo-draft"),
         )
-        Spacer(Modifier.height(12.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             com.infoagent.ui.util.TimeField(
                 label = if (aiDeadline) "截止时间（不自动提醒）" else "提醒时间", value = timeValue,
@@ -715,13 +719,7 @@ internal fun MemoEditorForm(
         },
             modifier = Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.bodySmall)
-        Spacer(Modifier.height(16.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = androidx.compose.foundation.layout.Arrangement.End) {
-            LiquidTextButton(onClick = onDismiss) { Text("取消") }
-            LiquidButton(enabled = textValue.isNotBlank(), onClick = { onConfirm(textValue.trim(), timeValue) }) {
-                Text("保存")
-            }
-        }
+
     }
 }
 

@@ -332,7 +332,7 @@ class MessagesViewModel(app: Application) : AndroidViewModel(app) {
         report(com.infoagent.ui.util.deleteWithFeedback { repo.deleteMessage(id) })
     }
 
-    fun importText(text: String, onResult: (String) -> Unit) = viewModelScope.launch {
+    internal fun importText(text: String, onResult: (TextImportResult) -> Unit) = viewModelScope.launch {
         var added = 0
         val report = try {
             val parsed = withContext(Dispatchers.Default) { ImportParser.parse(text) }
@@ -340,14 +340,14 @@ class MessagesViewModel(app: Application) : AndroidViewModel(app) {
                 if (repo.ingest(message) is IngestResult.Created) added++
             }
             when {
-                parsed.isEmpty() -> "没有解析到消息，请使用「名字：内容」格式"
-                added == 0 -> "没有新消息，已跳过重复或静音内容"
-                else -> "已导入 $added 条新消息"
+                parsed.isEmpty() -> TextImportResult("没有识别到消息，请检查内容后重试。", keepEditing = true)
+                added == 0 -> TextImportResult("没有新消息，已跳过重复或静音内容")
+                else -> TextImportResult("已导入 $added 条新消息")
             }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            "导入中断，已保存 $added 条，可重新导入"
+            TextImportResult("导入中断，已保存 $added 条。可检查内容后重试。", keepEditing = true)
         }
         if (added > 0) com.infoagent.agent.AutoMemoWorker.scheduleDebounced(getApplication())
         onResult(report)
@@ -357,3 +357,5 @@ class MessagesViewModel(app: Application) : AndroidViewModel(app) {
         db.messageDao().updateRecalled(messageId, 1)
     }
 }
+
+internal data class TextImportResult(val message: String, val keepEditing: Boolean = false)

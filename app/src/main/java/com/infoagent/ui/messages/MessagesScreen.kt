@@ -1,4 +1,10 @@
 package com.infoagent.ui.messages
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.platform.testTag
+import com.infoagent.ui.design.WorkspaceForm
+import com.infoagent.ui.design.WorkspaceDraftField
 import com.infoagent.ui.design.LiquidMenuItem
 
 import com.infoagent.ui.design.LiquidTextButton
@@ -42,7 +48,6 @@ import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -432,11 +437,10 @@ fun MessagesScreen(vm: MessagesViewModel = viewModel(), onOpenAiMemos: (() -> Un
     if (paneActive && importOpen) {
         ImportDialog(
             onDismiss = { importOpen = false },
-            onImport = { text ->
-                vm.importText(text) { result ->
-                    toast = result
-                    importOpen = false
-                }
+            onImport = { text, done -> vm.importText(text, done) },
+            onFinished = { result ->
+                toast = result
+                importOpen = false
             },
         )
     }
@@ -906,34 +910,67 @@ private fun highlightMatch(text: String, query: String): AnnotatedString {
 }
 
 @Composable
-private fun ImportDialog(onDismiss: () -> Unit, onImport: (String) -> Unit) {
-    var text by remember { mutableStateOf("") }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("手动导入消息") },
-        text = {
-            Column {
-                Text(
-                    "每行一条，格式「名字: 内容」；没有名字前缀的行会归到上一条的会话。",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = text,
-                    onValueChange = { text = it },
-                    modifier = Modifier.fillMaxWidth().height(180.dp),
-                    placeholder = { Text("王总: 明天下午三点开会\n妈妈: 周末回家吃饭") },
-                )
-            }
-        },
-        confirmButton = { LiquidTextButton(onClick = { onImport(text) }) { Text("导入") } },
-        dismissButton = { LiquidTextButton(onClick = onDismiss) { Text("取消") } },
-    )
+private fun ImportDialog(
+    onDismiss: () -> Unit,
+    onImport: (String, (TextImportResult) -> Unit) -> Unit,
+    onFinished: (String) -> Unit,
+) {
+    val busy = remember { mutableStateOf(false) }
+    androidx.compose.ui.window.Dialog(onDismissRequest = { if (!busy.value) onDismiss() }) {
+        ImportForm(onDismiss, onImport, onFinished, busy)
+    }
 }
 
-
-
-
-
-
-
+@Composable
+internal fun ImportForm(
+    onDismiss: () -> Unit,
+    onImport: (String, (TextImportResult) -> Unit) -> Unit,
+    onFinished: (String) -> Unit,
+    inProgress: androidx.compose.runtime.MutableState<Boolean>,
+) {
+    var busy by inProgress
+    // A pasted conversation can be too large for Android saved-instance state.
+    var text by remember { mutableStateOf("") }
+    var feedback by rememberSaveable { mutableStateOf<String?>(null) }
+    WorkspaceForm(
+        title = "导入消息",
+        actionLabel = if (busy) "导入中…" else "导入",
+        canSubmit = text.isNotBlank(),
+        onCancel = onDismiss,
+        busy = busy,
+        onSubmit = {
+            if (!busy && text.isNotBlank()) {
+                busy = true
+                feedback = null
+                onImport(text) { result ->
+                    busy = false
+                    if (result.keepEditing) feedback = result.message else onFinished(result.message)
+                }
+            }
+        },
+    ) {
+        Text(
+            "把聊天内容粘贴在下面。每行一条，用「名字：内容」；未写名字的行沿用上一条会话。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        WorkspaceDraftField(
+            value = text,
+            onValueChange = { text = it; feedback = null },
+            label = "聊天内容",
+            placeholder = "同学：周五前交实训报告",
+            minLines = 3,
+            maxLines = 6,
+            enabled = !busy,
+            modifier = Modifier.testTag("import-draft"),
+        )
+        feedback?.let { error ->
+            Text(
+                error,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+    }
+}
