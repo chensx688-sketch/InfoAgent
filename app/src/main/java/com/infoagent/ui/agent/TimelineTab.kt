@@ -1,5 +1,6 @@
 package com.infoagent.ui.agent
 import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.ui.platform.testTag
 
 import com.infoagent.ui.design.LiquidTextButton
 import com.infoagent.ui.design.LiquidButton
@@ -130,7 +131,7 @@ fun TimelineTab(
 
     LazyColumn(
         state = listState,
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().testTag("brief-timeline-list"),
         contentPadding = PaddingValues(
             start = 16.dp, end = 16.dp, top = 8.dp,
             bottom = com.infoagent.ui.design.LocalDockInset.current + 16.dp,

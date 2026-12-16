@@ -266,19 +266,16 @@ fun BriefRichView(
  * 颜色只表达一件事：这条的紧急性质（红=风险、蓝=要回话、黄=要准备、灰=别忘），
  * 不做装饰，避免"五颜六色但看不懂重点"。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AdviceSection(advice: List<com.infoagent.agent.model.Advice>, onOpenRefs: ((List<Long>) -> Unit)?) {
     val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
     var copiedIndex by remember { mutableStateOf(-1) }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text("怎么办", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.width(8.dp))
-            Text(
-                "回复草稿可直接复制 · 附带容易漏掉的细节",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Text("回复草稿可直接复制 · 附带容易漏掉的细节",
+                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         advice.forEachIndexed { index, item ->
             val accent = adviceAccent(item.kind)
@@ -296,20 +293,12 @@ private fun AdviceSection(advice: List<com.infoagent.agent.model.Advice>, onOpen
                             .background(accent),
                     )
                     Column(Modifier.padding(12.dp).fillMaxWidth()) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                item.who,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                            Spacer(Modifier.width(6.dp))
+                        Text(item.who, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             SourceChip(kindLabel(item.kind), accent)
-                            item.due?.takeIf { it.isNotBlank() }?.let {
-                                Spacer(Modifier.width(6.dp))
-                                SourceChip(it, MaterialTheme.colorScheme.error)
+                            item.due?.takeIf { it.isNotBlank() }?.let { due ->
+                                SourceChip(due, MaterialTheme.colorScheme.error)
                             }
                         }
                         Spacer(Modifier.height(4.dp))
