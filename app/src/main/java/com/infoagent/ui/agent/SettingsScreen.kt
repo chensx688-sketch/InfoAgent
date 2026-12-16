@@ -4,6 +4,17 @@ import com.infoagent.ui.design.LiquidSwitch
 import com.infoagent.ui.design.LiquidTextButton
 import com.infoagent.ui.design.LiquidButton
 import com.infoagent.ui.design.LiquidOutlinedButton
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -171,116 +182,21 @@ private fun SettingsTab(
             }
         }
     }
-    var baseUrl by remember { mutableStateOf(draft.baseUrl) }
-    var endpoint by remember { mutableStateOf(draft.endpoint) }
-    var model by remember { mutableStateOf(draft.model) }
-    var apiKey by remember { mutableStateOf("") }
-    var checkJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-    val checking = checkJob != null
-    var checkText by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(baseUrl, endpoint, model, apiKey) {
-        checkJob?.cancel()
-        checkJob = null
-        checkText = null
-    }
-    LaunchedEffect(toast) {
-        if (toast == "已保存") apiKey = ""
-    }
-    var temperature by remember { mutableStateOf(draft.temperature.toFloat()) }
-    var maxTokens by remember { mutableStateOf(draft.maxTokens.toString()) }
-
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)
             .background(MaterialTheme.colorScheme.surfaceContainerLow, RoundedCornerShape(22.dp)).padding(16.dp)) {
         if (show("model")) {
-        Text("接口（OpenAI 兼容）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-        OutlinedTextField(
-            value = baseUrl,
-            onValueChange = { baseUrl = it },
-            label = { Text("接口地址（https）") },
-            placeholder = { Text("https://api.deepseek.com/v1") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-        )
-        OutlinedTextField(
-            value = endpoint,
-            onValueChange = { endpoint = it },
-            label = { Text("路径") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-        )
-        OutlinedTextField(
-            value = model,
-            onValueChange = { model = it },
-            label = { Text("模型名") },
-            placeholder = { Text("deepseek-chat") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-        )
-        OutlinedTextField(
-            value = apiKey,
-            onValueChange = { apiKey = it },
-            label = { Text(if (draft.apiKeyPresent) "API Key（已保存，留空则不修改）" else "API Key") },
-            singleLine = true,
-            visualTransformation = PasswordVisualTransformation(),
-            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-        )
-        Text(
-            "密钥加密保存在本机。设置后，自动整理、简报和记忆会将所需内容发送至此接口。",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = 6.dp),
-        )
-        Text("温度：${"%.2f".format(temperature)}", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 12.dp))
-        Slider(
-            value = temperature,
-            onValueChange = { temperature = it },
-            valueRange = 0f..1f,
-        )
-        OutlinedTextField(
-            value = maxTokens,
-            onValueChange = { maxTokens = it.filter { c -> c.isDigit() } },
-            label = { Text("max_tokens") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-        )
-        Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            LiquidButton(onClick = {
-                onUpdate(baseUrl, model, endpoint, temperature.toDouble(), maxTokens.toIntOrNull() ?: 0)
-                onSave(apiKey)
-            }) { Text("保存设置") }
-            LiquidTextButton(onClick = {
-                if (!checking) {
-                    checkJob = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
-                        try {
-                            checkText = com.infoagent.agent.ModelCheck.test(
-                                context.applicationContext, baseUrl, endpoint, model, apiKey,
-                            )
-                        } finally {
-                            if (checkJob == coroutineContext[kotlinx.coroutines.Job]) checkJob = null
-                        }
-                    }
-                    checkJob?.start()
-                }
-            }, enabled = !checking) { Text(if (checking) "测试中…" else "测试连接") }
-        }
-        Text(checkText ?: "测试会向当前接口发一条简短请求，可能产生少量费用，不含聊天记录。",
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        toast?.let {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.secondaryContainer,
-                modifier = Modifier.padding(top = 10.dp),
-            ) {
-                Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Outlined.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(it, style = MaterialTheme.typography.bodySmall)
-                    Spacer(Modifier.width(8.dp))
-                    LiquidTextButton(onClick = onToastClear) { Text("知道了") }
-                }
-            }
-        }
-
+            ModelConnectionForm(
+                draft = draft,
+                saveFeedback = toast,
+                onSave = { address, model, path, temperature, tokens, key ->
+                    onUpdate(address, model, path, temperature, tokens)
+                    onSave(key)
+                },
+                onCheck = { address, path, model, key ->
+                    com.infoagent.agent.ModelCheck.test(context.applicationContext, address, path, model, key)
+                },
+                onClearSaveFeedback = onToastClear,
+            )
         }
         if (show("enrich")) {
             EnrichSettingsSection(context)
@@ -631,3 +547,154 @@ private fun SettingsTab(
  * 小区群、家长群、广告群一天几百条，会把真正重要的事淹掉。
  * 关掉之后 NotificationListenerService 直接丢弃该会话的通知（不入库、不进 prompt、不花钱）。
  */
+
+
+internal enum class ConnectionFeedbackTone { Success, Warning, Error }
+
+internal fun modelCheckFeedbackTone(message: String): ConnectionFeedbackTone = when (message) {
+    "连接成功，模型已响应" -> ConnectionFeedbackTone.Success
+    "已连接，但模型未返回正文" -> ConnectionFeedbackTone.Warning
+    else -> ConnectionFeedbackTone.Error
+}
+
+@Composable
+internal fun ModelConnectionForm(
+    draft: AgentSettingsDraft,
+    saveFeedback: String?,
+    onSave: (address: String, model: String, path: String, temperature: Double, tokens: Int, apiKey: String) -> Unit,
+    onCheck: suspend (address: String, path: String, model: String, apiKey: String) -> String,
+    onClearSaveFeedback: () -> Unit,
+) {
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var advanced by rememberSaveable { mutableStateOf(false) }
+    var baseUrl by remember { mutableStateOf(draft.baseUrl) }
+    var endpoint by remember { mutableStateOf(draft.endpoint) }
+    var model by remember { mutableStateOf(draft.model) }
+    // Credentials must not go in saved instance state.
+    var apiKey by remember { mutableStateOf("") }
+    var temperature by remember { mutableStateOf(draft.temperature) }
+    var maxTokens by remember { mutableStateOf(draft.maxTokens.toString()) }
+    var checkJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    val checking = checkJob != null
+    var checkText by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(baseUrl, endpoint, model, apiKey) {
+        checkJob?.cancel()
+        checkJob = null
+        checkText = null
+    }
+    LaunchedEffect(saveFeedback) {
+        if (saveFeedback == "已保存") apiKey = ""
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text("模型接口", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        ModelSettingField(baseUrl, { baseUrl = it }, "接口地址", "https://api.deepseek.com/v1", KeyboardType.Uri)
+        ModelSettingField(model, { model = it }, "模型名", "deepseek-chat")
+        ModelSettingField(apiKey, { apiKey = it }, "API 密钥",
+            if (draft.apiKeyPresent) "已保存，留空不修改" else "输入服务提供方的密钥",
+            KeyboardType.Password, PasswordVisualTransformation())
+        Text(
+            "密钥加密保存在本机。开启相关功能后，自动整理、简报和记忆会把所需内容发给该接口。",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            LiquidButton(onClick = { onSave(baseUrl, model, endpoint, temperature, maxTokens.toIntOrNull() ?: 0, apiKey) }) {
+                Text("保存设置")
+            }
+            LiquidTextButton(
+                onClick = {
+                    if (checkJob == null) {
+                        checkText = null
+                        checkJob = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+                            try {
+                                checkText = onCheck(baseUrl, endpoint, model, apiKey)
+                            } finally {
+                                if (checkJob == coroutineContext[kotlinx.coroutines.Job]) checkJob = null
+                            }
+                        }
+                        checkJob?.start()
+                    }
+                },
+                enabled = !checking,
+            ) { Text(if (checking) "测试中…" else "测试连接") }
+        }
+        Text(
+            "测试只发送一条简短请求，不含聊天记录，可能产生少量费用。",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        checkText?.let { ConnectionFeedback(it, modelCheckFeedbackTone(it)) }
+        saveFeedback?.let {
+            ConnectionFeedback(
+                message = it,
+                tone = if (it == "已保存") ConnectionFeedbackTone.Success else ConnectionFeedbackTone.Error,
+                onDismiss = onClearSaveFeedback,
+            )
+        }
+        LiquidTextButton(
+            onClick = { advanced = !advanced },
+            modifier = Modifier.semantics { stateDescription = if (advanced) "已展开" else "已收起" },
+        ) { Text(if (advanced) "收起进阶设置" else "进阶设置") }
+        if (advanced) {
+            ModelSettingField(endpoint, { endpoint = it }, "接口路径", keyboardType = KeyboardType.Uri)
+            Text("温度：${"%.2f".format(temperature)}", style = MaterialTheme.typography.labelMedium)
+            Slider(value = temperature.toFloat(), onValueChange = { temperature = it.toDouble() }, valueRange = 0f..1f)
+            ModelSettingField(maxTokens, { maxTokens = it.filter(Char::isDigit) }, "输出上限（Token）",
+                keyboardType = KeyboardType.Number)
+        }
+    }
+}
+
+@Composable
+private fun ModelSettingField(
+    value: String, onChange: (String) -> Unit, label: String, hint: String? = null,
+    keyboardType: KeyboardType = KeyboardType.Text,
+    transform: VisualTransformation = VisualTransformation.None,
+) {
+    val colors = MaterialTheme.colorScheme
+    OutlinedTextField(
+        value = value, onValueChange = onChange,
+        label = { Text(label) }, placeholder = { hint?.let { Text(it) } },
+        visualTransformation = transform, keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+        singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp),
+        colors = OutlinedTextFieldDefaults.colors(
+            unfocusedBorderColor = colors.outlineVariant, focusedBorderColor = colors.primary,
+            unfocusedContainerColor = colors.surface, focusedContainerColor = colors.surfaceContainer,
+        ),
+    )
+}
+
+@Composable
+private fun ConnectionFeedback(
+    message: String,
+    tone: ConnectionFeedbackTone,
+    onDismiss: (() -> Unit)? = null,
+) {
+    val colors = MaterialTheme.colorScheme
+    val color = if (tone == ConnectionFeedbackTone.Error) colors.error else colors.onSurface
+    val title = when (tone) {
+        ConnectionFeedbackTone.Success -> "成功"
+        ConnectionFeedbackTone.Warning -> "请留意"
+        ConnectionFeedbackTone.Error -> "未完成"
+    }
+    val icon = when (tone) {
+        ConnectionFeedbackTone.Success -> Icons.Outlined.CheckCircle
+        ConnectionFeedbackTone.Warning -> Icons.Outlined.Info
+        ConnectionFeedbackTone.Error -> Icons.Outlined.ErrorOutline
+    }
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = if (tone == ConnectionFeedbackTone.Error) colors.errorContainer.copy(alpha = 0.38f)
+            else colors.surfaceContainerHigh,
+        modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
+    ) {
+        Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.Top) {
+            Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(20.dp))
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.labelMedium, color = color)
+                Text(message, style = MaterialTheme.typography.bodySmall, color = color)
+            }
+            if (onDismiss != null) LiquidTextButton(onClick = onDismiss) { Text("知道了") }
+        }
+    }
+}
