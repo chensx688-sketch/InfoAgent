@@ -11,6 +11,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -33,6 +35,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Matrix
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.withTransform
@@ -45,12 +48,14 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 data class DockItem(val route: String, val label: String, val icon: ImageVector)
@@ -106,6 +111,11 @@ internal object DockDarkInk {
     )
 }
 
+// A fixed tab backing during a gesture reads as a second, stationary lens. Keep
+// the rail's existing contrast and use ink contrast at the glyph while moving.
+internal fun dockLensAtRest(fingerDown: Boolean, pressure: Float, position: Float, selected: Int): Boolean =
+    !fingerDown && pressure <= 0.025f && abs(position - selected) <= 0.01f
+
 private fun Modifier.darkDockInkBacking() = drawWithCache {
     val radiusX = DockDarkInk.radiusX.toPx().coerceAtMost(size.width / 2)
     val radiusY = DockDarkInk.radiusY.toPx().coerceAtMost(size.height / 2)
@@ -155,6 +165,14 @@ fun FloatingGlassDock(
         label = "glassLensPressure",
     )
     val pressure = rawPressure.coerceIn(0f, 1f)
+    val lensAtRest = dockLensAtRest(touch != null, pressure, position, selected)
+    val showRestingInk = dark && !compactSegment && lensAtRest
+    val captionInk = if (dark && !compactSegment && !showRestingInk) {
+        MaterialTheme.typography.labelSmall.copy(shadow = Shadow(
+            color = DockDarkInk.backing, offset = Offset.Zero,
+            blurRadius = with(LocalDensity.current) { 1.5.dp.toPx() },
+        ))
+    } else MaterialTheme.typography.labelSmall
     val themeBase = colors.background
     val railHeight = if (compactSegment) 56.dp else 64.dp
     val railTag = if (compactSegment) "brief-memory-switch" else "liquid-dock"
@@ -291,8 +309,15 @@ fun FloatingGlassDock(
                         "agent" -> Icons.Filled.AutoAwesome
                         else -> item.icon
                     }
+                    val tabInteraction = remember(item.route) { MutableInteractionSource() }
+                    val keyboardFocus by tabInteraction.collectIsFocusedAsState()
                     val tab = Modifier.weight(1f).fillMaxHeight().clip(Radius.pill)
-                        .selectable(i == selected, role = Role.Tab, onClick = { choose(item) })
+                        // The lens is the press indication. A second Material ripple lingers
+                        // at the down location while the lens follows the pointer.
+                        .selectable(i == selected, interactionSource = tabInteraction, indication = null,
+                            role = Role.Tab, onClick = { choose(item) })
+                        .then(if (keyboardFocus && lensAtRest) Modifier.border(1.dp, colors.primary, Radius.pill)
+                            else Modifier)
                     if (compactSegment) {
                         Row(tab, horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
                             verticalAlignment = Alignment.CenterVertically) {
@@ -302,11 +327,11 @@ fun FloatingGlassDock(
                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     } else Column(
-                        tab.then(if (dark) Modifier.darkDockInkBacking() else Modifier),
+                        tab.then(if (showRestingInk) Modifier.darkDockInkBacking() else Modifier),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center) {
                         Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(24.dp))
-                        Text(item.label, color = tint, style = MaterialTheme.typography.labelSmall,
+                        Text(item.label, color = tint, style = captionInk,
                             fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }

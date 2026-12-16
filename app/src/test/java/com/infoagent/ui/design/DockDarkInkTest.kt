@@ -14,6 +14,15 @@ class DockDarkInkTest {
     }
 
     @Test
+    fun aFixedBackingOrFocusRingReturnsOnlyAfterPressureAndPositionHaveSettled() {
+        assertTrue(dockLensAtRest(fingerDown = false, pressure = 0f, position = 1f, selected = 1))
+        assertFalse(dockLensAtRest(fingerDown = true, pressure = 0f, position = 1f, selected = 1))
+        assertFalse(dockLensAtRest(fingerDown = false, pressure = 0.3f, position = 1f, selected = 1))
+        assertFalse(dockLensAtRest(fingerDown = false, pressure = 0f, position = 0.6f, selected = 1))
+        assertTrue(dockLensAtRest(fingerDown = false, pressure = 0.01f, position = 0.998f, selected = 1))
+    }
+
+    @Test
     fun darkGlyphCoreRemainsReadableOverBrightRefractedInk() {
         val profile = DockDarkInk.stops()
         val core = profile[1].second

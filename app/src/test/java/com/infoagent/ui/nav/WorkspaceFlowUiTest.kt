@@ -76,7 +76,7 @@ class WorkspaceFlowUiTest {
         }
         waitFor("样例优先事项")
         compose.onNodeWithText("样例优先事项").assertIsDisplayed()
-        compose.onNodeWithText("添加待办").performClick()
+        compose.onNodeWithContentDescription("添加待办").performClick()
         compose.onAllNodes(hasSetTextAction())[0].performTextReplacement("手工录入路径检查")
         compose.onNodeWithText("保存").performClick()
         waitFor("手工录入路径检查")

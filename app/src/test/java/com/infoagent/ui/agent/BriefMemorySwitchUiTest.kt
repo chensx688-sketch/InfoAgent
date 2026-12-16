@@ -15,6 +15,7 @@ import com.infoagent.ui.theme.InfoAgentTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -26,11 +27,14 @@ import org.robolectric.annotation.Config
 class BriefMemorySwitchUiTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
-    @Test fun sharedNativeSwitchPreviewsThenCommitsOnceAndCancelsOutOfRail() {
+    @Test fun lightSwitchPreviewsThenCommitsOnceAndCancelsOutOfRail() = exercise(false)
+    @Test fun darkSwitchPreviewsThenCommitsOnceAndCancelsOutOfRail() = exercise(true)
+
+    private fun exercise(dark: Boolean) {
         var position: Float? = null
         val selections = mutableListOf<Int>()
         compose.setContent {
-            InfoAgentTheme(darkTheme = false) {
+            InfoAgentTheme(darkTheme = dark) {
                 var selected by remember { mutableIntStateOf(0) }
                 BriefMemorySwitch(selected = selected, onSelect = {
                     selections += it
@@ -39,6 +43,8 @@ class BriefMemorySwitchUiTest {
             }
         }
         val rail = compose.onNodeWithTag("brief-memory-switch")
+        val lens = compose.onNodeWithTag("brief-memory-switch-lens", useUnmergedTree = true)
+        val rest = lens.fetchSemanticsNode().boundsInRoot
         rail.performTouchInput {
             down(centerLeft + Offset(width * 0.25f, 0f))
             moveTo(centerLeft + Offset(width * 0.75f, 0f))
@@ -49,12 +55,17 @@ class BriefMemorySwitchUiTest {
         }
         compose.onNodeWithText("简报").assertIsSelected()
         compose.onNodeWithText("记忆").assertIsNotSelected()
+        val held = lens.fetchSemanticsNode().boundsInRoot
+        assertTrue("Single lens follows across titles", held.center.x > rest.center.x + 30f)
+        assertTrue(held.width > rest.width * 1.20f)
         rail.performTouchInput { up() }
         compose.onNodeWithText("记忆").assertIsSelected()
         compose.runOnIdle {
             assertNull(position)
             assertEquals(listOf(1), selections)
         }
+        val committed = lens.fetchSemanticsNode().boundsInRoot
+        assertEquals("Expanded lens settles back to rest size", rest.width, committed.width, 3f)
         rail.performTouchInput {
             down(centerLeft + Offset(width * 0.75f, 0f))
             moveTo(centerLeft + Offset(width * 0.25f, 0f))
@@ -66,6 +77,8 @@ class BriefMemorySwitchUiTest {
             assertNull(position)
             assertEquals(listOf(1), selections)
         }
+        assertEquals("Cancelled lens returns to the committed title", committed.center.x,
+            lens.fetchSemanticsNode().boundsInRoot.center.x, 3f)
         compose.onNodeWithText("简报").performClick().assertIsSelected()
         compose.runOnIdle { assertEquals(listOf(1, 0), selections) }
     }
