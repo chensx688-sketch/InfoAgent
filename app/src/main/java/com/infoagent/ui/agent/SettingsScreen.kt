@@ -237,8 +237,9 @@ private fun SettingsTab(
         if (show("brief")) {
         Spacer(Modifier.height(16.dp))
         Text("简报时间", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+        var briefConfigurationChanged by remember { mutableStateOf(0) }
         Text(
-            "到点自动生成并推送；改完点「保存并重排」立即生效。",
+            "按保存的时间安排生成；系统可能延迟，通知关闭不影响在应用内查看。",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -280,6 +281,7 @@ private fun SettingsTab(
                     android.widget.Toast.makeText(context, invalid, duration).show()
                 } else {
                     com.infoagent.remind.BriefingScheduler.scheduleAll(context)
+                    briefConfigurationChanged++
                     android.widget.Toast.makeText(context, "已保存简报时间", android.widget.Toast.LENGTH_SHORT).show()
                 }
             }
@@ -305,13 +307,14 @@ private fun SettingsTab(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(bottom = 4.dp),
         )
+        ScheduledBriefHealthSection(context, briefConfigurationChanged)
         }
 
         if (show("brief")) {
         Spacer(Modifier.height(16.dp))
-        Text("提醒", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+        Text("备忘提醒", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
         Text(
-            "到点用系统通知横幅提醒（高优先级渠道），不再自绘悬浮窗。",
+            "以下权限只影响备忘的精确提醒，不决定定时简报能否启动。",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
