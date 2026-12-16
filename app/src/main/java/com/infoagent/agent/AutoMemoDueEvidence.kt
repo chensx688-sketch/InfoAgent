@@ -13,6 +13,13 @@ internal object AutoMemoDueEvidence {
     private val dateOrTime = Regex("""\d{4}[-/年]\d|\d{1,2}(?:[/-]\d{1,2}|月\d)|\d{1,2}[:：]\d{2}|[\d一二两三四五六七八九十]+点(?:半|钟|[\d分]|\b)?|今天|今日|明天|后天|昨天|前天|周末|下周|上周|这周|本周|[周星期][一二三四五六日天]|月底|下月|本月|上月|今年|去年|明年|早上|傍晚|日期|截止|今晚|今早|上午|下午|中午|凌晨|晚上|一会儿|小时后|天后|有空|改天|稍后""")
     private val untrustedChronology = Regex("""聊天记录|转发|补发|转述|转录|截图|旧消息|历史消息|消息回放""")
 
+    /** New AI titles keep timing in due, but legacy/manual titles can start with the same time. */
+    fun withoutLeadingExactTime(text: String): String {
+        val trimmed = text.trim()
+        val match = (iso.find(trimmed) ?: relative.find(trimmed))?.takeIf { it.range.first == 0 }
+        return match?.let { trimmed.substring(it.range.last + 1) }.takeUnless { it.isNullOrBlank() } ?: trimmed
+    }
+
     fun mentionsTime(text: String): Boolean = dateOrTime.containsMatchIn(text)
 
     fun isReplay(text: String): Boolean = untrustedChronology.containsMatchIn(text)

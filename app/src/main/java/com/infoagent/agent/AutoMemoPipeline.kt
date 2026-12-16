@@ -406,7 +406,8 @@ class AutoMemoPipeline(
         return TimingEvidence(emptySet()).takeIf { sameDay && !AutoMemoDueEvidence.mentionsTime(text) }
     }
 
-    private fun normalize(text: String): String = text.lowercase().replace(TITLE_PUNCTUATION, "")
+    private fun normalize(text: String): String =
+        AutoMemoDueEvidence.withoutLeadingExactTime(text).lowercase().replace(TITLE_PUNCTUATION, "")
 
     private fun parseIso(text: String?): Long? {
         if (text.isNullOrBlank()) return null
