@@ -6,7 +6,17 @@ import android.app.Person
 import android.os.UserHandle
 import android.service.notification.StatusBarNotification
 import androidx.test.core.app.ApplicationProvider
+import com.infoagent.agent.AutoMemoPipeline
+import com.infoagent.agent.AgentClient
+import com.infoagent.core.ApiConfig
+import com.infoagent.agent.ChatMessage
+import com.infoagent.agent.ChatResult
 import com.infoagent.data.db.InfoAgentDatabase
+import com.infoagent.data.repo.AgendaItem
+import com.infoagent.data.repo.TodayAgenda
+import com.infoagent.data.util.DayBoundary
+import kotlinx.coroutines.flow.first
+import org.junit.Assert.assertNull
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -76,6 +86,44 @@ class SystemNotificationCaptureTest {
                 .build()
             post("ignored", selfOnly)
             runBlocking { assertEquals(2L, db.messageDao().countAll()) }
+
+            // Actual platform object through notification callback, parser, Room, fake model,
+            // persisted memo/source, and the same repository query/ranking that powers Today.
+            val actionTitle = "提交测量手簿"
+            val action = Notification.Builder(app, "synthetic").setSmallIcon(android.R.drawable.ic_dialog_email)
+                .setStyle(Notification.MessagingStyle(user).setConversationTitle("测量实训")
+                    .setGroupConversation(false)
+                    .addMessage("请提交测量手簿", timestamp, sender))
+                .build()
+            post("新增 1", action, tag = "synthetic-action")
+            runBlocking {
+                val captured = db.messageDao().messagesAfterId(0, 20).single { it.content == "请提交测量手簿" }
+                val day = DayBoundary.dayOf(timestamp)
+                val mock = object : AgentClient {
+                    override suspend fun complete(config: ApiConfig, messages: List<ChatMessage>,
+                        onDelta: ((String) -> Unit)?): ChatResult {
+                        assertTrue("请提交测量手簿" in messages.last().content)
+                        return ChatResult(
+                            """{"items":[{"title":"$actionTitle","source_msg_ids":[CAPTURED],"due":null}]}"""
+                                .replace("CAPTURED", captured.id.toString()), 25, 15,
+                        )
+                    }
+                    override fun cancel() = Unit
+                }
+                val pipeline = AutoMemoPipeline(db, mock,
+                    { ApiConfig("https://unused.invalid", apiKey = "fake", model = "fake") },
+                    { timestamp }, { day })
+                assertTrue(pipeline.run() is AutoMemoPipeline.Outcome.Created)
+                assertEquals(AutoMemoPipeline.Outcome.Nothing, pipeline.run())
+                val persisted = db.memoDao().list(day, "TEMP").single { it.text == actionTitle }
+                assertEquals("AI", persisted.origin)
+                assertNull(persisted.assignedTime)
+                assertNull(db.scheduleDao().reminderOfMemo(persisted.id))
+                assertEquals(captured.id, db.memoDao().sourcesOfMemo(persisted.id).single().msgId)
+                val dueToday = db.memoDao().agenda(day, DayBoundary.dayRange(day)[1]).first()
+                val todayTasks = TodayAgenda.rank(emptyList(), dueToday, timestamp).filterIsInstance<AgendaItem.Task>()
+                assertEquals(persisted.id, todayTasks.single { it.memo.text == actionTitle }.memo.id)
+            }
         } finally {
             controller.destroy()
         }
