@@ -1,15 +1,15 @@
 {
-  "versionCode": 58,
-  "versionName": "1.10.7",
-  "apkUrl": "https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.7/app-release.apk",
+  "versionCode": 59,
+  "versionName": "1.10.8",
+  "apkUrl": "https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.8/app-release.apk",
   "apkUrls": [
-    "https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.7/app-release.apk",
-    "https://ghfast.top/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.7/app-release.apk",
-    "https://gh-proxy.com/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.7/app-release.apk",
-    "https://ghproxy.net/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.7/app-release.apk"
+    "https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.8/app-release.apk",
+    "https://ghfast.top/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.8/app-release.apk",
+    "https://gh-proxy.com/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.8/app-release.apk",
+    "https://ghproxy.net/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.8/app-release.apk"
   ],
-  "sha256": "cf4f8870279e3eb06bc2e257d35beb534f0a6b15a3d70056b4f27743206ec23e",
-  "notes": "今日先看最重要的事，保留手工新增；重做消息、简报和设置。AI 待办保留原话，未经确认不自动提醒。原签名覆盖升级。",
+  "sha256": "1ff5ba98cdb0b2c1b8253c73d1b1f96a685b8b460c4c6d48e30189eddcd56bd3",
+  "notes": "底栏显示真实背景折射，拖动与放手过渡更连贯。深色改为中性近黑；按钮、筛选、菜单和开关统一玻璃细边与按压反馈。",
   "minSdk": 26,
   "keyChange": false
 }
