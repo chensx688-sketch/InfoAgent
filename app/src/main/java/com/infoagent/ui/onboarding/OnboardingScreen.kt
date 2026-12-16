@@ -173,7 +173,7 @@ fun OnboardingScreen(onDone: () -> Unit) {
             }
             Spacer(Modifier.height(Space.md))
             Text(
-                "消息先保存在本机。配置模型后，自动整理和简报只发送本机筛出的相关内容。",
+                "消息先保存在本机。配置模型后，自动整理和简报会向所选模型发送本机筛出的相关消息；长期记忆会发送你手写或确认过的备忘。",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

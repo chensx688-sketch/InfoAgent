@@ -34,6 +34,7 @@ class OnboardingNestedUiTest {
         }
         fun touch(label: String) = compose.onNodeWithText(label).performScrollTo().assertIsDisplayed()
             .assertHeightIsAtLeast(48.dp).performClick()
+        compose.onNodeWithText("长期记忆会发送", substring = true).assertExists()
         touch("开始配置")
         compose.onNodeWithText("去系统设置开启").performScrollTo().assertIsDisplayed()
         touch("暂不授权，继续")
