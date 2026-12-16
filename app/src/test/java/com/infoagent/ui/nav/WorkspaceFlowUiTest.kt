@@ -22,6 +22,8 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import com.infoagent.data.db.InfoAgentDatabase
 import com.infoagent.data.db.MemoItemEntity
+import com.infoagent.data.db.MemoSourceEntity
+import com.infoagent.data.db.WechatMessageEntity
 import com.infoagent.data.util.DayBoundary
 import com.infoagent.ui.memos.LocalMemoEditorHost
 import com.infoagent.ui.theme.InfoAgentTheme
@@ -124,14 +126,22 @@ class WorkspaceFlowUiTest {
         val now = System.currentTimeMillis()
         val todayCutoff = DayBoundary.dayRange(day)[1]
         runBlocking {
-            db.memoDao().insert(MemoItemEntity(kind = "TEMP", text = "已写入的 AI 备忘", origin = "AI",
+            val message = db.messageDao().insert(WechatMessageEntity(
+                peerId = "synthetic-source", direction = "IN", msgType = "TEXT",
+                content = "真实存储测试，不带任何个人信息", ts = now, firstTs = now, lastTs = now,
+                dedupKey = "today-inline-memo-source",
+            ))
+            val memo = db.memoDao().insert(MemoItemEntity(kind = "TEMP", text = "已写入的 AI 备忘", origin = "AI",
                 sortOrder = 1, cycleDate = day, assignedTime = todayCutoff + 60_000,
-                createdAt = now, updatedAt = now))
+                sourceMsgId = message, createdAt = now, updatedAt = now))
+            db.memoDao().insertSource(MemoSourceEntity(memoId = memo, msgId = message))
             db.memoDao().insert(MemoItemEntity(kind = "TEMP", text = "今日手写备忘", origin = "MANUAL",
                 sortOrder = 2, cycleDate = day, createdAt = now, updatedAt = now))
         }
         compose.setContent { InfoAgentTheme(darkTheme = false) { AppNavHost() } }
         waitFor("今日手写备忘")
+        waitFor("已写入的 AI 备忘")
+        compose.onNodeWithText("已写入的 AI 备忘").assertIsDisplayed()
         // Opening from Today keeps the bottom tab selected and reads the persisted memo list.
         compose.onNodeWithText("全部备忘").assertIsDisplayed().performClick()
         waitFor("已写入的 AI 备忘")

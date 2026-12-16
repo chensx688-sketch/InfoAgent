@@ -36,12 +36,12 @@ import com.infoagent.data.util.DayBoundary
 import com.infoagent.capture.Attention
 import com.infoagent.capture.NotificationAccess
 import com.infoagent.capture.NotifyCaptureService
+import com.infoagent.data.db.MemoItemEntity
 import com.infoagent.data.repo.AgendaItem
 import com.infoagent.data.repo.RefFocus
 import com.infoagent.ui.agent.RefFocusScreen
 import com.infoagent.ui.design.LocalDockInset
 import com.infoagent.ui.memos.MemosScreen
-import com.infoagent.ui.memos.isAiMemo
 import com.infoagent.ui.util.TimeFormat
 import com.infoagent.ui.nav.LocalWorkspacePaneActive
 import kotlinx.coroutines.CancellationException
@@ -102,7 +102,10 @@ fun TodayScreen(onCapture: () -> Unit, vm: TodayViewModel = viewModel()) {
     val sections = remember(current.items) { splitTodayAgenda(current.items) }
     val htmlLight = colors.background.luminance() >= 0.5f
     val taskCount = current.items.count { it is AgendaItem.Task }
-    val aiTaskCount = current.items.count { it is AgendaItem.Task && isAiMemo(it.memo.origin) }
+    val priorityIds = (listOfNotNull(sections.lead) + sections.next)
+        .filterIsInstance<AgendaItem.Task>().map { it.memo.id }.toSet()
+    val aiPreview = current.freshAiMemos.filterNot { it.id in priorityIds }.take(2)
+    val displayedMemoIds = aiPreview.map { it.id }.toSet()
     val replyCount = current.items.count { it is AgendaItem.Note && it.receipt.kind == Attention.Kind.REPLY }
     val worthReading = current.items.size - taskCount - replyCount
     val access = NotificationAccess.isGranted(context)
@@ -241,11 +244,14 @@ fun TodayScreen(onCapture: () -> Unit, vm: TodayViewModel = viewModel()) {
                         agendaRows(sections.next, hero = false)
                     }
                     item("today-memos-shelf") {
-                        TodayMemosShelf(total = taskCount, ai = aiTaskCount, onOpen = onMemos)
+                        TodayMemosShelf(total = taskCount, previews = aiPreview, onOpen = onMemos,
+                            onSource = { source = it })
                     }
                     for (group in sections.remaining) {
-                        item("agenda-section-" + group.title) { AgendaHeading(group.title, group.items.size) }
-                        agendaRows(group.items, hero = false)
+                        val remaining = group.items.filterNot { it is AgendaItem.Task && it.memo.id in displayedMemoIds }
+                        if (remaining.isEmpty()) continue
+                        item("agenda-section-" + group.title) { AgendaHeading(group.title, remaining.size) }
+                        agendaRows(remaining, hero = false)
                     }
                     if (!htmlLight) item("agenda-receipts") {
                         LiquidTextButton(onClick = { log = true }, modifier = Modifier.padding(top = 20.dp)) {
@@ -267,23 +273,38 @@ fun TodayScreen(onCapture: () -> Unit, vm: TodayViewModel = viewModel()) {
 }
 
 @Composable
-private fun TodayMemosShelf(total: Int, ai: Int, onOpen: () -> Unit) {
+private fun TodayMemosShelf(
+    total: Int, previews: List<MemoItemEntity>, onOpen: () -> Unit, onSource: (Long) -> Unit,
+) {
     val colors = MaterialTheme.colorScheme
-    Row(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 3.dp).testTag("today-memos-shelf"),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        Column(Modifier.weight(1f)) {
-            Text("备忘", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            Text(
-                if (total == 0) "今天没有待处理的备忘"
-                else if (ai == 0) "今日待处理 $total 条"
-                else "今日待处理 $total 条 · AI 整理 $ai 条",
-                color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
-            )
+    Column(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 3.dp).testTag("today-memos-shelf")) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(Modifier.weight(1f)) {
+                Text("备忘", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text(
+                    if (total == 0) "今天没有到期待办" else "今日待处理 $total 条",
+                    color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            LiquidTextButton(onClick = onOpen) {
+                Text("打开备忘")
+                Icon(Icons.Outlined.ChevronRight, null, Modifier.size(16.dp))
+            }
         }
-        LiquidTextButton(onClick = onOpen) {
-            Text("打开备忘")
-            Icon(Icons.Outlined.ChevronRight, null, Modifier.size(16.dp))
+        previews.forEach { memo ->
+            HorizontalDivider(color = colors.outlineVariant.copy(alpha = .45f))
+            Column(Modifier.fillMaxWidth().clickable {
+                val anchor = memo.sourceMsgId
+                if (anchor != null) onSource(anchor) else onOpen()
+            }.padding(horizontal = 2.dp, vertical = 10.dp)) {
+                Text(memo.text, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.bodyLarge)
+                val deadline = memo.assignedTime?.let {
+                    "截止 " + TimeFormat.dayLabel(it) + " " + TimeFormat.clock(it)
+                } ?: "无明确截止时间"
+                Text("AI 整理 · $deadline", style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant)
+            }
         }
     }
 }

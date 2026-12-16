@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.infoagent.data.db.InfoAgentDatabase
+import com.infoagent.data.db.MemoItemEntity
 import com.infoagent.data.repo.AgendaItem
 import com.infoagent.data.repo.MemoRepository
 import com.infoagent.data.repo.Receipt
@@ -15,7 +16,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 
-data class TodayState(val receipts: List<Receipt>, val items: List<AgendaItem>, val now: Long, val failed: Boolean = false)
+data class TodayState(
+    val receipts: List<Receipt>,
+    val items: List<AgendaItem>,
+    val now: Long,
+    val failed: Boolean = false,
+    val freshAiMemos: List<MemoItemEntity> = emptyList(),
+)
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class TodayViewModel(app: Application) : AndroidViewModel(app) {
@@ -45,8 +52,10 @@ class TodayViewModel(app: Application) : AndroidViewModel(app) {
         ) { rows, peers, focus, ignored ->
             TodayAgenda.classify(rows, peers, focus = focus.toSet(), ignored = ignored.toSet())
         }
-        combine(receipts, db.memoDao().agenda(date, range[1]), clock) { rows, memos, now ->
-            TodayState(rows, TodayAgenda.rank(rows, memos, now), now)
+        val newAiMemos = db.memoDao().observeOpenAiMessageMemos(8)
+        combine(receipts, db.memoDao().agenda(date, range[1]), clock, newAiMemos) { rows, memos, now, latest ->
+            TodayState(rows, TodayAgenda.rank(rows, memos, now), now,
+                freshAiMemos = latest.filter { it.cycleDate == date })
         }
     }.retryWhen { cause, attempt ->
         if (cause !is Exception || cause is kotlinx.coroutines.CancellationException) return@retryWhen false
