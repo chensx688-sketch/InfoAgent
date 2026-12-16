@@ -62,8 +62,13 @@ class DockBackdrop(val layer: GraphicsLayer) {
 fun Modifier.recordBackdrop(backdrop: DockBackdrop?): Modifier {
     if (backdrop == null) return this
     return onGloballyPositioned { backdrop.coordinates = it }.drawWithContent {
-        backdrop.layer.record { this@drawWithContent.drawContent() }
-        drawLayer(backdrop.layer)
+        val layer = backdrop.layer
+        if (!canUseDockLayer(size.width, size.height, layer.isReleased)) {
+            drawContent()
+            return@drawWithContent
+        }
+        layer.record { this@drawWithContent.drawContent() }
+        drawLayer(layer)
     }
 }
 
@@ -276,12 +281,20 @@ private fun RegisteredLens(
             .drawBehind {
                 val dest = coordinates
                 val source = backdrop.coordinates
-                if (dest != null && source != null && dest.isAttached && source.isAttached) {
-                    // Full Compose mapping, not just x/y offsets. Nav transitions can move or
-                    // transform the recorded page differently from the optical viewport.
+                val layer = backdrop.layer
+                if (dest != null && source != null && dest.isAttached && source.isAttached &&
+                    canUseDockLayer(layer.size.width.toFloat(), layer.size.height.toFloat(), layer.isReleased)
+                ) {
+                    // A transition may invalidate layout coordinates before the draw. A missing
+                    // registration is clear glass, not a reason to fail the application frame.
                     samplingMatrix.reset()
-                    dest.transformFrom(source, samplingMatrix)
-                    withTransform({ transform(samplingMatrix) }) { drawLayer(backdrop.layer) }
+                    val registered = try {
+                        dest.transformFrom(source, samplingMatrix)
+                        true
+                    } catch (_: IllegalStateException) {
+                        false
+                    }
+                    if (registered) withTransform({ transform(samplingMatrix) }) { drawLayer(layer) }
                 }
             },
     )
@@ -299,13 +312,21 @@ private fun Modifier.dockRefraction(pressure: Float, dark: Boolean): Modifier {
             null
         }
     } ?: return this
+    val effects = remember(shader) {
+        DockEffectGate(
+            create = { frame ->
+                shader.setFloatUniform("bounds", frame.width, frame.height)
+                shader.setFloatUniform("strength", frame.pressure)
+                shader.setFloatUniform("darkMode", if (frame.dark) 1f else 0f)
+                android.graphics.RenderEffect.createRuntimeShaderEffect(shader, "scene").asComposeRenderEffect()
+            },
+            onNativeFailure = {
+                Log.w("InfoAgentGlass", "Runtime effect rejected; using registered clear dock (${it.javaClass.simpleName})")
+            },
+        )
+    }
     return graphicsLayer {
-        if (size.width > 0f && size.height > 0f) {
-            shader.setFloatUniform("bounds", size.width, size.height)
-            shader.setFloatUniform("strength", pressure)
-            shader.setFloatUniform("darkMode", if (dark) 1f else 0f)
-            renderEffect = android.graphics.RenderEffect.createRuntimeShaderEffect(shader, "scene").asComposeRenderEffect()
-        }
+        renderEffect = effects.resolve(DockEffectRequest(size.width, size.height, pressure, dark))
     }
 }
 
