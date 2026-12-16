@@ -5,6 +5,9 @@ import androidx.room.withTransaction
 import com.infoagent.agent.model.AutoMemoItem
 import com.infoagent.data.db.AgentTraceEntity
 import com.infoagent.data.db.AutoMemoJobEntity
+import com.infoagent.data.db.ConversationEntity
+import com.infoagent.capture.Attention
+import com.infoagent.capture.NotificationRelevance
 import com.infoagent.data.db.InfoAgentDatabase
 import com.infoagent.data.db.MemoItemEntity
 import com.infoagent.data.db.MemoSourceEntity
@@ -163,7 +166,11 @@ class AutoMemoPipeline(
                 "${JSONObject.quote(m.content.take(160))}（${JSONObject.quote(m.peerName)}）"
         }
         val prompt = listOf(
-            ChatMessage("system", Prompts.autoMemoSystem(dateProvider(), zone, requestNow)),
+            ChatMessage(
+                "system",
+                Prompts.autoMemoSystem(dateProvider(), zone, requestNow) +
+                    "\n只提取明确由这位通知接收者本人执行的行动。发件人自述、指派他人、群里的普通问句、已完成的事，以及无法确定执行人时，全部跳过。",
+            ),
             ChatMessage("user", Prompts.autoMemoUserPrompt(lines)),
         )
 
@@ -298,11 +305,16 @@ class AutoMemoPipeline(
         val zone = DayBoundary.zone
         val sinceTs = now - SCAN_WINDOW_DAYS * 24L * 60 * 60 * 1000
         val candidates = ArrayList<WechatMessageEntity>(limit)
+        val conversations = mutableMapOf<String, ConversationEntity?>()
         while (cursor < end) {
             val page = db.messageDao().autoMemoCandidates(cursor, end, sinceTs, PAGE_SIZE)
             for (message in page) {
-                if (message.ts > now || !com.infoagent.capture.Attention.canSummarize(message)) continue
+                if (message.ts > now || !Attention.canSummarize(message)) continue
                 if (evidenceFor(message, now, zone) == null) continue
+                val conversation = if (conversations.containsKey(message.peerId)) conversations[message.peerId] else {
+                    db.messageDao().conversation(message.peerId).also { conversations[message.peerId] = it }
+                }
+                if (!isEligibleOwner(message, conversation)) continue
                 candidates.add(message)
                 // 到达上限后不能跳到页尾，余下的有效消息还未发送。
                 if (candidates.size == limit) return Batch(candidates, message.id, start)
@@ -325,15 +337,17 @@ class AutoMemoPipeline(
         val now = clock()
         val sentIds = messages.mapTo(mutableSetOf()) { it.id }
         val live = db.messageDao().byIds(sentIds.toList()).associateBy { it.id }
-        val muted = messages.map { it.peerId }.distinct().filter {
-            db.messageDao().conversation(it)?.muted == 1L
-        }.toSet()
+        // The model round trip can race group/mute edits. Classify against the current DB
+        // snapshot inside the same transaction as the task and its source links.
+        val conversations = messages.map { it.peerId }.distinct().associateWith {
+            db.messageDao().conversation(it)
+        }
         val byId = messages.filter { sent ->
             val current = live[sent.id]
-            current != null && current.recalled == 0L && sent.peerId !in muted &&
-                current.peerId == sent.peerId && current.appSource == sent.appSource &&
-                current.content == sent.content && current.ts == sent.ts &&
-                com.infoagent.capture.Attention.canSummarize(current)
+            current != null && current.peerId == sent.peerId && current.appSource == sent.appSource &&
+                current.content == sent.content && current.ts == sent.ts && current.sender == sent.sender &&
+                current.source == sent.source && current.direction == sent.direction && current.msgType == sent.msgType &&
+                isEligibleOwner(current, conversations[sent.peerId])
         }.associateBy { it.id }
         val temp = db.memoDao().list(today, "TEMP")
         val existingTitles = (db.memoDao().list(today, "DAILY") + temp.filter { it.done == 0L })
@@ -389,6 +403,12 @@ class AutoMemoPipeline(
         }
         return InsertResult(ids, dropped)
     }
+
+    private fun isEligibleOwner(message: WechatMessageEntity, conversation: ConversationEntity?): Boolean =
+        conversation?.muted != 1L && NotificationRelevance.evaluate(
+            message,
+            group = conversation?.isGroup != 0L,
+        ).autoMemoEligible
 
     private data class TimingEvidence(val instants: Set<Long>)
 

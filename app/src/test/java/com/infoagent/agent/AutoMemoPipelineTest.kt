@@ -77,6 +77,9 @@ class AutoMemoPipelineTest {
         key: String, text: String, peer: String = "课程群", type: String = "text",
         ts: Long = fixtureNow, source: String = "notification",
     ): Long {
+        if (db.messageDao().conversation(peer) == null) {
+            db.messageDao().upsertConversation(ConversationEntity(peer, name = peer, isGroup = 0))
+        }
         return db.messageDao().insert(
             WechatMessageEntity(
                 peerId = peer, peerName = peer, direction = "IN", msgType = type, content = text,
@@ -597,5 +600,59 @@ class AutoMemoPipelineTest {
         assertEquals(due.toInstant().toEpochMilli(), saved.assignedTime)
         assertEquals("AI", saved.origin)
         assertEquals(valid, db.memoDao().sourcesOfMemo(saved.id).single().msgId)
+    }
+
+    @Test
+    fun groupChatterAndOtherAssigneesNeverReachAutoMemoEvenIfMentionedByModel() = runBlocking {
+        db = InfoAgentDatabase.build(context, "automemo-owner-group.db")
+        val peer = "实训会话"
+        db.messageDao().upsertConversation(ConversationEntity(peer, isGroup = 1))
+        val omitted = listOf(
+            message("group-chatter", "这个表看着怪怪的，可以吗？", peer),
+            message("other-owner", "请小王提交测量记录", peer),
+            message("other-ping", "@小王 麻烦你确认表格", peer),
+            message("group-info", "我们已经发过测量记录了", peer),
+        )
+        val public = message("public-group", "@所有人 请提交实训作业", peer)
+        val genuine = message("direct-action", "请把测量原始记录发给我", "直接会话")
+        val client = FakeClient("""{"items":[
+            {"title":"提交测量记录","source_msg_ids":[${omitted[1]}]},
+            {"title":"发送测量原始记录","source_msg_ids":[$genuine]}
+        ]}""")
+        assertTrue(pipeline(client).run() is AutoMemoPipeline.Outcome.Created)
+        assertEquals(1, client.calls)
+        assertTrue((omitted + public).none { "[#$it]" in client.prompts.single() })
+        val memo = db.memoDao().list("2026-11-04", "TEMP").single()
+        assertEquals("发送测量原始记录", memo.text)
+        assertEquals(genuine, db.memoDao().sourcesOfMemo(memo.id).single().msgId)
+    }
+
+    @Test
+    fun switchingToGroupWhileModelRunsRevalidatesOwnerBeforeSaving() = runBlocking {
+        db = InfoAgentDatabase.build(context, "automemo-owner-live.db")
+        val peer = "会话"
+        db.messageDao().upsertConversation(ConversationEntity(peer, isGroup = 0))
+        val id = message("new-group", "请把测量原始记录发给我", peer)
+        val client = FakeClient("""{"items":[{"title":"发送测量原始记录","source_msg_ids":[$id]}]}""")
+        client.beforeReply = { db.messageDao().upsertConversation(ConversationEntity(peer, isGroup = 1)) }
+        assertEquals(AutoMemoPipeline.Outcome.Nothing, pipeline(client).run())
+        assertEquals(1, client.calls)
+        assertTrue("[#$id]" in client.prompts.single())
+        assertTrue(db.memoDao().list("2026-11-04", "TEMP").isEmpty())
+        assertEquals(id, db.agentDao().autoMemoProgress())
+    }
+
+    @Test
+    fun explicitGroupAddressCanCreateMemoButUnknownConversationCannotAssumeDirect() = runBlocking {
+        db = InfoAgentDatabase.build(context, "automemo-owner-confirmed-group.db")
+        db.messageDao().upsertConversation(ConversationEntity("课程群", isGroup = 1))
+        val valid = message("group-personal", "[有人@我] 请把测量原始记录发给我")
+        val unknown = messageAt("unconfirmed-direct", "请把仪器借用单发给我", fixtureNow, "未认出会话")
+        val client = FakeClient("""{"items":[{"title":"发送测量原始记录","source_msg_ids":[$valid]}]}""")
+        assertTrue(pipeline(client).run() is AutoMemoPipeline.Outcome.Created)
+        assertTrue("[#$valid]" in client.prompts.single())
+        assertTrue("[#$unknown]" !in client.prompts.single())
+        val memo = db.memoDao().list("2026-11-04", "TEMP").single()
+        assertEquals(valid, db.memoDao().sourcesOfMemo(memo.id).single().msgId)
     }
 }
