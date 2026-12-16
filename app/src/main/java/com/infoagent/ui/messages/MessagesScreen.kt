@@ -190,7 +190,6 @@ fun MessagesScreen(
     val requester = remember { FocusRequester() }
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
-    val searchScope = rememberCoroutineScope()
     var focusRequested by remember { mutableStateOf(false) }
     var toolsOpen by rememberSaveable { mutableStateOf(false) }
 
@@ -201,14 +200,6 @@ fun MessagesScreen(
         searchOpen = false
         query = ""
         searchResults = emptyList()
-    }
-    if (paneActive && selectedPeer == null && searchOpen && focusRequested) {
-        androidx.compose.runtime.LaunchedEffect(Unit) {
-            requester.requestFocus()
-            withFrameNanos { }
-            keyboard?.show()
-            focusRequested = false
-        }
     }
     androidx.compose.runtime.LaunchedEffect(paneActive) {
         if (!paneActive) focusRequested = false
@@ -332,25 +323,33 @@ fun MessagesScreen(
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { q ->
-                        query = q
-                        searchScope.launch { searchScroll.scrollToItem(0) }
-                    },
-                    modifier = Modifier.weight(1f).focusRequester(requester).testTag("message-search-field"),
-                    singleLine = true,
-                    placeholder = { Text("关键词、原话") },
-                    trailingIcon = if (query.isNotEmpty()) {
-                        { LiquidIconButton(onClick = {
-                            query = ""
-                            searchScope.launch { searchScroll.scrollToItem(0) }
-                        }) {
-                            Icon(Icons.Outlined.Close, contentDescription = "清除搜索")
-                        } }
-                    } else null,
-                )
-                LiquidTextButton(onClick = { closeSearch() }) { Text("取消") }
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { q ->
+                            query = q
+                            searchScroll.requestScrollToItem(0)
+                        },
+                        modifier = Modifier.weight(1f).focusRequester(requester).testTag("message-search-field"),
+                        singleLine = true,
+                        placeholder = { Text("关键词、原话") },
+                        trailingIcon = if (query.isNotEmpty()) {
+                            { LiquidIconButton(onClick = {
+                                query = ""
+                                searchScroll.requestScrollToItem(0)
+                            }) {
+                                Icon(Icons.Outlined.Close, contentDescription = "清除搜索")
+                            } }
+                        } else null,
+                    )
+                    if (paneActive && selectedPeer == null && searchOpen && focusRequested) {
+                        androidx.compose.runtime.LaunchedEffect(Unit) {
+                            requester.requestFocus()
+                            withFrameNanos { }
+                            keyboard?.show()
+                            focusRequested = false
+                        }
+                    }
+                    LiquidTextButton(onClick = { closeSearch() }) { Text("取消") }
                 }
                 Row(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     QuerySource.entries.forEach { source ->
@@ -358,7 +357,7 @@ fun MessagesScreen(
                             selected = searchSource == source.name,
                             onClick = {
                                 searchSource = source.name
-                                searchScope.launch { searchScroll.scrollToItem(0) }
+                                searchScroll.requestScrollToItem(0)
                             },
                             label = { Text(source.label) },
                         )
