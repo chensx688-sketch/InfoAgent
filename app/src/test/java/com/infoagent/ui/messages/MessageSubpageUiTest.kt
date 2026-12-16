@@ -73,17 +73,21 @@ class MessageSubpageUiTest {
 
     @Test
     @Config(qualifiers = "w540dp-h320dp-xhdpi")
-    fun wideShortViewportKeepsHitControlsBesideInputAndAnnouncesTheResult() {
+    fun wideShortViewportKeepsHitControlsBesideInputAndKeepsFieldFocused() {
+        val viewportHeight = mutableStateOf(310.dp)
+        val query = mutableStateOf("测试")
         compose.setContent {
             InfoAgentTheme(darkTheme = true) {
-                Box(Modifier.width(500.dp).height(218.dp)) {
+                Box(Modifier.width(500.dp).height(viewportHeight.value)) {
                     ConversationViewport { compact ->
-                        ConversationSearchControls("测试", {}, 3, 1, {}, {}, compactHeight = compact)
+                        ConversationSearchControls(query.value, { query.value = it }, 3, 1, {}, {}, compactHeight = compact)
                     }
                 }
             }
         }
-        val field = compose.onNode(hasSetTextAction()).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        compose.onNode(hasSetTextAction()).performClick().assertIsFocused()
+        compose.runOnIdle { viewportHeight.value = 218.dp }
+        val field = compose.onNode(hasSetTextAction()).assertIsDisplayed().assertIsFocused().fetchSemanticsNode().boundsInRoot
         val following = compose.onNodeWithContentDescription("下一条命中").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         assertTrue(following.top >= field.top && following.top < field.bottom)
         assertTrue(following.left > field.right)

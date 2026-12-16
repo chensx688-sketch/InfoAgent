@@ -95,6 +95,8 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.ui.graphics.luminance
 import com.infoagent.ui.design.Motion
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -665,7 +667,6 @@ internal fun ConversationViewport(content: @Composable ColumnScope.(compactSearc
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ConversationSearchControls(
     query: String, onQueryChange: (String) -> Unit, hitCount: Int, cursor: Int,
@@ -675,61 +676,70 @@ internal fun ConversationSearchControls(
     val resultIndex = if (hitCount > 0) cursor.coerceIn(0, hitCount - 1) + 1 else 0
     val announcedResult = if (hitCount == 0) "未找到" else "第 $resultIndex 条，共 $hitCount 条"
     val inset = if (compactHeight) 4.dp else 12.dp
-    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = inset)) {
-        // With the IME open and a wide but short viewport, regain a full row for the messages.
-        // Do not shrink the text field or the touch targets on a narrow/large-type viewport.
-        val inline = compactHeight && maxWidth >= (if (LocalDensity.current.fontScale >= 1.25f) 400.dp else 340.dp)
-        val input: @Composable (Modifier) -> Unit = { modifier ->
-            OutlinedTextField(
-                value = query, onValueChange = onQueryChange, modifier = modifier,
-                singleLine = true, label = { Text("本会话内搜索") },
-                shape = RoundedCornerShape(16.dp),
-                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
-                    imeAction = androidx.compose.ui.text.input.ImeAction.Search,
-                ),
-                keyboardActions = androidx.compose.foundation.text.KeyboardActions(
-                    onSearch = { defaultKeyboardAction(androidx.compose.ui.text.input.ImeAction.Done) },
-                ),
-            )
-        }
-        val result: @Composable (Modifier) -> Unit = { modifier ->
-            Text(if (inline && hitCount > 0) "$resultIndex/$hitCount" else announcedResult,
-                modifier = modifier.clearAndSetSemantics {
-                    contentDescription = announcedResult
-                    liveRegion = LiveRegionMode.Polite
-                },
-                style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
-        }
-        val navigate: @Composable (Modifier) -> Unit = { modifier ->
-            if (hitCount > 0) Row(modifier, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                LiquidIconButton(modifier = Modifier.size(48.dp), onClick = onPrevious) {
-                    Icon(Icons.Outlined.KeyboardArrowUp, contentDescription = "上一条命中")
-                }
-                LiquidIconButton(modifier = Modifier.size(48.dp), onClick = onNext) {
-                    Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = "下一条命中")
-                }
-            }
-        }
-        Column {
-            if (inline) Row(verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                input(Modifier.weight(1f))
-                if (query.isNotBlank()) {
-                    result(Modifier)
-                    navigate(Modifier)
-                }
-            } else {
-                input(Modifier.fillMaxWidth())
-                if (query.isNotBlank()) FlowRow(
-                    Modifier.fillMaxWidth().padding(top = if (compactHeight) 4.dp else 10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+    val inlineThreshold = if (LocalDensity.current.fontScale >= 1.25f) 400.dp else 340.dp
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = inset)) {
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            // Keep the very same field node in both arrangements. Reparenting it when the
+            // keyboard resizes the viewport would drop focus and can close the keyboard again.
+            val inline = compactHeight && maxWidth >= inlineThreshold
+            Layout(modifier = Modifier.fillMaxWidth(), content = {
+                OutlinedTextField(
+                    value = query, onValueChange = onQueryChange, modifier = Modifier.fillMaxWidth(),
+                    singleLine = true, label = { Text("本会话内搜索") },
+                    shape = RoundedCornerShape(16.dp),
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                        imeAction = androidx.compose.ui.text.input.ImeAction.Search,
+                    ),
+                    keyboardActions = androidx.compose.foundation.text.KeyboardActions(
+                        onSearch = { defaultKeyboardAction(androidx.compose.ui.text.input.ImeAction.Done) },
+                    ),
+                )
+                if (query.isNotBlank()) Row(
+                    horizontalArrangement = if (inline) Arrangement.spacedBy(8.dp) else Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    result(Modifier.align(Alignment.CenterVertically))
-                    navigate(Modifier.align(Alignment.CenterVertically))
+                    Text(if (inline && hitCount > 0) "$resultIndex/$hitCount" else announcedResult,
+                        modifier = (if (inline) Modifier else Modifier.weight(1f)).clearAndSetSemantics {
+                            contentDescription = announcedResult
+                            liveRegion = LiveRegionMode.Polite
+                        },
+                        style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                    if (hitCount > 0) Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        LiquidIconButton(modifier = Modifier.size(48.dp), onClick = onPrevious) {
+                            Icon(Icons.Outlined.KeyboardArrowUp, contentDescription = "上一条命中")
+                        }
+                        LiquidIconButton(modifier = Modifier.size(48.dp), onClick = onNext) {
+                            Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = "下一条命中")
+                        }
+                    }
+                }
+            }) { slots, c ->
+                val width = if (c.hasBoundedWidth) c.maxWidth else maxOf(c.minWidth, 480.dp.roundToPx())
+                val controls = slots.getOrNull(1)
+                val gap = if (controls == null) 0 else when {
+                    inline -> 8.dp.roundToPx()
+                    compactHeight -> 4.dp.roundToPx()
+                    else -> 10.dp.roundToPx()
+                }
+                val side = if (inline) controls?.measure(Constraints(maxWidth = width / 2, maxHeight = c.maxHeight)) else null
+                val inputWidth = (width - if (side != null) side.width + gap else 0).coerceAtLeast(0)
+                val input = slots[0].measure(Constraints(minWidth = inputWidth, maxWidth = inputWidth, maxHeight = c.maxHeight))
+                val below = if (!inline) controls?.measure(Constraints(minWidth = width, maxWidth = width,
+                    maxHeight = if (c.hasBoundedHeight) (c.maxHeight - input.height - gap).coerceAtLeast(0)
+                    else Constraints.Infinity)) else null
+                val height = (if (side != null) maxOf(input.height, side.height)
+                    else input.height + (below?.let { gap + it.height } ?: 0)).coerceIn(c.minHeight, c.maxHeight)
+                layout(width, height) {
+                    if (side != null) {
+                        input.placeRelative(0, (height - input.height) / 2)
+                        side.placeRelative(input.width + gap, (height - side.height) / 2)
+                    } else {
+                        input.placeRelative(0, 0)
+                        below?.placeRelative(0, input.height + gap)
+                    }
                 }
             }
-            HorizontalDivider(Modifier.padding(top = if (compactHeight) 5.dp else 12.dp), color = colors.outlineVariant)
         }
+        HorizontalDivider(Modifier.padding(top = if (compactHeight) 5.dp else 12.dp), color = colors.outlineVariant)
     }
 }
