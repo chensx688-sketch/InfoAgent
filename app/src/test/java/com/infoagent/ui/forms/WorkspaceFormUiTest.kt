@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
@@ -131,8 +132,12 @@ class WorkspaceFormUiTest {
                 InfoAgentTheme(darkTheme = false) {
                     Box(Modifier.width(240.dp)) {
                         NestedActionGroup {
-                            LiquidTextButton(onClick = { chosen = 1 }) { Text("取消返回列表") }
-                            LiquidButton(onClick = { chosen = 2 }) { Text("确认保存整条记录") }
+                            LiquidTextButton(onClick = { chosen = 1 }, modifier = Modifier.widthIn(min = 118.dp)) {
+                                Text("取消返回列表")
+                            }
+                            LiquidButton(onClick = { chosen = 2 }, modifier = Modifier.widthIn(min = 118.dp)) {
+                                Text("确认保存整条记录")
+                            }
                         }
                     }
                 }

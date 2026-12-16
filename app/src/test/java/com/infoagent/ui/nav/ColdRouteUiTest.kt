@@ -27,9 +27,10 @@ class ColdRouteUiTest {
     @Test fun memoNotificationColdRouteWaitsForGraphAndBackReturnsToToday() {
         compose.setContent { InfoAgentTheme(darkTheme = false) { InfoAgentAppUi(initialRoute = "memos") } }
         compose.waitUntil(timeoutMillis = 15_000) {
-            compose.onAllNodes(hasText("待处理")).fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodes(hasText("新增备忘")).fetchSemanticsNodes().isNotEmpty()
         }
-        compose.onNodeWithText("待处理").assertIsDisplayed()
+        compose.onNodeWithText("待处理", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("新增备忘").assertIsDisplayed()
         compose.onNodeWithContentDescription("返回").assertIsDisplayed().performClick()
         compose.onNodeWithContentDescription("返回").assertDoesNotExist()
     }
