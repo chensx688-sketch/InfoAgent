@@ -76,6 +76,7 @@ object NotificationParser {
     private val LABELS = setOf(
         "会议地点", "时间", "地点", "地址", "主题", "内容", "备注", "价格", "日程",
         "提醒", "注意", "标题", "说明", "电话", "链接", "预算", "工期", "费用",
+        "项目", "需求", "安排", "状态", "进度", "原因", "结果", "结论", "问题",
     )
 
     /** B2：供 Service 过滤历史发送者用 */
@@ -155,7 +156,9 @@ object NotificationParser {
         val rows = parseTextRows(rawLines, peerName, group, wechat)
         val messages = rows.mapNotNull { (nickname, content) ->
             if (content.isEmpty() || content == peerName) return@mapNotNull null
-            val sender = nickname ?: if (group) MessageSanitizer.UNKNOWN_SENDER else peerName
+            val ambiguous = raw.explicitGroupConversation != false &&
+                content.lineSequence().any { possibleNickname(it, peerName) != null }
+            val sender = nickname ?: if (group || ambiguous) MessageSanitizer.UNKNOWN_SENDER else peerName
             // QQ 群@前缀保留原文（规则见 §13 FR-28）
             // 微信经常把「[图片]晚上一起吃饭？」放同一条，用包含匹配 + 取最长键，避免图文混排被当成纯文本
             val msgType = TYPE_PLACEHOLDERS.entries
@@ -200,16 +203,10 @@ object NotificationParser {
             val wrapped = group && (line.startsWith("$peerName:") || line.startsWith("$peerName："))
             val text = if (wrapped) line.substring(peerName.length + 1).trim() else line
             if (counted || wrapped) flush()
-            val marker = if (counted || wrapped) SENDER_PREFIX.matchEntire(text) else null
-            val candidate = marker?.groupValues?.get(1)?.trim()
-            val value = marker?.groupValues?.get(2)?.trim().orEmpty()
-            if (candidate != null && candidate != peerName && candidate.length in 1..20 &&
-                candidate.any { it.isLetter() } && candidate !in LABELS &&
-                candidate.none { it in "[]【】「」『』<>@/：:" } && !candidate.startsWith("http", ignoreCase = true) &&
-                value.isNotEmpty() && !value.startsWith("//")
-            ) {
-                nickname = candidate
-                pending += value
+            val marker = if (counted || wrapped) possibleNickname(text, peerName) else null
+            if (marker != null) {
+                nickname = marker.groupValues[1].trim()
+                pending += marker.groupValues[2].trim()
             } else {
                 // Ambiguous lines are content, not additional speakers. For a known group
                 // without a publisher boundary the entire preview has an unknown speaker.
@@ -218,6 +215,18 @@ object NotificationParser {
         }
         flush()
         return rows
+    }
+
+    private fun possibleNickname(text: String, peerName: String): MatchResult? {
+        val marker = SENDER_PREFIX.matchEntire(text) ?: return null
+        val candidate = marker.groupValues[1].trim()
+        val value = marker.groupValues[2].trim()
+        return marker.takeIf {
+            candidate != peerName && candidate.length in 1..20 && candidate.any { it.isLetter() } &&
+                candidate !in LABELS && candidate.none { it in "[]【】「」『』<>@/：:" } &&
+                !candidate.startsWith("http", ignoreCase = true) &&
+                value.isNotEmpty() && !value.startsWith("//")
+        }
     }
 
     /**
@@ -245,7 +254,7 @@ object NotificationParser {
             if (SYSTEM_HINTS.any { text.contains(it) }) return@mapNotNull null
 
             val sender = m.sender?.trim()?.takeIf { it.isNotBlank() }
-                ?: if (group) MessageSanitizer.UNKNOWN_SENDER else peerName
+                ?: if (raw.explicitGroupConversation != false) MessageSanitizer.UNKNOWN_SENDER else peerName
             val msgType = TYPE_PLACEHOLDERS.entries
                 .filter { text.contains(it.key) }
                 .maxByOrNull { it.key.length }?.value ?: "text"

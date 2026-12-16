@@ -55,7 +55,7 @@ class NoiseAndGroupNameTest {
         )
         val m = (out as ParseOutcome.Messages).messages.single()
         assertFalse("单证据不应判群", m.isGroup)
-        assertEquals("王总", m.sender)
+        assertEquals("群成员", m.sender)
         assertEquals("李四: 明天见", m.content)
     }
 
@@ -66,7 +66,7 @@ class NoiseAndGroupNameTest {
             wechat("项目群", body).copy(knownSenders = setOf("李四", "王五")),
         )
         val m = (out as ParseOutcome.Messages).messages.single()
-        assertEquals("项目群", m.sender)
+        assertEquals("群成员", m.sender)
         assertEquals(body, m.content)
         assertFalse(m.isGroup)
     }

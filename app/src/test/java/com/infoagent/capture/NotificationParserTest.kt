@@ -154,4 +154,32 @@ class NotificationParserTest {
             messages = listOf(RawMessage(null, "我刚回复过了", 123L, isSelf = true)))
         assertEquals(ParseOutcome.Ignored, NotificationParser.parse(raw))
     }
+
+    @Test
+    fun `unproven addressed preview is unknown but ordinary direct text remains direct`() {
+        val ambiguous = "小李：麻烦你今晚确认报告"
+        val a = (NotificationParser.parse(wechat("项目群", ambiguous)) as ParseOutcome.Messages).messages.single()
+        assertEquals("群成员", a.sender)
+        assertEquals(ambiguous, a.content)
+        assertFalse(a.isGroup)
+
+        for (body in listOf("时间：明天九点", "https://example.com", "12:30前到", "今晚见")) {
+            val row = (NotificationParser.parse(wechat("联系人", body)) as ParseOutcome.Messages).messages.single()
+            assertEquals("联系人", row.sender)
+            assertEquals(body, row.content)
+            assertFalse(row.isGroup)
+        }
+    }
+
+    @Test
+    fun `structured missing sender with uncertain conversation stays unknown`() {
+        val raw = RawNotification(NotificationParser.QQ, "收藏夹", null, null, postTime = 1000L,
+            messages = listOf(RawMessage(null, "今晚见", 22L)))
+        val row = (NotificationParser.parse(raw) as ParseOutcome.Messages).messages.single()
+        assertEquals("群成员", row.sender)
+        assertFalse(row.isGroup)
+        val direct = (NotificationParser.parse(raw.copy(explicitGroupConversation = false))
+            as ParseOutcome.Messages).messages.single()
+        assertEquals("收藏夹", direct.sender)
+    }
 }
