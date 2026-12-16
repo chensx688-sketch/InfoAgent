@@ -13,6 +13,7 @@ import kotlinx.coroutines.launch
 
 import com.infoagent.ui.design.LiquidTextButton
 import com.infoagent.ui.design.LiquidIconButton
+import com.infoagent.ui.design.liquidAction
 import com.infoagent.ui.design.LiquidButton
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
@@ -454,12 +455,15 @@ private fun SectionHeader(title: String, subtitle: String, onAdd: () -> Unit) {
             Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             Text(subtitle, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        LiquidIconButton(onClick = onAdd) {
+        Box(
+            Modifier.size(48.dp).liquidAction(onClick = onAdd, restingGlass = false),
+            contentAlignment = Alignment.Center,
+        ) {
             Icon(
-                    Icons.Outlined.Add,
-                    contentDescription = "添加",
-                    tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(22.dp),
+                Icons.Outlined.Add,
+                contentDescription = "添加$title",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp),
             )
         }
     }
