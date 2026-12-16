@@ -1,6 +1,10 @@
 package com.infoagent.ui.messages
 
 import android.app.Application
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.Modifier
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,11 +64,30 @@ class MessageSubpageUiTest {
                 ConversationSearchControls(query.value, { query.value = it }, 0, 0, {}, {})
             }
         }
-        compose.onNodeWithText("未找到").assertDoesNotExist()
+        compose.onNodeWithContentDescription("未找到").assertDoesNotExist()
         compose.onNode(hasSetTextAction()).performTextInput("合成零结果")
-        compose.onNodeWithText("未找到").assertIsDisplayed()
+        compose.onNodeWithContentDescription("未找到").assertIsDisplayed()
         compose.onNodeWithContentDescription("上一条命中").assertDoesNotExist()
         compose.onNodeWithContentDescription("下一条命中").assertDoesNotExist()
+    }
+
+    @Test
+    @Config(qualifiers = "w540dp-h320dp-xhdpi")
+    fun wideShortViewportKeepsHitControlsBesideInputAndAnnouncesTheResult() {
+        compose.setContent {
+            InfoAgentTheme(darkTheme = true) {
+                Box(Modifier.width(500.dp).height(218.dp)) {
+                    ConversationViewport { compact ->
+                        ConversationSearchControls("测试", {}, 3, 1, {}, {}, compactHeight = compact)
+                    }
+                }
+            }
+        }
+        val field = compose.onNode(hasSetTextAction()).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val following = compose.onNodeWithContentDescription("下一条命中").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertTrue(following.top >= field.top && following.top < field.bottom)
+        assertTrue(following.left > field.right)
+        compose.onNodeWithContentDescription("第 2 条，共 3 条").assertIsDisplayed()
     }
 
     @Test fun recalledOriginalDoesNotExposeCopyAndKeepsTheConversationAction() {
