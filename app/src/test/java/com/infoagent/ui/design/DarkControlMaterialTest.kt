@@ -5,7 +5,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DarkControlMaterialTest {
-    @Test fun ordinaryDarkActionsKeepTheirDarkCoreWhileSelectionKeepsBlueLegible() {
+    @Test fun ordinaryDarkActionsKeepTheirDarkCoreWhileSelectionKeepsTeaInkLegible() {
         assertTrue(DarkControlMaterial.PrimaryFaceAlpha <= .085f)
         assertTrue(DarkControlMaterial.SelectedRadioFaceAlpha <= .07f)
         val contrast = (DarkControlMaterial.SelectedFace.luminance() + .05f) /

@@ -8,7 +8,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import com.infoagent.ui.design.InfoTypography
 
-// 蓝色表示可操作内容，红色保留给错误和破坏性操作。
+// 茶棕用于主操作，红色保留给错误和破坏性操作。
 val Ink950 = Color(0xFF060606)
 val Ink900 = Color(0xFF0F0F0F)
 val Ink850 = Color(0xFF181818) // 卡片底
@@ -22,18 +22,19 @@ val DividerDark = Color(0xFF343434) // Decorative/divider-only boundary.
 internal val WorkspaceTopDark = Color(0xFF0C0C0C)
 
 // ── 浅色（保留可用，同样走「磨砂纸」而不是刺眼纯白）──────────
-val SurfaceLight = Color(0xFFF5F5F7)
-val CardLight = Color(0xFFFFFFFF)
-val CardHighLight = Color(0xFFEFF2F8)
-val OnLight = Color(0xFF101010)
-val OnVariantLight = Color(0xFF515C6C)
+val SurfaceLight = Color(0xFFF8F5EF)
+val CardLight = Color(0xFFFFFCF6)
+internal val WorkspaceTopLight = Color(0xFFFBF7EF)
+val CardHighLight = Color(0xFFF1E9DE)
+val OnLight = Color(0xFF26221E)
+val OnVariantLight = Color(0xFF66594E)
 val OutlineLight = Color(0x14000000)
 val DividerLight = Color(0x0F000000)
 
 // ── 状态色（低饱和，只在需要被看见的地方用）──────────────────
 
-val PrimaryDark = Color(0xFF52A4FF)
-val PrimaryLight = Color(0xFF005BBF)
+val PrimaryDark = Color(0xFFC9AC96)
+val PrimaryLight = Color(0xFF754629)
 /** 警告：柔和橙红（coral），顶部采集告警只用它 */
 val WarnAmber = Color(0xFFFF9E7A)
 val WarnSoft = Color(0x24FF9E7A)
@@ -44,34 +45,44 @@ val AlertRedLight = Color(0xFFFF8A6B)
 val SuccessGreen = Color(0xFF27B680)
 val WeChatGreen = Color(0xFF249B67)
 /** 图表/备忘的细高光渐变：同一色相内的微妙变化，不做跨色相彩虹 */
-val AiGradientStart = Color(0xFF0079EC)
-val AiGradientEnd = Color(0xFF0053B6)
+val AiGradientStart = Color(0xFF855B42)
+val AiGradientEnd = Color(0xFF674734)
 
 val SurfaceDark = Ink950
 val CardDark = Ink850
 val CardHighDark = Ink750
 
-private val LightColors = lightColorScheme(
+internal val LightColors = lightColorScheme(
     primary = PrimaryLight,
     onPrimary = Color.White,
     secondary = PrimaryLight,
+    onSecondary = Color.White,
+    tertiary = Color(0xFF6E5949),
+    onTertiary = Color.White,
+    tertiaryContainer = Color(0xFFF0E6D8),
+    onTertiaryContainer = Color(0xFF544234),
+    inverseSurface = Ink800,
+    inverseOnSurface = OnDark,
+    inversePrimary = PrimaryDark,
     background = SurfaceLight,
     onBackground = OnLight,
     surface = SurfaceLight,
     onSurface = OnLight,
     onSurfaceVariant = OnVariantLight,
     surfaceVariant = CardHighLight,
+    surfaceDim = Color(0xFFE9E0D4),
+    surfaceBright = WorkspaceTopLight,
     surfaceContainerLowest = CardLight,
     surfaceContainerLow = CardLight,
     surfaceContainer = CardHighLight,
-    surfaceContainerHigh = Color(0xFFE7EBF4),
-    surfaceContainerHighest = Color(0xFFDFE5F0),
+    surfaceContainerHigh = Color(0xFFE9E0D4),
+    surfaceContainerHighest = Color(0xFFE3D9CC),
     outline = OutlineLight,
     outlineVariant = DividerLight,
-    secondaryContainer = Color(0xFFE1EDFF),
-    onSecondaryContainer = Color(0xFF004894),
-    primaryContainer = Color(0xFFD9EBFF),
-    onPrimaryContainer = Color(0xFF002B56),
+    secondaryContainer = Color(0xFFF0E6D8),
+    onSecondaryContainer = Color(0xFF644936),
+    primaryContainer = Color(0xFFEEDCCB),
+    onPrimaryContainer = Color(0xFF4E3121),
     surfaceTint = Color.Transparent,
     error = Color(0xFFB11F28),
 )
@@ -79,8 +90,8 @@ private val LightColors = lightColorScheme(
 internal val DarkColors = darkColorScheme(
     primary = PrimaryDark,
     onPrimary = Ink900,
-    primaryContainer = Color(0xFF163655),
-    onPrimaryContainer = Color(0xFFD6E9FF),
+    primaryContainer = Color(0xFF392D26),
+    onPrimaryContainer = Color(0xFFF0DBCA),
     inversePrimary = PrimaryLight,
     secondary = Color(0xFFC7C7C7),
     onSecondary = Ink900,

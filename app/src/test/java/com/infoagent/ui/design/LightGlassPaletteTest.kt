@@ -5,15 +5,15 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class LightGlassPaletteTest {
-    @Test fun lightBlueAndDarkMilkGlassStayInTheirOwnRoles() {
-        val light = Color(0xFFF5F5F7)
+    @Test fun lightTeaTintAndDarkIvoryStayInTheirOwnRoles() {
+        val light = Color(0xFFF8F5EF)
         val dark = Color(0xFF060606)
-        val blue = Color(0xFF005BBF)
-        val lightInk = Color(0xFF101010)
+        val tea = Color(0xFF754629)
+        val lightInk = Color(0xFF26221E)
         val darkInk = Color(0xFFF3F3F3)
-        assertEquals(blue.copy(alpha = 0.22f), glassActionTint(light, blue, lightInk, selectedChip = false))
-        assertEquals(blue.copy(alpha = 0.18f), glassActionTint(light, blue, lightInk, selectedChip = true))
-        assertEquals(darkInk.copy(alpha = DarkControlMaterial.PrimaryFaceAlpha), glassActionTint(dark, blue, darkInk, selectedChip = false))
-        assertEquals(DarkControlMaterial.SelectedFace, glassActionTint(dark, blue, darkInk, selectedChip = true))
+        assertEquals(tea.copy(alpha = 0.22f), glassActionTint(light, tea, lightInk, selectedChip = false))
+        assertEquals(tea.copy(alpha = 0.18f), glassActionTint(light, tea, lightInk, selectedChip = true))
+        assertEquals(darkInk.copy(alpha = DarkControlMaterial.PrimaryFaceAlpha), glassActionTint(dark, tea, darkInk, selectedChip = false))
+        assertEquals(DarkControlMaterial.SelectedFace, glassActionTint(dark, tea, darkInk, selectedChip = true))
     }
 }

@@ -22,13 +22,14 @@ import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import com.infoagent.ui.theme.PrimaryLight
 
 /** The dark specimen: a translucent charcoal core, with milk glass only on an active control. */
 internal object DarkControlMaterial {
     const val PrimaryFaceAlpha = 0.060f
     const val SelectedRadioFaceAlpha = 0.052f
-    val SelectedFace = Color(0xFFF1F1EE)
-    val SelectedInk = Color(0xFF075AB6)
+    val SelectedFace = Color(0xFFF1EBE1)
+    val SelectedInk = PrimaryLight
 }
 
 /** Neutral glass with a narrow bevel; content is always drawn last, never blurred. */
@@ -72,7 +73,7 @@ internal fun Modifier.liquidFinish(
         ) else Brush.linearGradient(
             0.00f to Color.White.copy(alpha = 0.96f),
             0.30f to Color.White.copy(alpha = 0.52f),
-            0.70f to Color(0x2E1E272D),
+            0.70f to Color(0x2E2B241F),
             1.00f to Color.White.copy(alpha = 0.68f),
         )
     }
@@ -86,7 +87,7 @@ internal fun Modifier.liquidFinish(
         ) else Brush.verticalGradient(
             0.00f to Color.White.copy(alpha = 0.72f),
             0.22f to Color.White.copy(alpha = 0.26f),
-            0.70f to Color(0x070F181E),
+            0.70f to Color(0x072B241F),
             1.00f to Color.White.copy(alpha = 0.22f),
         )
     }
