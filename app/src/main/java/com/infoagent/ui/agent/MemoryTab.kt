@@ -89,7 +89,6 @@ internal fun MemoryTab(
         item("memory-header") {
             WorkspaceHeader(
                 title = "长期记忆",
-                subtitle = "告诉简报平时什么值得关注。",
             ) {
                 WorkspaceToolbarAction("添加偏好", onClick = { writing = true }) {
                     Icon(Icons.Outlined.Add, contentDescription = null)
@@ -107,8 +106,9 @@ internal fun MemoryTab(
             }
         }
         item("memory-active") {
-            WorkspaceSectionHeading("生效中", detail = "${active.size} 条")
-            if (active.isEmpty()) {
+            if (active.isNotEmpty()) {
+                WorkspaceSectionHeading("生效中", detail = "${active.size} 条")
+            } else {
                 WorkspaceMessage(
                     title = "还没有生效的记忆",
                     body = "可以添加偏好，也可以让简报从重复出现的习惯中学习。",

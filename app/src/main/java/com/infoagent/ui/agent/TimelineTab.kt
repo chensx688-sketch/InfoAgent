@@ -56,7 +56,6 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import com.infoagent.agent.model.Brief
 import com.infoagent.ui.design.WorkspaceHeader
-import com.infoagent.ui.design.WorkspaceLeadCard
 import com.infoagent.ui.design.WorkspaceMessage
 import com.infoagent.ui.design.WorkspaceSectionHeading
 import com.infoagent.ui.design.WorkspaceToolbarAction
@@ -138,16 +137,8 @@ fun TimelineTab(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item("brief-overview") {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                val dayLabel = when (date) {
-                    com.infoagent.data.util.DayBoundary.today() -> "今天"
-                    java.time.LocalDate.parse(com.infoagent.data.util.DayBoundary.today()).minusDays(1).toString() -> "昨天"
-                    else -> null
-                }
-                WorkspaceHeader(
-                    title = "每日简报",
-                    eyebrow = listOfNotNull(dayLabel, date).joinToString(" · "),
-                ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                WorkspaceHeader(title = "每日简报", eyebrow = date) {
                     WorkspaceToolbarAction("前一天", onClick = { vm.shiftDate(-1) }) {
                         Icon(Icons.Filled.ArrowBack, contentDescription = null)
                     }
@@ -161,8 +152,7 @@ fun TimelineTab(
                         LaunchedEffect(entry.id, entry.payloadJson) {
                             conclusion = withContext(Dispatchers.Default) { TimelineSummary.leadOf(vm.briefOf(entry)) }
                         }
-                        WorkspaceLeadCard {
-                            WorkspaceSectionHeading("先看这条", detail = "${clock(entry.toTs)} 的简报")
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
                                 conclusion?.ifBlank { TimelineSummary.fallback(entry) } ?: "正在读取结论…",
                                 style = MaterialTheme.typography.bodyLarge,
@@ -174,9 +164,9 @@ fun TimelineTab(
                         }
                     }
                 }
-                if (isToday) {
+                if (isToday && lead == null) {
                     LiquidButton(onClick = vm::appendSlice, enabled = !generating) {
-                        Text(if (generating) "正在生成…" else if (lead == null) "生成简报" else "补一份简报")
+                        Text(if (generating) "正在生成…" else "生成简报")
                     }
                 }
             }
@@ -205,7 +195,12 @@ fun TimelineTab(
                         )
                     }
                 }
-                WorkspaceSectionHeading("当天时间线", detail = summaryOf(daySlices).ifBlank { null })
+                if (daySlices.isNotEmpty()) {
+                    WorkspaceSectionHeading("简报条目", detail = summaryOf(daySlices).ifBlank { null })
+                    if (isToday && lead != null && !generating) {
+                        LiquidTextButton(onClick = vm::appendSlice) { Text("补一份简报") }
+                    }
+                }
                 when {
                     generating -> com.infoagent.ui.design.AppSkeleton(lines = 2, label = "正在生成本次简报…")
                     daySlices.isEmpty() && shownError == null -> WorkspaceMessage(
