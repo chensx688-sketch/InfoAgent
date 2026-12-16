@@ -1,13 +1,16 @@
 package com.infoagent.ui.design
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -67,6 +70,21 @@ fun WorkspaceToolbarAction(
     icon: @Composable () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    if (colors.background.luminance() >= 0.5f) {
+        val interaction = remember { MutableInteractionSource() }
+        IconButton(onClick = onClick, enabled = enabled, interactionSource = interaction,
+            modifier = modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).semantics { contentDescription = label }) {
+            Box(Modifier.size(38.dp)
+                .liquidFinish(interaction, shape = RoundedCornerShape(14.dp), compactDepth = true)
+                .clearAndSetSemantics {},
+                contentAlignment = Alignment.Center) {
+                CompositionLocalProvider(LocalContentColor provides colors.onSurface.copy(alpha = if (enabled) 1f else 0.45f)) {
+                    icon()
+                }
+            }
+        }
+        return
+    }
     LiquidIconButton(
         onClick = onClick,
         enabled = enabled,

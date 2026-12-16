@@ -56,20 +56,30 @@ internal fun Modifier.liquidFinish(
     val pressure = raw.coerceIn(0f, 1f)
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val rim = remember(dark, compactDepth) {
-        Brush.verticalGradient(
-            0.00f to Color.White.copy(alpha = if (dark) if (compactDepth) 0.29f else 0.47f else 0.86f),
-            0.33f to Color.White.copy(alpha = if (dark) 0.09f else 0.41f),
-            0.70f to if (dark) Color(0x105F5F5F) else Color(0x1B181818),
-            1.00f to if (dark) Color(0x32FFFFFF) else Color(0x40191919),
+        if (dark) Brush.verticalGradient(
+            0.00f to Color.White.copy(alpha = if (compactDepth) 0.29f else 0.47f),
+            0.33f to Color.White.copy(alpha = 0.09f),
+            0.70f to Color(0x105F5F5F),
+            1.00f to Color(0x32FFFFFF),
+        ) else Brush.linearGradient(
+            0.00f to Color.White.copy(alpha = 0.96f),
+            0.30f to Color.White.copy(alpha = 0.52f),
+            0.70f to Color(0x2E1E272D),
+            1.00f to Color.White.copy(alpha = 0.68f),
         )
     }
     val face = remember(dark, compactDepth) {
-        Brush.verticalGradient(
-            0.00f to Color.White.copy(alpha = if (dark) if (compactDepth) 0.085f else 0.13f else 0.44f),
-            0.24f to Color.White.copy(alpha = if (dark) 0.025f else 0.12f),
+        if (dark) Brush.verticalGradient(
+            0.00f to Color.White.copy(alpha = if (compactDepth) 0.085f else 0.13f),
+            0.24f to Color.White.copy(alpha = 0.025f),
             0.58f to Color.Transparent,
-            0.84f to Color.Black.copy(alpha = if (dark) 0.07f else 0.028f),
-            1.00f to if (dark) Color(0x10FFFFFF) else Color(0x14202020),
+            0.84f to Color.Black.copy(alpha = 0.07f),
+            1.00f to Color(0x10FFFFFF),
+        ) else Brush.verticalGradient(
+            0.00f to Color.White.copy(alpha = 0.72f),
+            0.22f to Color.White.copy(alpha = 0.26f),
+            0.70f to Color(0x070F181E),
+            1.00f to Color.White.copy(alpha = 0.22f),
         )
     }
     return graphicsLayer {
@@ -78,7 +88,7 @@ internal fun Modifier.liquidFinish(
             scaleY = 1f + (if (compactDepth) 0.015f else 0.039f) * pressure
         }
     }.clip(shape).background(tint)
-        .then(if (restingGlass) Modifier.background(face).border(if (compactDepth) 0.7.dp else 0.85.dp, rim, shape) else Modifier)
+        .then(if (restingGlass) Modifier.background(face).border(if (!dark) 0.72.dp else if (compactDepth) 0.7.dp else 0.85.dp, rim, shape) else Modifier)
         .drawWithContent {
             if (pressure > 0.015f && size.minDimension > 0f) {
                 val at = if (point.isSpecified && point.x.isFinite() && point.y.isFinite()) {
@@ -149,12 +159,17 @@ fun LiquidTextButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled
     content: @Composable RowScope.() -> Unit) =
     Control(onClick, modifier, enabled, contentPadding, Color.Transparent, MaterialTheme.colorScheme.primary, content = content)
 
+internal fun glassActionTint(background: Color, primary: Color, onSurface: Color, selectedChip: Boolean): Color =
+    if (background.luminance() < 0.5f) onSurface.copy(alpha = if (selectedChip) 0.13f else 0.16f)
+    else primary.copy(alpha = if (selectedChip) 0.18f else 0.22f)
+
 @Composable
 fun LiquidButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
     contentPadding: PaddingValues = PaddingValues(horizontal = 17.dp, vertical = 10.dp),
     content: @Composable RowScope.() -> Unit) =
     Control(onClick, modifier, enabled, contentPadding,
-        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f),
+        glassActionTint(MaterialTheme.colorScheme.background, MaterialTheme.colorScheme.primary,
+            MaterialTheme.colorScheme.onSurface, selectedChip = false),
         MaterialTheme.colorScheme.onSurface, prominent = true, content = content)
 
 @Composable
@@ -176,7 +191,7 @@ fun LiquidIconButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled
 fun LiquidFilterChip(selected: Boolean, onClick: () -> Unit, label: @Composable () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Control(onClick, Modifier, true, PaddingValues(horizontal = 12.dp, vertical = 5.dp),
-        colors.onSurface.copy(alpha = if (selected) 0.13f else 0f),
+        if (selected) glassActionTint(colors.background, colors.primary, colors.onSurface, selectedChip = true) else Color.Transparent,
         if (selected) colors.primary else colors.onSurfaceVariant, selected) { label() }
 }
 
