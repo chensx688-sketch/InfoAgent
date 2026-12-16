@@ -1,21 +1,17 @@
 package com.infoagent.ui.design
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -71,20 +67,13 @@ fun WorkspaceToolbarAction(
     icon: @Composable () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    val interaction = remember { MutableInteractionSource() }
-    IconButton(
-        onClick = onClick, enabled = enabled, interactionSource = interaction,
-        modifier = modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).semantics { contentDescription = label },
+    LiquidIconButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier.semantics { contentDescription = label },
     ) {
-        Box(
-            Modifier.size(38.dp)
-                .liquidFinish(interaction, shape = RoundedCornerShape(14.dp), compactDepth = true)
-                .clearAndSetSemantics {},
-            contentAlignment = Alignment.Center,
-        ) {
-            CompositionLocalProvider(LocalContentColor provides colors.onSurface.copy(alpha = if (enabled) 1f else 0.38f)) {
-                icon()
-            }
+        Box(Modifier.clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
+            CompositionLocalProvider(LocalContentColor provides colors.onSurface) { icon() }
         }
     }
 }
@@ -139,7 +128,7 @@ fun WorkspaceRow(
     Column(modifier.fillMaxWidth()) {
         Row(
             Modifier.fillMaxWidth()
-                .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
+                .then(if (onClick != null) Modifier.liquidAction(onClick = onClick, restingGlass = false) else Modifier)
                 .heightIn(min = 48.dp).padding(vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -168,7 +157,7 @@ fun WorkspaceMessage(
         Text(title, style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
         Text(body, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
         if (actionLabel != null && onAction != null) {
-            TextButton(onClick = onAction, modifier = Modifier.heightIn(min = 48.dp)) { Text(actionLabel) }
+            LiquidTextButton(onClick = onAction) { Text(actionLabel) }
         }
     }
 }

@@ -18,8 +18,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.isSpecified
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Size
 import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.semantics.Role
@@ -32,71 +30,85 @@ internal fun Modifier.liquidFinish(
     tint: Color = Color.Transparent,
     shape: CornerBasedShape = Radius.pill,
     compactDepth: Boolean = false,
+    restingGlass: Boolean = true,
 ): Modifier {
-    var point by remember { mutableStateOf(Offset.Unspecified) }
-    var pressed by remember { mutableStateOf(false) }
+    var activePress by remember(source) { mutableStateOf<PressInteraction.Press?>(null) }
+    var point by remember(source) { mutableStateOf(Offset.Unspecified) }
     LaunchedEffect(source) {
         source.interactions.collect { event ->
             when (event) {
                 is PressInteraction.Press -> {
                     point = event.pressPosition
-                    pressed = true
+                    activePress = event
                 }
-                is PressInteraction.Release, is PressInteraction.Cancel -> pressed = false
+                is PressInteraction.Release -> { activePress = activePress?.takeUnless { it == event.press } }
+                is PressInteraction.Cancel -> { activePress = activePress?.takeUnless { it == event.press } }
                 else -> Unit
             }
         }
     }
     val reduceMotion = rememberReduceMotion()
     val raw by animateFloatAsState(
-        if (pressed) 1f else 0f,
+        if (activePress != null) 1f else 0f,
         animationSpec = if (reduceMotion) snap() else Motion.press(),
         label = "glassButtonPressure",
     )
     val pressure = raw.coerceIn(0f, 1f)
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val rim = remember(dark) { Brush.linearGradient(
-        0.00f to Color.White.copy(alpha = if (dark) 0.54f else 0.96f),
-        0.30f to Color.White.copy(alpha = if (dark) 0.14f else 0.52f),
-        0.70f to if (dark) Color(0x145D6A72) else Color(0x2E1E272D),
-        1.00f to Color.White.copy(alpha = if (dark) 0.27f else 0.68f),
-    ) }
-    val face = remember(dark) { Brush.verticalGradient(
-        0.00f to Color.White.copy(alpha = if (dark) 0.14f else 0.72f),
-        0.22f to Color.White.copy(alpha = if (dark) 0.045f else 0.26f),
-        0.70f to if (dark) Color(0x0AFFFFFF) else Color(0x070F181E),
-        1.00f to Color.White.copy(alpha = if (dark) 0.09f else 0.22f),
-    ) }
+    val rim = remember(dark, compactDepth) {
+        Brush.verticalGradient(
+            0.00f to Color.White.copy(alpha = if (dark) if (compactDepth) 0.29f else 0.47f else 0.86f),
+            0.33f to Color.White.copy(alpha = if (dark) 0.09f else 0.41f),
+            0.70f to if (dark) Color(0x105F5F5F) else Color(0x1B181818),
+            1.00f to if (dark) Color(0x32FFFFFF) else Color(0x40191919),
+        )
+    }
+    val face = remember(dark, compactDepth) {
+        Brush.verticalGradient(
+            0.00f to Color.White.copy(alpha = if (dark) if (compactDepth) 0.085f else 0.13f else 0.44f),
+            0.24f to Color.White.copy(alpha = if (dark) 0.025f else 0.12f),
+            0.58f to Color.Transparent,
+            0.84f to Color.Black.copy(alpha = if (dark) 0.07f else 0.028f),
+            1.00f to if (dark) Color(0x10FFFFFF) else Color(0x14202020),
+        )
+    }
     return graphicsLayer {
         if (!reduceMotion) {
-            scaleX = 1f + (if (compactDepth) 0.010f else 0.035f) * pressure
-            scaleY = 1f + (if (compactDepth) 0.018f else 0.063f) * pressure
+            scaleX = 1f + (if (compactDepth) 0.009f else 0.023f) * pressure
+            scaleY = 1f + (if (compactDepth) 0.015f else 0.039f) * pressure
         }
-    }.clip(shape).background(tint).background(face).border(0.72.dp, rim, shape)
+    }.clip(shape).background(tint)
+        .then(if (restingGlass) Modifier.background(face).border(if (compactDepth) 0.7.dp else 0.85.dp, rim, shape) else Modifier)
         .drawWithContent {
             if (pressure > 0.015f && size.minDimension > 0f) {
-                val at = if (point.isSpecified && point.x.isFinite() && point.y.isFinite()) point else center
-                val softness = size.height * (if (compactDepth) 0.61f else 0.78f)
-                val wash = Brush.radialGradient(
-                    listOf(Color.White.copy(alpha = 0.17f * pressure), Color.Transparent),
-                    at,
-                    radius = softness,
+                val at = if (point.isSpecified && point.x.isFinite() && point.y.isFinite()) {
+                    Offset(point.x.coerceIn(0f, size.width), point.y.coerceIn(0f, size.height))
+                } else center
+                // Pick the near bevel, not the center of the label. The highlight is local
+                // to that edge even if the button spans the width of a row.
+                val edge = Offset(at.x, if (at.y <= center.y) 0f else size.height)
+                val glint = Brush.radialGradient(
+                    0f to Color.White.copy(alpha = (if (dark) 0.68f else 0.96f) * pressure),
+                    0.50f to Color.White.copy(alpha = (if (dark) 0.25f else 0.52f) * pressure),
+                    1f to Color.Transparent,
+                    center = edge,
+                    radius = size.height * (if (compactDepth) 0.92f else 1.38f),
                 )
-                drawRect(wash)
-                val bevel = 1.6.dp.toPx()
-                if (size.width > 2 * bevel && size.height > 2 * bevel) {
-                    val glint = Brush.linearGradient(
-                        listOf(Color.White.copy(alpha = (if (dark) 0.40f else 0.63f) * pressure),
-                            Color.Transparent, Color.White.copy(alpha = 0.24f * pressure)),
-                        start = Offset(bevel, bevel), end = Offset(size.width - bevel, size.height - bevel),
-                    )
-                    val corner = minOf((size.height - 2 * bevel) * 0.5f, if (compactDepth) 17.dp.toPx() else size.height)
-                    drawRoundRect(
-                        glint, topLeft = Offset(bevel, bevel),
-                        size = Size(size.width - 2 * bevel, size.height - 2 * bevel),
-                        cornerRadius = CornerRadius(corner), style = androidx.compose.ui.graphics.drawscope.Stroke(0.66.dp.toPx()),
-                    )
-                }
+                drawOutline(
+                    shape.createOutline(size, layoutDirection, this),
+                    brush = glint,
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(2.1.dp.toPx()),
+                )
+                drawRect(
+                    Brush.radialGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = (if (dark) 0.061f else 0.13f) * pressure),
+                            Color.Transparent,
+                        ),
+                        center = edge,
+                        radius = size.height * 0.92f,
+                    ),
+                )
             }
             drawContent()
         }
@@ -108,20 +120,22 @@ internal fun Modifier.liquidAction(
     onClick: () -> Unit,
     shape: CornerBasedShape = RoundedCornerShape(18.dp),
     tint: Color = Color.Transparent,
+    restingGlass: Boolean = true,
 ): Modifier {
     val source = remember { MutableInteractionSource() }
-    return liquidFinish(source, tint, shape, compactDepth = true)
+    return liquidFinish(source, tint, shape, compactDepth = true, restingGlass = restingGlass)
+        .heightIn(min = 48.dp)
         .clickable(interactionSource = source, indication = null, role = Role.Button, onClick = onClick)
 }
 @Composable
 private fun Control(onClick: () -> Unit, modifier: Modifier, enabled: Boolean, padding: PaddingValues,
-    tint: Color, foreground: Color, selected: Boolean? = null, content: @Composable RowScope.() -> Unit) {
+    tint: Color, foreground: Color, selected: Boolean? = null, prominent: Boolean = false, content: @Composable RowScope.() -> Unit) {
     val source = remember { MutableInteractionSource() }
     val action = if (selected == null) Modifier.clickable(source, null, enabled, role = Role.Button, onClick = onClick)
         else Modifier.selectable(selected, source, null, enabled, Role.RadioButton, onClick)
     Row(modifier.minimumInteractiveComponentSize().padding(horizontal = 2.dp)
         .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
-        .liquidFinish(source, tint).then(action).heightIn(min = 36.dp).padding(padding),
+        .liquidFinish(source, tint, compactDepth = !prominent).then(action).sizeIn(minWidth = 48.dp, minHeight = 48.dp).padding(padding),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
         CompositionLocalProvider(LocalContentColor provides foreground) {
             ProvideTextStyle(MaterialTheme.typography.labelLarge) { content() }
@@ -139,8 +153,9 @@ fun LiquidTextButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled
 fun LiquidButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
     contentPadding: PaddingValues = PaddingValues(horizontal = 17.dp, vertical = 10.dp),
     content: @Composable RowScope.() -> Unit) =
-    Control(onClick, modifier, enabled, contentPadding, MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
-        MaterialTheme.colorScheme.onSurface, content = content)
+    Control(onClick, modifier, enabled, contentPadding,
+        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f),
+        MaterialTheme.colorScheme.onSurface, prominent = true, content = content)
 
 @Composable
 fun LiquidOutlinedButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
@@ -151,9 +166,9 @@ fun LiquidOutlinedButton(onClick: () -> Unit, modifier: Modifier = Modifier, ena
 fun LiquidIconButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
     content: @Composable () -> Unit) {
     val source = remember { MutableInteractionSource() }
-    Box(modifier.minimumInteractiveComponentSize().size(40.dp)
+    Box(modifier.minimumInteractiveComponentSize().sizeIn(minWidth = 48.dp, minHeight = 48.dp)
         .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
-        .liquidFinish(source).clickable(source, null, enabled, role = Role.Button, onClick = onClick),
+        .liquidFinish(source, compactDepth = true).clickable(source, null, enabled, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center) { content() }
 }
 
@@ -161,7 +176,7 @@ fun LiquidIconButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled
 fun LiquidFilterChip(selected: Boolean, onClick: () -> Unit, label: @Composable () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Control(onClick, Modifier, true, PaddingValues(horizontal = 12.dp, vertical = 5.dp),
-        colors.primary.copy(alpha = if (selected) 0.18f else 0f),
+        colors.onSurface.copy(alpha = if (selected) 0.13f else 0f),
         if (selected) colors.primary else colors.onSurfaceVariant, selected) { label() }
 }
 
@@ -188,7 +203,7 @@ fun HairlineDivider(modifier: Modifier = Modifier, shape: RoundedCornerShape = R
 fun TintedPill(text: String, modifier: Modifier = Modifier, tint: Color = MaterialTheme.colorScheme.primary,
     glow: Boolean = false, onClick: () -> Unit) =
     Control(onClick, modifier, true, PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-        tint.copy(alpha = if (glow) 0.30f else 0.16f), MaterialTheme.colorScheme.onSurface) { Text(text) }
+        tint.copy(alpha = if (glow) 0.24f else 0.13f), MaterialTheme.colorScheme.onSurface, prominent = glow) { Text(text) }
 
 @Composable
 fun GlowActionPill(text: String, color: Color, modifier: Modifier = Modifier, onClick: () -> Unit) =

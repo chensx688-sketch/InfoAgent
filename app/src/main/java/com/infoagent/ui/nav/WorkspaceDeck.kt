@@ -1,6 +1,5 @@
 package com.infoagent.ui.nav
 
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -10,10 +9,8 @@ import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.key
-import androidx.compose.runtime.remember
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -22,6 +19,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.invisibleToUser
 import androidx.compose.ui.unit.IntOffset
+import com.infoagent.ui.design.rememberDirectDragPosition
 import kotlin.math.roundToInt
 
 internal const val WORKSPACE = "workspace"
@@ -53,16 +51,15 @@ internal fun WorkspaceDeck(
     val count = workspaceRoutes.size
     val previewPosition = preview?.takeUnless { reduceMotion }?.let { workspacePosition(it, selected, count) }
     val committed = workspacePosition(null, selected, count)
-    val visual = remember { Animatable(committed) }
-    LaunchedEffect(committed, previewPosition, reduceMotion, foreground) {
-        when {
-            reduceMotion || !foreground -> visual.snapTo(committed)
-            previewPosition != null -> visual.snapTo(previewPosition)
-            else -> visual.animateTo(committed, spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 535f))
-        }
-    }
-    val position = if (!foreground || reduceMotion) committed else
-        workspacePosition(previewPosition ?: visual.value, selected, count)
+    val position = workspacePosition(
+        rememberDirectDragPosition(
+            committed = committed,
+            preview = previewPosition,
+            animated = foreground && !reduceMotion,
+            settle = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 535f),
+        ),
+        selected, count,
+    )
     BoxWithConstraints(modifier.fillMaxSize().clipToBounds()) {
         val viewport = constraints.maxWidth
         workspaceRoutes.forEachIndexed { index, route ->

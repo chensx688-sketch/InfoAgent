@@ -4,6 +4,9 @@ import com.infoagent.ui.design.LiquidTextButton
 import com.infoagent.ui.design.LiquidButton
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import com.infoagent.ui.design.liquidFinish
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -344,7 +347,15 @@ private fun SliceRow(
                 .weight(1f)
                 .padding(top = 2.dp, bottom = 4.dp, end = 4.dp),
         ) {
-            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(onClick = onToggle).padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            val toggleInteraction = remember { MutableInteractionSource() }
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(
+                    interactionSource = toggleInteraction, indication = null,
+                    onClickLabel = if (expanded) "收起简报" else "展开简报",
+                    role = androidx.compose.ui.semantics.Role.Button, onClick = onToggle,
+                ).padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Text(
                     clock(slice.toTs),
                     style = MaterialTheme.typography.labelLarge,
@@ -367,11 +378,11 @@ private fun SliceRow(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                Icon(
-                    Icons.Outlined.ExpandMore,
-                    contentDescription = if (expanded) "收起" else "展开",
-                    modifier = Modifier.size(18.dp).rotate(chevron),
-                )
+                Spacer(Modifier.width(8.dp))
+                Box(Modifier.size(32.dp).liquidFinish(toggleInteraction, compactDepth = true),
+                    contentAlignment = Alignment.Center) {
+                    Icon(Icons.Outlined.ExpandMore, contentDescription = null, modifier = Modifier.size(18.dp).rotate(chevron))
+                }
             }
             if (expanded) {
                 Text(

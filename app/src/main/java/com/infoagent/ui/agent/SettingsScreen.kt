@@ -1,4 +1,5 @@
 package com.infoagent.ui.agent
+import com.infoagent.ui.design.LiquidSwitch
 
 import com.infoagent.ui.design.LiquidTextButton
 import com.infoagent.ui.design.LiquidButton
@@ -329,7 +330,7 @@ private fun SettingsTab(
         val islandPrefs = context.getSharedPreferences("ui_state", android.content.Context.MODE_PRIVATE)
         var islandOn by remember { mutableStateOf(islandPrefs.getBoolean("island_enabled", false)) }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            androidx.compose.material3.Switch(checked = islandOn, onCheckedChange = { on ->
+            LiquidSwitch(label = "岛装饰", checked = islandOn, onCheckedChange = { on ->
                 islandOn = on
                 scope.launch {
                     runCatching { com.infoagent.data.settings.SettingsRepository(context.applicationContext).setIslandEnabled(on) }

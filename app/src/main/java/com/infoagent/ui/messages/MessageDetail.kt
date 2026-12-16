@@ -81,7 +81,6 @@ import com.infoagent.ui.util.TimeFormat
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.List
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -403,14 +402,7 @@ internal fun MessageDetail(
                     },
                 modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
             ) {
-                Box(
-                    Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                        .clickable { scope.launch { listState.animateScrollToItem(0) } },
-                    contentAlignment = Alignment.Center,
-                ) {
+                LiquidIconButton(onClick = { scope.launch { listState.animateScrollToItem(0) } }) {
                     Icon(
                         Icons.Outlined.KeyboardArrowDown,
                         contentDescription = "回到最新",

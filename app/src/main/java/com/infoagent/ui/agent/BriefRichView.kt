@@ -326,20 +326,11 @@ private fun AdviceSection(advice: List<com.infoagent.agent.model.Advice>, onOpen
                                     Spacer(Modifier.height(2.dp))
                                     Text(say, style = MaterialTheme.typography.bodyMedium)
                                     Spacer(Modifier.height(6.dp))
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(
-                                            if (copiedIndex == index) "已复制" else "复制",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = accent,
-                                            fontWeight = FontWeight.SemiBold,
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(6.dp))
-                                                .clickable {
-                                                    clipboard.setText(androidx.compose.ui.text.AnnotatedString(say))
-                                                    copiedIndex = index
-                                                }
-                                                .padding(horizontal = 6.dp, vertical = 2.dp),
-                                        )
+                                    LiquidTextButton(onClick = {
+                                        clipboard.setText(androidx.compose.ui.text.AnnotatedString(say))
+                                        copiedIndex = index
+                                    }) {
+                                        Text(if (copiedIndex == index) "已复制" else "复制")
                                     }
                                 }
                             }

@@ -98,12 +98,13 @@ fun FloatingGlassDock(
     val currentSelection by rememberUpdatedState(selected)
     val reduceMotion = rememberReduceMotion()
     val index = touch?.roundToInt() ?: selected
-    val restingPosition by animateFloatAsState(
-        targetValue = touch ?: selected.toFloat(),
-        animationSpec = if (touch != null || reduceMotion) snap() else spring(dampingRatio = 0.65f, stiffness = 500f),
-        label = "glassLensPosition",
-    )
-    val position = (touch ?: restingPosition).coerceIn(0f, items.lastIndex.toFloat())
+    val position = rememberDirectDragPosition(
+        committed = selected.toFloat(),
+        preview = touch,
+        animated = !reduceMotion,
+        settle = spring(dampingRatio = 0.78f, stiffness = 500f),
+    ).coerceIn(0f, items.lastIndex.toFloat())
+    val renderedPosition by rememberUpdatedState(position)
     val rawPressure by animateFloatAsState(
         targetValue = if (touch == null || reduceMotion) 0f else 1f,
         animationSpec = if (reduceMotion) snap() else spring(dampingRatio = 0.74f, stiffness = 765f),
@@ -114,17 +115,18 @@ fun FloatingGlassDock(
     val optics = dockOptics(Build.VERSION.SDK_INT, backdrop != null)
     val shellRim = remember(dark) {
         Brush.linearGradient(listOf(
-            Color.White.copy(alpha = if (dark) 0.28f else 0.86f),
-            if (dark) Color(0x2AFFFFFF) else Color(0x1910151A),
-            if (dark) Color(0x15FFFFFF) else Color(0x2010151A),
-            Color.White.copy(alpha = if (dark) 0.24f else 0.72f),
+            if (dark) Color(0x42FFFFFF) else Color.White.copy(alpha = 0.82f),
+            if (dark) Color(0x20FFFFFF) else Color(0x19171717),
+            if (dark) Color(0x15FFFFFF) else Color(0x20171717),
+            if (dark) Color(0x31FFFFFF) else Color.White.copy(alpha = 0.70f),
         ))
     }
-    val clearShell = remember(dark) { Brush.verticalGradient(listOf(
-        Color.White.copy(alpha = if (dark) 0.055f else 0.22f),
-        Color.Transparent,
-        if (dark) Color(0x14000000) else Color(0x051A1A1A),
-    )) }
+    val clearShell = remember(dark) { Brush.verticalGradient(
+        0f to Color.White.copy(alpha = if (dark) 0.045f else 0.17f),
+        0.26f to Color.Transparent,
+        0.76f to Color.Transparent,
+        1f to Color.Black.copy(alpha = if (dark) 0.10f else 0.025f),
+    ) }
     Box(
         modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp, vertical = 12.dp),
         contentAlignment = Alignment.Center,
@@ -145,7 +147,8 @@ fun FloatingGlassDock(
                     try {
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                            if (!reduceMotion) touch = currentSelection.toFloat()
+                            val pressedFrom = renderedPosition
+                            if (!reduceMotion) touch = pressedFrom
                             val drag = DockDragSession(
                                 size.width.toFloat(), size.height.toFloat(), inset, items.size, currentSelection,
                                 down.position.x, down.position.y, viewConfiguration.touchSlop, cancelMargin, reduceMotion,
@@ -157,7 +160,7 @@ fun FloatingGlassDock(
                                 val frame = drag.update(point.position.x, point.position.y, point.pressed)
                                 if (frame.consume) point.consume()
                                 touch = if (reduceMotion || frame.ended) null else
-                                    frame.lens ?: currentSelection.toFloat()
+                                    frame.lens ?: pressedFrom
                                 publish(frame.preview)
                                 frame.commit?.let { choose(items[it]) }
                                 if (frame.ended) break
@@ -188,7 +191,7 @@ fun FloatingGlassDock(
                     .shadow(if (dark) 3.dp else 6.dp, Radius.pill, ambientColor = Color.Black.copy(alpha = 0.09f),
                         spotColor = Color.Black.copy(alpha = 0.13f))
                     .clip(Radius.pill)
-                    .background(themeBase.copy(alpha = if (optics == DockOptics.Translucent) 0.84f else if (dark) 0.14f else 0.17f))
+                    .background(themeBase.copy(alpha = if (optics == DockOptics.Translucent) 0.84f else if (dark) 0.10f else 0.12f))
                     .background(clearShell)
                     .border(0.65.dp, shellRim, Radius.pill)
                     .testTag("liquid-dock-rail"),
@@ -205,15 +208,23 @@ fun FloatingGlassDock(
                 if (pressure > 0.025f && backdrop != null && optics != DockOptics.Translucent) {
                     RegisteredLens(Modifier.matchParentSize(), backdrop, pressure, dark, optics)
                 }
-                val fill = if (dark) Color.White.copy(alpha = 0.085f - 0.060f * pressure)
-                else Color(0xFF15171A).copy(alpha = 0.055f - 0.028f * pressure)
-                val rim = Brush.verticalGradient(
-                    0f to Color.White.copy(alpha = if (dark) 0.28f + 0.24f * pressure else 0.82f + 0.07f * pressure),
-                    0.42f to if (dark) Color.White.copy(alpha = 0.15f + 0.07f * pressure) else Color.Black.copy(alpha = 0.11f + 0.10f * pressure),
-                    0.77f to if (dark) Color.White.copy(alpha = 0.15f + 0.08f * pressure) else Color.Black.copy(alpha = 0.15f + 0.12f * pressure),
-                    1f to if (dark) Color.White.copy(alpha = 0.25f + 0.12f * pressure) else Color.Black.copy(alpha = 0.17f + 0.16f * pressure),
+                val fill = if (dark) Color.White.copy(alpha = 0.065f - 0.050f * pressure)
+                else Color(0xFF171717).copy(alpha = 0.047f - 0.035f * pressure)
+                // Separate the near-transparent face from a tight top glint and lower rim.
+                // In dark mode the shoulder is neutral; increasing pressure must not wash it white.
+                val glint = Brush.verticalGradient(
+                    0f to Color.White.copy(alpha = if (dark) 0.06f + 0.035f * pressure else 0.11f + 0.07f * pressure),
+                    0.085f to Color.Transparent,
+                    1f to Color.Transparent,
                 )
-                Box(Modifier.matchParentSize().background(fill).border(0.7.dp + 0.27.dp * pressure, rim, Radius.pill))
+                val rim = Brush.verticalGradient(
+                    0f to Color.White.copy(alpha = if (dark) 0.31f + 0.23f * pressure else 0.82f + 0.06f * pressure),
+                    0.38f to if (dark) Color.White.copy(alpha = 0.13f + 0.06f * pressure) else Color.Black.copy(alpha = 0.11f + 0.09f * pressure),
+                    0.78f to if (dark) Color.White.copy(alpha = 0.16f + 0.06f * pressure) else Color.Black.copy(alpha = 0.14f + 0.12f * pressure),
+                    1f to if (dark) Color.White.copy(alpha = 0.23f + 0.08f * pressure) else Color.Black.copy(alpha = 0.18f + 0.17f * pressure),
+                )
+                Box(Modifier.matchParentSize().background(fill).background(glint)
+                    .border(0.7.dp + 0.21.dp * pressure, rim, Radius.pill))
             }
             Row(Modifier.fillMaxSize().padding(4.dp).selectableGroup()) {
                 items.forEachIndexed { i, item ->
@@ -256,13 +267,12 @@ private fun RegisteredLens(
 ) {
     var coordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val samplingMatrix = remember { Matrix() }
-    val background = MaterialTheme.colorScheme.background
     val effect = if (optics == DockOptics.Refracted && Build.VERSION.SDK_INT >= 33) Modifier.dockRefraction(pressure, dark)
     else Modifier
     Box(
         modifier.onGloballyPositioned { coordinates = it }
             .then(effect)
-            .background(background)
+            // A missing sample is clear, never a flat opaque theme-color patch.
             .drawBehind {
                 val dest = coordinates
                 val source = backdrop.coordinates
@@ -314,15 +324,15 @@ half4 main(float2 p) {
     float dist = length(v);
     float2 n = v / max(0.5, dist);
     float ratio = dist / radius;
-    float rim = smoothstep(0.43, 0.97, ratio);
-    float bend = radius * (0.12 * rim + 0.33 * rim * rim) * strength;
+    float rim = smoothstep(0.40, 0.98, ratio);
+    float bend = radius * (0.15 * rim + 0.23 * rim * rim) * strength;
     float2 uv = center + q * (1.0 - 0.045 * strength) - n * bend;
     float2 lo = float2(0.5);
     float2 hi = max(lo, bounds - lo);
     half4 original = scene.eval(clamp(uv, lo, hi));
     float edge = smoothstep(0.945, 0.997, ratio) * strength;
     float topFacing = max(0.0, dot(n, float2(-0.42, -0.91)));
-    half topLight = half(edge * (0.08 + 0.11 * darkMode) * topFacing);
+    half topLight = half(edge * (0.10 + 0.07 * darkMode) * topFacing);
     half lowerShade = half(edge * (1.0 - darkMode) * max(0.0, n.y) * 0.15);
     half3 pixel = mix(original.rgb, half3(original.a), topLight) * (1.0 - lowerShade);
     return half4(pixel, original.a);

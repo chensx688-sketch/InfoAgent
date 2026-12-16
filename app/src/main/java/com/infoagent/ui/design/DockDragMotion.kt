@@ -51,8 +51,11 @@ internal class DockDragSession(
         }
         val displacement = lens - committed
         val neighbor = (committed + if (displacement < 0f) -1 else 1).coerceIn(0, (count - 1).coerceAtLeast(0))
-        val preview = if (!reduceMotion && neighbor != committed && displacement != 0f) {
-            DockTabPreview(committed, neighbor, abs(displacement).coerceAtMost(1f), lens)
+        // Returning to the starting tab is still a live preview until the finger releases.
+        // Clearing it mid-gesture would start an unrelated settle before the next MOVE.
+        val preview = if (!reduceMotion) {
+            DockTabPreview(committed, if (displacement == 0f) committed else neighbor,
+                abs(displacement).coerceAtMost(1f), lens)
         } else null
         return Frame(lens, preview, consume = true)
     }

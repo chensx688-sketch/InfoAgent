@@ -9,6 +9,10 @@ import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertWidthIsAtLeast
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -214,5 +218,25 @@ class DesignSystemUiTest {
     @Test fun disabledGlassButtonDoesNotRun() {
         dark { LiquidButton(onClick = { error("disabled") }, enabled = false) { Text("保存中") } }
         compose.onNodeWithText("保存中").assertIsNotEnabled()
+    }
+    @Test fun sharedWorkspaceActionRetainsAccessibleSizeAndHandler() {
+        var count = 0
+        dark {
+            WorkspaceToolbarAction(label = "返回设置", onClick = { count++ }) {
+                Text("‹")
+            }
+        }
+        compose.onNodeWithContentDescription("返回设置")
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+            .performClick()
+        compose.runOnIdle { assertEquals(1, count) }
+    }
+
+    @Test fun compactFilterRetainsItsSelectionSemanticsAndHandler() {
+        var count = 0
+        dark { LiquidFilterChip(selected = true, onClick = { count++ }) { Text("未读") } }
+        compose.onNodeWithText("未读").assertIsSelected().assertHeightIsAtLeast(48.dp).performClick()
+        compose.runOnIdle { assertEquals(1, count) }
     }
 }

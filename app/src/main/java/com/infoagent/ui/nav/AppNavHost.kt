@@ -144,116 +144,119 @@ fun AppNavHost(startRoute: String = "today", deepLink: DeepLink? = null, request
         }
     }
 
-    FrostedBackground {
-        Scaffold(
-            contentColor = MaterialTheme.colorScheme.onSurface,
-            containerColor = Color.Transparent,
-            topBar = {
-                if (!rootVisible && !isSettings) {
-                    TopAppBar(
-                        colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
-                        title = {
-                            Text(
-                                secondaryTitle(route, backStack?.arguments?.getString("section")),
-                                Modifier.semantics { heading() },
-                            )
-                        },
-                        navigationIcon = {
-                            LiquidIconButton(onClick = { nav.popBackStack() }) {
-                                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回")
-                            }
-                        },
-                        actions = { if (!isSettings) GlobalActions(dark, ::toggleTheme, ::settings) },
-                    )
-                }
-            },
-            bottomBar = {
-                if (!isSettings) {
-                    val activeTab = if (route == "memos") 0 else if (deepBrief) 2 else selected
-                    FloatingGlassDock(
-                        items = tabs,
-                        currentRoute = tabs[activeTab].route,
-                        backdrop = backdrop,
-                        onSelect = { choice -> workspaceTabIndex(choice.route)?.let(::chooseRoot) },
-                        onTabPreview = { event -> if (rootVisible) preview = event?.lensPosition },
-                    )
-                }
-            },
-        ) { padding ->
-            val bottom = padding.calculateBottomPadding()
-            CompositionLocalProvider(LocalDockInset provides if (isSettings) 0.dp else bottom) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-                    Box(Modifier.widthIn(max = 760.dp).fillMaxSize()
-                        .padding(top = padding.calculateTopPadding(), bottom = if (isSettings) bottom else 0.dp)
-                        .recordBackdrop(backdrop)) {
-                        NavHost(
-                            navController = nav, startDestination = WORKSPACE,
-                            enterTransition = {
-                                if (reduce) EnterTransition.None else
-                                    slideInHorizontally(Motion.pagePushOffset) { it / 8 } + fadeIn(Motion.pagePush)
-                            },
-                            exitTransition = {
-                                if (reduce) ExitTransition.None else
-                                    slideOutHorizontally(Motion.pagePushOffset) { -it / 16 } + fadeOut(Motion.pagePush)
-                            },
-                            popEnterTransition = {
-                                if (reduce) EnterTransition.None else
-                                    slideInHorizontally(Motion.pagePushOffset) { -it / 16 } + fadeIn(Motion.pagePush)
-                            },
-                            popExitTransition = {
-                                if (reduce) ExitTransition.None else
-                                    slideOutHorizontally(Motion.pagePushOffset) { it / 8 } + fadeOut(Motion.pagePush)
-                            },
-                        ) {
-                            composable(WORKSPACE) {
-                                WorkspaceDeck(selected, preview, deckReduce, deckForeground) { index ->
-                                    Column(Modifier.fillMaxSize()) {
-                                        WorkspaceHeader(
-                                            title = tabs[index].label,
-                                            modifier = Modifier.padding(start = 20.dp, end = 16.dp, top = 10.dp, bottom = 7.dp),
-                                        ) { GlobalActions(deckDark, ::toggleTheme, ::settings) }
-                                        Box(Modifier.weight(1f)) {
-                                            when (index) {
-                                                0 -> TodayScreen(
-                                                    onMemos = { nav.navigate("memos") { launchSingleTop = true } },
-                                                    onCapture = { nav.navigate("settings/capture") { launchSingleTop = true } },
-                                                )
-                                                1 -> MessagesScreen(onOpenAiMemos = {
-                                                    nav.navigate("memos") { launchSingleTop = true }
-                                                })
-                                                else -> AgentScreen(onOpenSettings = { nav.navigate("settings/model") })
+    Scaffold(
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        containerColor = Color.Transparent,
+        topBar = {
+            if (!rootVisible && !isSettings) {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
+                    title = {
+                        Text(
+                            secondaryTitle(route, backStack?.arguments?.getString("section")),
+                            Modifier.semantics { heading() },
+                        )
+                    },
+                    navigationIcon = {
+                        LiquidIconButton(onClick = { nav.popBackStack() }) {
+                            Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回")
+                        }
+                    },
+                    actions = { if (!isSettings) GlobalActions(dark, ::toggleTheme, ::settings) },
+                )
+            }
+        },
+        bottomBar = {
+            if (!isSettings) {
+                val activeTab = if (route == "memos") 0 else if (deepBrief) 2 else selected
+                FloatingGlassDock(
+                    items = tabs,
+                    currentRoute = tabs[activeTab].route,
+                    backdrop = backdrop,
+                    onSelect = { choice -> workspaceTabIndex(choice.route)?.let(::chooseRoot) },
+                    onTabPreview = { event -> if (rootVisible) preview = event?.lensPosition },
+                )
+            }
+        },
+    ) { padding ->
+        val bottom = padding.calculateBottomPadding()
+        // Sample the actual scene, not only the NavHost. The full-screen ambient background
+        // belongs in the same registered display list as cards, text and page transitions.
+        Box(Modifier.fillMaxSize().recordBackdrop(if (isSettings) null else backdrop)) {
+            FrostedBackground {
+                CompositionLocalProvider(LocalDockInset provides if (isSettings) 0.dp else bottom) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                        Box(Modifier.widthIn(max = 760.dp).fillMaxSize()
+                            .padding(top = padding.calculateTopPadding(), bottom = if (isSettings) bottom else 0.dp)) {
+                            NavHost(
+                                navController = nav, startDestination = WORKSPACE,
+                                enterTransition = {
+                                    if (reduce) EnterTransition.None else
+                                        slideInHorizontally(Motion.pagePushOffset) { it / 8 } + fadeIn(Motion.pagePush)
+                                },
+                                exitTransition = {
+                                    if (reduce) ExitTransition.None else
+                                        slideOutHorizontally(Motion.pagePushOffset) { -it / 16 } + fadeOut(Motion.pagePush)
+                                },
+                                popEnterTransition = {
+                                    if (reduce) EnterTransition.None else
+                                        slideInHorizontally(Motion.pagePushOffset) { -it / 16 } + fadeIn(Motion.pagePush)
+                                },
+                                popExitTransition = {
+                                    if (reduce) ExitTransition.None else
+                                        slideOutHorizontally(Motion.pagePushOffset) { it / 8 } + fadeOut(Motion.pagePush)
+                                },
+                            ) {
+                                composable(WORKSPACE) {
+                                    WorkspaceDeck(selected, preview, deckReduce, deckForeground) { index ->
+                                        Column(Modifier.fillMaxSize()) {
+                                            WorkspaceHeader(
+                                                title = tabs[index].label,
+                                                modifier = Modifier.padding(start = 20.dp, end = 16.dp, top = 10.dp, bottom = 7.dp),
+                                            ) { GlobalActions(deckDark, ::toggleTheme, ::settings) }
+                                            Box(Modifier.weight(1f)) {
+                                                when (index) {
+                                                    0 -> TodayScreen(
+                                                        onMemos = { nav.navigate("memos") { launchSingleTop = true } },
+                                                        onCapture = { nav.navigate("settings/capture") { launchSingleTop = true } },
+                                                    )
+                                                    1 -> MessagesScreen(onOpenAiMemos = {
+                                                        nav.navigate("memos") { launchSingleTop = true }
+                                                    })
+                                                    else -> AgentScreen(onOpenSettings = { nav.navigate("settings/model") })
+                                                }
                                             }
                                         }
                                     }
                                 }
-                            }
-                            composable("memos") { MemosScreen() }
-                            composable(
-                                "agent?sliceId={sliceId}&date={date}",
-                                arguments = listOf(
-                                    navArgument("sliceId") { type = NavType.LongType; defaultValue = 0L },
-                                    navArgument("date") { type = NavType.StringType; defaultValue = "" },
-                                ),
-                            ) { entry ->
-                                AgentScreen(
-                                    initialSliceId = entry.arguments?.getLong("sliceId")?.takeIf { it > 0 },
-                                    initialDate = entry.arguments?.getString("date")?.takeIf(String::isNotBlank),
-                                    onOpenSettings = { nav.navigate("settings/model") },
-                                )
-                            }
-                            composable("settings") {
-                                SettingsHomeScreen(
-                                    onOpen = { section -> nav.navigate("settings/" + section) },
-                                    vm = settingsVm,
-                                    onBack = { nav.popBackStack() },
-                                )
-                            }
-                            composable("settings/{section}") { entry ->
-                                SettingsScreen(
-                                    section = entry.arguments?.getString("section"),
-                                    vm = settingsVm,
-                                    onBack = { nav.popBackStack() },
-                                )
+                                composable("memos") { MemosScreen() }
+                                composable(
+                                    "agent?sliceId={sliceId}&date={date}",
+                                    arguments = listOf(
+                                        navArgument("sliceId") { type = NavType.LongType; defaultValue = 0L },
+                                        navArgument("date") { type = NavType.StringType; defaultValue = "" },
+                                    ),
+                                ) { entry ->
+                                    AgentScreen(
+                                        initialSliceId = entry.arguments?.getLong("sliceId")?.takeIf { it > 0 },
+                                        initialDate = entry.arguments?.getString("date")?.takeIf(String::isNotBlank),
+                                        onOpenSettings = { nav.navigate("settings/model") },
+                                    )
+                                }
+                                composable("settings") {
+                                    SettingsHomeScreen(
+                                        onOpen = { section -> nav.navigate("settings/" + section) },
+                                        vm = settingsVm,
+                                        onBack = { nav.popBackStack() },
+                                    )
+                                }
+                                composable("settings/{section}") { entry ->
+                                    SettingsScreen(
+                                        section = entry.arguments?.getString("section"),
+                                        vm = settingsVm,
+                                        onBack = { nav.popBackStack() },
+                                    )
+                                }
                             }
                         }
                     }

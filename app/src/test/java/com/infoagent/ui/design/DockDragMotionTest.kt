@@ -21,6 +21,30 @@ class DockDragMotionTest {
         assertNull(drag.update(70f, 32f, false).commit)
     }
 
+    @Test fun returningToOriginalTabWhileHeldDoesNotClearThePreview() {
+        val drag = session()
+        assertEquals(1.6f, requireNotNull(drag.update(210f, 32f, true).preview).lensPosition, 0.001f)
+        val held = requireNotNull(drag.update(150f, 32f, true).preview)
+        assertEquals(1f, held.lensPosition, 0f)
+        assertEquals(1, held.neighborIndex)
+        assertEquals(0f, held.fraction, 0f)
+        assertNull(drag.update(150f, 32f, false).commit)
+    }
+
+    @Test fun releaseUsesLastDrawnPositionBeforeTheAnimatorTakesOwnership() {
+        val bridge = DragReleaseAnchor()
+        assertEquals(0.0f, bridge.position(0f), 0f)
+        bridge.record(0.84f)
+        bridge.record(0.93f)
+        // A newly committed target must never pop ahead/behind the last presented finger frame.
+        assertEquals(0.93f, bridge.position(1f), 0f)
+        assertEquals(0.93f, bridge.position(0f), 0f)
+        bridge.seeded()
+        assertEquals(0.97f, bridge.position(0.97f), 0f)
+        bridge.record(0.86f)
+        assertEquals(0.86f, bridge.position(0.97f), 0f)
+    }
+
     @Test fun tapsAndVerticalScrollDoNotConsumeOrCommit() {
         val tap = session().update(153f, 31f, false)
         assertFalse(tap.consume)
@@ -49,7 +73,8 @@ class DockDragMotionTest {
         val edge = session(0)
         val frame = edge.update(-5f, 32f, true)
         assertEquals(0f, requireNotNull(frame.lens), 0f)
-        assertNull(frame.preview)
+        assertEquals(0f, requireNotNull(frame.preview).lensPosition, 0f)
+        assertEquals(0f, frame.preview.fraction, 0f)
         assertNull(edge.update(-5f, 32f, false).commit)
         val reduce = session(reduce = true)
         assertNull(reduce.update(220f, 32f, true).preview)

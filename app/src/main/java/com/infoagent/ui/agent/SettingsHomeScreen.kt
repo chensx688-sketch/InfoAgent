@@ -1,8 +1,9 @@
 package com.infoagent.ui.agent
+import com.infoagent.ui.design.LiquidRadioRow
 
 
 import com.infoagent.ui.design.LiquidTextButton
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -180,30 +181,16 @@ fun SettingsHomeScreen(
             onDismissRequest = { themePicker = false },
             title = { Text("主题") },
             text = {
-                Column {
+                Column(Modifier.selectableGroup()) {
                     listOf(
                         ThemeMode.SYSTEM to "跟随系统",
                         ThemeMode.LIGHT to "始终浅色",
                         ThemeMode.DARK to "始终深色",
                     ).forEach { (mode, label) ->
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    ThemeMode.set(context, mode)
-                                    themePicker = false
-                                }
-                                .padding(vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            androidx.compose.material3.RadioButton(
-                                selected = themeMode == mode,
-                                onClick = {
-                                    ThemeMode.set(context, mode)
-                                    themePicker = false
-                                },
-                            )
-                            Spacer(Modifier.width(8.dp))
+                        LiquidRadioRow(selected = themeMode == mode, onClick = {
+                            ThemeMode.set(context, mode)
+                            themePicker = false
+                        }) {
                             Text(label, style = MaterialTheme.typography.bodyLarge)
                         }
                     }

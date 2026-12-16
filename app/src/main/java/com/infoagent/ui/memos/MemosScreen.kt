@@ -1,4 +1,6 @@
 package com.infoagent.ui.memos
+import com.infoagent.ui.design.LiquidMenuItem
+import com.infoagent.ui.design.LiquidCheckbox
 
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.horizontalScroll
@@ -15,7 +17,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -44,9 +45,7 @@ import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -366,15 +365,16 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
                 val expired = facts.filter { it.validTo != null }
                 if (expired.isNotEmpty()) {
                     item {
-                        Text(
-                            if (showExpired) "已过期 ${expired.size} 条 · 收起" else "已过期 ${expired.size} 条 · 展开",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { showExpired = !showExpired }
-                                .padding(horizontal = 20.dp, vertical = 10.dp),
-                        )
+                        LiquidTextButton(
+                            onClick = { showExpired = !showExpired },
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                        ) {
+                            Text(
+                                if (showExpired) "已过期 ${expired.size} 条 · 收起" else "已过期 ${expired.size} 条 · 展开",
+                                style = MaterialTheme.typography.labelMedium,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                     }
                     if (showExpired) {
                         items(expired, key = { "e-${it.id}" }) { fact ->
@@ -446,12 +446,9 @@ private fun SectionEmpty(hint: String) {
 /** 已完成折叠行：默认收起，只报一个数，点一下才展开 */
 @Composable
 private fun DoneToggle(count: Int, expanded: Boolean, onToggle: () -> Unit) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onToggle)
-            .padding(horizontal = 20.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    LiquidTextButton(
+        onClick = onToggle,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
     ) {
         Text(
             if (expanded) "已完成 $count 条 · 收起" else "已完成 $count 条 · 展开",
@@ -519,7 +516,7 @@ private fun MemoRow(
         shape = RoundedCornerShape(16.dp),
     ) {
         Row(Modifier.padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Checkbox(checked = done, onCheckedChange = onToggle, modifier = Modifier.size(48.dp))
+            LiquidCheckbox(checked = done, onCheckedChange = onToggle, label = item.text)
             Column(Modifier.weight(1f)) {
                 Text(
                     item.text,
@@ -602,22 +599,22 @@ private fun MemoRow(
                 LiquidIconButton(onClick = { menu = true }) { Text("⋮", style = MaterialTheme.typography.titleMedium) }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     if (item.sourceMsgId != null) {
-                        DropdownMenuItem(text = { Text("查看原消息") }, onClick = { menu = false; onSource() })
+                        LiquidMenuItem(text = { Text("查看原消息") }, onClick = { menu = false; onSource() })
                     }
-                    DropdownMenuItem(text = { Text("编辑") }, onClick = { menu = false; onEdit() })
+                    LiquidMenuItem(text = { Text("编辑") }, onClick = { menu = false; onEdit() })
                     if (onMoveUp != null) {
-                        DropdownMenuItem(text = { Text("上移") }, onClick = { menu = false; onMoveUp() })
+                        LiquidMenuItem(text = { Text("上移") }, onClick = { menu = false; onMoveUp() })
                     }
                     if (onMoveDown != null) {
-                        DropdownMenuItem(text = { Text("下移") }, onClick = { menu = false; onMoveDown() })
+                        LiquidMenuItem(text = { Text("下移") }, onClick = { menu = false; onMoveDown() })
                     }
                     if (onUpgrade != null) {
-                        DropdownMenuItem(text = { Text("升级为每日必做") }, onClick = { menu = false; onUpgrade() })
+                        LiquidMenuItem(text = { Text("升级为每日必做") }, onClick = { menu = false; onUpgrade() })
                     }
                     if (onPromoteToStage != null) {
-                        DropdownMenuItem(text = { Text("升级为阶段事件") }, onClick = { menu = false; onPromoteToStage() })
+                        LiquidMenuItem(text = { Text("升级为阶段事件") }, onClick = { menu = false; onPromoteToStage() })
                     }
-                    DropdownMenuItem(text = { Text("删除") }, onClick = { menu = false; onDelete() })
+                    LiquidMenuItem(text = { Text("删除", color = MaterialTheme.colorScheme.error) }, onClick = { menu = false; onDelete() })
                 }
             }
         }
@@ -801,12 +798,12 @@ private fun MemoryRow(
                 Text("⋯", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                DropdownMenuItem(
+                LiquidMenuItem(
                     text = { Text(if (expired) "恢复（其实还有效）" else "这条过期了") },
                     onClick = { menu = false; onExpire() },
                 )
-                DropdownMenuItem(text = { Text("有用") }, onClick = { menu = false; onUp() })
-                DropdownMenuItem(text = { Text("不太对") }, onClick = { menu = false; onDown() })
+                LiquidMenuItem(text = { Text("有用") }, onClick = { menu = false; onUp() })
+                LiquidMenuItem(text = { Text("不太对") }, onClick = { menu = false; onDown() })
             }
         }
     }

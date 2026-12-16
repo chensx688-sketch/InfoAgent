@@ -1,4 +1,5 @@
 package com.infoagent.ui.messages
+import com.infoagent.ui.design.LiquidMenuItem
 
 import com.infoagent.ui.design.LiquidTextButton
 import com.infoagent.ui.design.LiquidIconButton
@@ -46,7 +47,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -785,15 +785,15 @@ private fun ConversationRow(
                 )
             }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                DropdownMenuItem(
+                LiquidMenuItem(
                     text = { Text(if (conv.pinned) "取消置顶" else "置顶会话") },
                     onClick = { menu = false; onTogglePin() },
                 )
-                DropdownMenuItem(
+                LiquidMenuItem(
                     text = { Text(if (focused) "取消关注" else "关注此会话（简报优先）") },
                     onClick = { menu = false; onToggleFocus() },
                 )
-                DropdownMenuItem(
+                LiquidMenuItem(
                     text = { Text(if (conv.isGroup) "标记为单聊" else "标记为群聊") },
                     onClick = { menu = false; onToggleGroup() },
                 )

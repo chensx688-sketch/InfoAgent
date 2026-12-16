@@ -9,16 +9,17 @@ import androidx.compose.ui.graphics.Color
 import com.infoagent.ui.design.InfoTypography
 
 // 蓝色表示可操作内容，红色保留给错误和破坏性操作。
-val Ink950 = Color(0xFF050505)
-val Ink900 = Color(0xFF101010)
-val Ink850 = Color(0xFF1B1B1B) // 卡片底
-val Ink800 = Color(0xFF232323)
+val Ink950 = Color(0xFF060606)
+val Ink900 = Color(0xFF0F0F0F)
+val Ink850 = Color(0xFF181818) // 卡片底
+val Ink800 = Color(0xFF222222)
 val Ink750 = Color(0xFF2C2C2C) // 悬浮层
 val Ink700 = Color(0xFF363636) // 最高层（弹层/输入框）
-val OnDark = Color(0xFFF5F5F7)          // 主文字：接近纯白，深色底上才叫"看得清"
-val OnVariantDark = Color(0xFFB1B1B8)
-val OutlineDark = Color(0x1FFFFFFF)
-val DividerDark = Color(0x22FFFFFF)
+val OnDark = Color(0xFFF3F3F3)          // 主文字：接近纯白，深色底上才叫"看得清"
+val OnVariantDark = Color(0xFFB7B7B7)
+val OutlineDark = Color(0xFF888888) // Controls and editable outlines.
+val DividerDark = Color(0xFF343434) // Decorative/divider-only boundary.
+internal val WorkspaceTopDark = Color(0xFF0C0C0C)
 
 // ── 浅色（保留可用，同样走「磨砂纸」而不是刺眼纯白）──────────
 val SurfaceLight = Color(0xFFF5F5F7)
@@ -75,11 +76,20 @@ private val LightColors = lightColorScheme(
     error = Color(0xFFB11F28),
 )
 
-private val DarkColors = darkColorScheme(
+internal val DarkColors = darkColorScheme(
     primary = PrimaryDark,
-    onPrimary = Color(0xFF0A1020),
-    secondary = PrimaryDark,
-    onSecondary = Color(0xFF0A1020),
+    onPrimary = Ink900,
+    primaryContainer = Color(0xFF163655),
+    onPrimaryContainer = Color(0xFFD6E9FF),
+    inversePrimary = PrimaryLight,
+    secondary = Color(0xFFC7C7C7),
+    onSecondary = Ink900,
+    secondaryContainer = Ink800,
+    onSecondaryContainer = OnDark,
+    tertiary = Color(0xFFD0D0D0),
+    onTertiary = Ink900,
+    tertiaryContainer = Ink750,
+    onTertiaryContainer = OnDark,
     background = Ink950,
     onBackground = OnDark,
     surface = Ink950,
@@ -87,6 +97,10 @@ private val DarkColors = darkColorScheme(
     onSurfaceVariant = OnVariantDark,
     surfaceVariant = Ink800,
     surfaceTint = Color.Transparent,
+    inverseSurface = Color(0xFFE8E8E8),
+    inverseOnSurface = Ink900,
+    surfaceDim = Ink950,
+    surfaceBright = Ink700,
     surfaceContainerLowest = Ink950,
     surfaceContainerLow = Ink850,
     surfaceContainer = Ink800,
@@ -94,13 +108,11 @@ private val DarkColors = darkColorScheme(
     surfaceContainerHighest = Ink700,
     outline = OutlineDark,
     outlineVariant = DividerDark,
+    scrim = Color.Black,
     error = ErrorRed,
-    errorContainer = Color(0x33FF6B6B),
-    onErrorContainer = Color(0xFFFFC9C9),
-    primaryContainer = Color(0xFF12385E),
-    onPrimaryContainer = Color(0xFFCCE6FF),
-    secondaryContainer = Color(0xFF193853),
-    onSecondaryContainer = PrimaryDark,
+    onError = Ink900,
+    errorContainer = Color(0xFF51272A),
+    onErrorContainer = Color(0xFFFFD0D0),
 )
 
 @Composable

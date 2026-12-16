@@ -1,4 +1,5 @@
 package com.infoagent.ui.agent
+import com.infoagent.ui.design.LiquidSwitch
 
 import com.infoagent.ui.design.LiquidTextButton
 import com.infoagent.ui.design.LiquidButton
@@ -15,7 +16,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -116,7 +116,7 @@ internal fun CloudSettingsSection(context: android.content.Context) {
     )
 
     Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Switch(checked = autoUpdate, onCheckedChange = {
+        LiquidSwitch(label = "自动检查更新", checked = autoUpdate, onCheckedChange = {
             autoUpdate = it
             settings.setAutoUpdate(it)
         })
@@ -128,7 +128,7 @@ internal fun CloudSettingsSection(context: android.content.Context) {
     }
 
     Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Switch(checked = enabled, onCheckedChange = { enabled = it })
+        LiquidSwitch(label = "云端状态上报", checked = enabled, onCheckedChange = { enabled = it })
         Spacer(Modifier.width(8.dp))
         Text(
             if (enabled) "云端状态上报已开启" else "云端状态上报已关闭（与本机更新无关）",

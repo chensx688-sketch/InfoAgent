@@ -1,4 +1,5 @@
 package com.infoagent.ui.agent
+import com.infoagent.ui.design.LiquidSwitch
 
 import com.infoagent.ui.design.LiquidTextButton
 import com.infoagent.ui.design.LiquidButton
@@ -129,7 +130,8 @@ internal fun CaptureScopeSection(context: android.content.Context) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            androidx.compose.material3.Switch(
+            LiquidSwitch(
+                label = "采集 ${conv.name} 的通知",
                 checked = on,
                 onCheckedChange = { checked ->
                     scope.launch {
@@ -191,7 +193,7 @@ internal fun EnrichSettingsSection(context: android.content.Context) {
         modifier = Modifier.padding(top = 2.dp),
     )
     Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        androidx.compose.material3.Switch(checked = enabled, onCheckedChange = {
+        LiquidSwitch(label = "查询外部信息", checked = enabled, onCheckedChange = {
             enabled = it
             scope.launch {
                 settings.setEnabled(it)
