@@ -1,18 +1,6 @@
 package com.infoagent.enrich
 
-/** 天气查询结果：要么有事实行，要么有可读错误（P1-4，不再吞成 null） */
-data class WeatherResult(
-    val lines: List<String> = emptyList(),
-    val error: String? = null,
-) {
-    val ok: Boolean get() = lines.isNotEmpty()
-}
-
-/** 搜索查询结果：同上 */
-data class SearchResult(
-    val line: String? = null,
-    val error: String? = null,
-) {
+data class SearchResult(val line: String? = null, val error: String? = null) {
     val ok: Boolean get() = !line.isNullOrBlank()
 }
 

@@ -1,5 +1,6 @@
 package com.infoagent.enrich
 
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -12,7 +13,11 @@ import org.json.JSONObject
  * 用途不是「让模型显得渊博」，而是查那些**模型不可能知道、但会直接影响决策**的事实：
  * 某地周末限行规则、某景区/场馆开放时间、某公司是做什么的、某条政策有没有生效。
  */
-class SearchClient(private val http: OkHttpClient = QWeatherClient.shared()) {
+class SearchClient(private val http: OkHttpClient = OkHttpClient.Builder()
+    .connectTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+    .readTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+    .callTimeout(12, java.util.concurrent.TimeUnit.SECONDS)
+    .build()) {
 
     /** 一条查询 → 一句话摘要（带来源域名，方便用户自己核） */
     fun search(cfg: EnrichConfig, query: String): String? = searchDetailed(cfg, query).line
@@ -20,6 +25,9 @@ class SearchClient(private val http: OkHttpClient = QWeatherClient.shared()) {
     /** 同 [search]，但失败时带回可读原因（P1-4） */
     fun searchDetailed(cfg: EnrichConfig, query: String): SearchResult {
         if (query.isBlank()) return SearchResult(error = "搜索词为空")
+        if (cfg.searchKey.isBlank()) return SearchResult(error = "请先填写搜索 Key")
+        val endpoint = cfg.searchEndpoint.toHttpUrlOrNull()
+            ?: return SearchResult(error = "搜索接口地址无效")
         val payload = JSONObject()
             .put("api_key", cfg.searchKey)
             .put("query", query)
@@ -27,7 +35,7 @@ class SearchClient(private val http: OkHttpClient = QWeatherClient.shared()) {
             .put("max_results", 3)
             .put("include_answer", true)
         val req = Request.Builder()
-            .url(cfg.searchEndpoint)
+            .url(endpoint)
             .post(payload.toString().toRequestBody("application/json".toMediaType()))
             .build()
         return try {

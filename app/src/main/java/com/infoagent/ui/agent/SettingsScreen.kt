@@ -64,7 +64,7 @@ fun SettingsScreen(
                 "model" -> "模型"
                 "capture" -> "消息采集"
                 "brief" -> "定时简报"
-                "enrich" -> "天气与搜索"
+                "enrich" -> "按需联网搜索"
                 "data" -> "备份与回收站"
                 "cloud" -> "检查更新"
                 "about" -> "关于"

@@ -121,8 +121,8 @@ fun SettingsHomeScreen(
                     onClick = { onOpen("model") },
                 )
                 SettingRow(
-                    title = "天气与搜索",
-                    subtitle = "为简报补充信息",
+                    title = "按需联网搜索",
+                    subtitle = "仅在你主动搜索时联网",
                     onClick = { onOpen("enrich") },
                 )
             }

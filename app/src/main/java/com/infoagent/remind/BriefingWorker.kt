@@ -124,7 +124,7 @@ class BriefingWorker(context: Context, params: WorkerParameters) : CoroutineWork
                     morningEnd = endMin("MORNING"), afternoonEnd = endMin("AFTERNOON"), eveningEnd = endMin("EVENING"),
                 )
             },
-        ).withEnricher(com.infoagent.enrich.ContextEnricher.forApp(db, applicationContext))
+        )
         if (autoPrepare(catchUp, runAttemptCount, expectedAt, clock())) {
             try {
                 AutoMemoPipeline(db, client, { settings.config() }).run()

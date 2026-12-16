@@ -350,13 +350,13 @@ class SlicePipelineTest {
         db = InfoAgentDatabase.build(context, "slice-external.db")
         val client = FakeClient(payload)
         seed()
-        val fake = object : com.infoagent.enrich.Enricher {
+        val fake = object : Enricher {
             override suspend fun enrich(
                 client: com.infoagent.agent.AgentClient?,
                 config: com.infoagent.agent.ApiConfig?,
                 wechatLines: String,
                 bizDate: String,
-            ) = com.infoagent.enrich.ExternalFacts(
+            ) = ExternalFacts(
                 lines = listOf("2026-11-07 杭州：多云转小雨，12~19℃，降水概率 60%"),
                 ok = true,
             )
@@ -379,13 +379,13 @@ class SlicePipelineTest {
         db = InfoAgentDatabase.build(context, "slice-no-external.db")
         val client = FakeClient(payload)
         seed()
-        val empty = object : com.infoagent.enrich.Enricher {
+        val empty = object : Enricher {
             override suspend fun enrich(
                 client: com.infoagent.agent.AgentClient?,
                 config: com.infoagent.agent.ApiConfig?,
                 wechatLines: String,
                 bizDate: String,
-            ) = com.infoagent.enrich.ExternalFacts()
+            ) = ExternalFacts()
         }
         val p = com.infoagent.agent.BriefingPipeline(
             db, client, { com.infoagent.agent.ApiConfig("https://a/v1", "/chat/completions", "k", "m") },

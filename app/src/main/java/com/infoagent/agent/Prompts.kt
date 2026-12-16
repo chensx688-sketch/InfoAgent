@@ -42,7 +42,7 @@ advice 只写「对方在等你」「时间紧」「有代价」的事：
 - risk：原话明确提到的逾期、失约、金额风险，标 kind=risk。不要猜测对方情绪。
 watch 只写与本次具体事相关、他自己想不到但会踩坑的 1-3 条，不要通用大道理、不要套模板。
 
-实时信息：天气、限行、票价、营业时间、当地规定这类，有【外部信息】就一律按它写（带地点与时间，数字照抄不改写）；没有就只给季节性常识、basis 写「常识」，绝不编造具体温度、班次、价格。外部信息与消息内容冲突时以消息为准，并在 watch 指出。
+实时信息：只保留消息中明确提及且与任务有关的实时情况；没有来源时写「待核实」，不要主动补天气、温度、班次、价格或当地规定。
 
 事实与推断：消息里没有的事实不写；推断出来的（如「她可能想让你表态」）basis 必须标「推断」，不要写成事实。
 
@@ -96,16 +96,6 @@ $UNTRUSTED_RULE"""
 - 只输出 JSON，最多 10 条。
 $UNTRUSTED_RULE"""
 
-    const val ENRICH_PLAN_SYSTEM = """你是一个「查什么」的规划器。给你今天的聊天素材，判断其中哪些事需要查外部信息（天气、地理、路线、营业时间、当地规定、人物/机构背景），并输出查询计划。
-
-只输出 JSON：
-{"places":[{"city":"城市名","date":"yyyy-MM-dd","why":"为什么查这个"}],"queries":["不超过 30 字的具体查询"]}
-规则：
-- 只有涉及**出行/到访/天气依赖/具体地点/对外承诺**时才需要查，最多 2 个地点、2 条查询；其余情况返回 {"places":[],"queries":[]}。
-- city 写标准地名（"杭州"而不是"西湖那边"），date 是具体日期（"明天"要换算）；消息里没提到的城市不要写。
-- queries 写成能直接丢给搜索引擎的问句，聚焦容易疏忽的实际情况，例如「杭州西湖 11 月 周末 限行 停车」。
-- 不查隐私（手机号/住址/身份证），不查与今天事务无关的东西。
-$UNTRUSTED_RULE"""
 
 /** 把外部信息拼成一段（也用于 UI 展示「本次参考了什么」） */
 object ExternalBlock {
@@ -132,7 +122,7 @@ object ExternalBlock {
         val date = runCatching { java.time.LocalDate.parse(bizDate) }.getOrNull()
         val weekday = date?.let { " 周" + "一二三四五六日"[it.dayOfWeek.value - 1] } ?: ""
         appendLine("窗口：$window；日期：$bizDate$weekday；月份：${date?.monthValue ?: "?"} 月")
-        appendLine("（季节、星期、工作日/周末以这个日期为准；天气等实时信息以下方外部信息一节为准）")
+        appendLine("（季节、星期、工作日/周末以这个日期为准）")
         if (rangeText.isNotBlank()) appendLine("本次增量区间：$rangeText")
         if (prevSummary.isNotBlank()) {
             appendLine("【上一条简报摘要】（已讲过且没变化的不要重复叙述；有进展、状态变了、时间改了的才写）")

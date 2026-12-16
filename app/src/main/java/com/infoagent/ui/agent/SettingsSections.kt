@@ -150,178 +150,69 @@ internal fun CaptureScopeSection(context: android.content.Context) {
     }
 }
 
-/**
- * 外部信息：用户自己的天气 / 搜索 key。
- *
- * 为什么值得多填两个 key：模型不联网，靠常识写「11 月西湖风大」对你没用；
- * 有了这一层，简报才能写「明天杭州 12~19℃、有阵雨，带伞」这种真能用的判断。
- * key 存在本机 Keystore 加密区，只在本机生成简报时调用，不经过任何第三方服务器。
- */
+/** Explicit requests only; this screen never reads messages or starts a lookup by itself. */
 @Composable
 internal fun EnrichSettingsSection(context: android.content.Context) {
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val settings = remember { com.infoagent.enrich.EnrichSettings(context.applicationContext) }
-    var enabled by remember { mutableStateOf(false) }
     var loaded by remember { mutableStateOf(false) }
-    var weatherKey by remember { mutableStateOf("") }
-    var weatherHost by remember { mutableStateOf("devapi.qweather.com") }
-    var searchKey by remember { mutableStateOf("") }
-    var searchEndpoint by remember { mutableStateOf("https://api.tavily.com/search") }
-    var homeCity by remember { mutableStateOf("") }
-    var hint by remember { mutableStateOf<String?>(null) }
-    var testing by remember { mutableStateOf(false) }
+    var hasSavedKey by remember { mutableStateOf(false) }
+    var keyEntry by remember { mutableStateOf("") }
+    var endpoint by remember { mutableStateOf("") }
+    var query by remember { mutableStateOf("") }
+    var result by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
 
     androidx.compose.runtime.LaunchedEffect(Unit) {
-        if (!loaded) {
-            val cfg = settings.load()
-            enabled = settings.enabled()
-            weatherHost = cfg.weatherHost
-            searchEndpoint = cfg.searchEndpoint
-            homeCity = cfg.homeCity
-            weatherKey = if (cfg.weatherKey.isBlank()) "" else "已保存"
-            searchKey = if (cfg.searchKey.isBlank()) "" else "已保存"
-            loaded = true
-        }
+        val cfg = settings.load()
+        hasSavedKey = cfg.searchKey.isNotBlank()
+        endpoint = cfg.searchEndpoint
+        loaded = true
     }
 
-    Text("外部信息（让建议落地）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-    Text(
-        "填了之后，生成简报前会按你消息里提到的地点/日期去查天气与必要的事实，" +
-            "回复建议里就能出现「明天杭州 12~19℃、有阵雨」这种具体判断。key 存本机加密区，不导出。",
-        style = MaterialTheme.typography.labelSmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(top = 2.dp),
-    )
-    Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        LiquidSwitch(label = "查询外部信息", checked = enabled, onCheckedChange = {
-            enabled = it
+    Text("只提交你在这里输入的关键词。简报不会自动联网查天气或搜索。",
+        style = MaterialTheme.typography.bodySmall)
+    OutlinedTextField(value = keyEntry, onValueChange = { keyEntry = it },
+        label = { Text(if (hasSavedKey) "搜索 Key（已保存，可留空）" else "搜索 Key") },
+        visualTransformation = PasswordVisualTransformation(), singleLine = true,
+        modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+    OutlinedTextField(value = endpoint, onValueChange = { endpoint = it },
+        label = { Text("搜索接口地址") }, singleLine = true,
+        modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+    OutlinedTextField(value = query, onValueChange = { query = it },
+        label = { Text("要查什么") }, singleLine = true,
+        modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+    Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        LiquidOutlinedButton(enabled = loaded && !busy, onClick = {
             scope.launch {
-                settings.setEnabled(it)
-                hint = if (it) "已开启：下次生成简报时会先查证" else "已关闭：简报只用消息与常识"
+                busy = true
+                try {
+                    settings.save(keyEntry, endpoint)
+                    hasSavedKey = settings.load().searchEnabled
+                    keyEntry = ""
+                    result = "已保存"
+                } finally { busy = false }
             }
-        })
-        Spacer(Modifier.width(8.dp))
-        Text(if (enabled) "已开启" else "未开启", style = MaterialTheme.typography.bodySmall)
-    }
-
-    OutlinedTextField(
-        value = homeCity,
-        onValueChange = { homeCity = it },
-        label = { Text("常住城市（消息没提城市时兜底查它的天气）") },
-        placeholder = { Text("杭州") },
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-    )
-    OutlinedTextField(
-        value = weatherKey,
-        onValueChange = { weatherKey = it },
-        label = { Text("和风天气 Key") },
-        placeholder = { Text("和风天气控制台 → Key 管理") },
-        singleLine = true,
-        visualTransformation = PasswordVisualTransformation(),
-        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-    )
-    OutlinedTextField(
-        value = weatherHost,
-        onValueChange = { weatherHost = it },
-        label = { Text("天气 API Host") },
-        placeholder = { Text("devapi.qweather.com 或 xxxx.re.qweatherapi.com") },
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-    )
-    OutlinedTextField(
-        value = searchKey,
-        onValueChange = { searchKey = it },
-        label = { Text("搜索服务 Key（可选，用于查限行/营业时间/机构背景）") },
-        singleLine = true,
-        visualTransformation = PasswordVisualTransformation(),
-        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-    )
-    OutlinedTextField(
-        value = searchEndpoint,
-        onValueChange = { searchEndpoint = it },
-        label = { Text("搜索接口地址") },
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-    )
-    Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-        LiquidButton(onClick = {
-            scope.launch {
-                val wKey = weatherKey.takeIf { it != "已保存" }
-                val sKey = searchKey.takeIf { it != "已保存" }
-                settings.save(wKey, weatherHost, sKey, searchEndpoint, homeCity)
-                settings.setEnabled(enabled)
-                val cfg = settings.load()
-                weatherKey = if (cfg.weatherKey.isBlank()) "" else "已保存"
-                searchKey = if (cfg.searchKey.isBlank()) "" else "已保存"
-                hint = when {
-                    !cfg.anyEnabled -> "已保存，但还没有可用的 key"
-                    cfg.weatherEnabled && cfg.searchEnabled -> "已保存：天气 + 搜索都可用"
-                    cfg.weatherEnabled -> "已保存：只有天气可用"
-                    else -> "已保存：只有搜索可用"
-                }
-            }
-        }) { Text("保存外部接口") }
-        Spacer(Modifier.width(10.dp))
-        LiquidOutlinedButton(
-            enabled = !testing,
+        }) { Text("保存配置") }
+        LiquidButton(enabled = loaded && !busy && query.isNotBlank() && (hasSavedKey || keyEntry.isNotBlank()),
             onClick = {
+                val requested = query.trim().take(160)
+                val requestKey = keyEntry
+                val requestEndpoint = endpoint
                 scope.launch {
-                    // 先落盘，保证测的是屏幕上的值
-                    val wKey = weatherKey.takeIf { it != "已保存" }
-                    val sKey = searchKey.takeIf { it != "已保存" }
-                    settings.save(wKey, weatherHost, sKey, searchEndpoint, homeCity)
-                    val cfg = settings.load()
-                    weatherKey = if (cfg.weatherKey.isBlank()) "" else "已保存"
-                    searchKey = if (cfg.searchKey.isBlank()) "" else "已保存"
-                    testing = true
-                    val lines = mutableListOf<String>()
-                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        if (cfg.weatherEnabled) {
-                            val city = cfg.homeCity.ifBlank { "北京" }
-                            val r = com.infoagent.enrich.QWeatherClient().factsDetailed(
-                                cfg,
-                                com.infoagent.enrich.PlaceQuery(city, java.time.LocalDate.now().toString()),
-                            )
-                            lines += if (r.lines.isNotEmpty()) {
-                                "天气：OK（${r.lines.first().take(40)}）"
-                            } else {
-                                "天气：${r.error ?: "失败"}"
-                            }
-                        } else if (weatherHost.isNotBlank()) {
-                            lines += "天气：未填写 Key"
+                    busy = true
+                    try {
+                        val saved = settings.load()
+                        val config = saved.copy(searchKey = requestKey.trim().ifBlank { saved.searchKey },
+                            searchEndpoint = requestEndpoint.trim())
+                        val outcome = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            com.infoagent.enrich.SearchClient().searchDetailed(config, requested)
                         }
-                        if (cfg.searchEnabled) {
-                            val r = com.infoagent.enrich.SearchClient().searchDetailed(cfg, "杭州 天气")
-                            lines += if (!r.line.isNullOrBlank()) {
-                                "搜索：OK（${r.line.take(40)}）"
-                            } else {
-                                "搜索：${r.error ?: "失败"}"
-                            }
-                        }
-                    }
-                    hint = lines.joinToString("\n").ifBlank { "没有可测试的 Key" }
-                    testing = false
+                        result = outcome.line ?: outcome.error ?: "没有查到结果"
+                    } finally { busy = false }
                 }
-            },
-        ) { Text(if (testing) "测试中…" else "测试连接") }
-        Spacer(Modifier.width(10.dp))
-        Text(
-            if (enabled) "开启时会消耗你自己的接口额度" else "关闭状态不产生任何外部请求",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+            }) { Text(if (busy) "请稍候" else "联网搜索") }
     }
-    hint?.let {
-        Text(
-            it,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.padding(top = 6.dp),
-        )
-    }
+    result?.let { Text(it, style = MaterialTheme.typography.bodySmall,
+        modifier = Modifier.padding(top = 8.dp)) }
 }
-
-
-
-

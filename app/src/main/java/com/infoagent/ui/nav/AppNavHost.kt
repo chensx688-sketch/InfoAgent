@@ -284,7 +284,7 @@ private fun secondaryTitle(route: String, section: String?): String = when {
     route.startsWith("agent?") -> "简报"
     route.startsWith("settings/") -> when (section) {
         "model" -> "模型与接口"
-        "enrich" -> "天气与搜索"
+        "enrich" -> "按需联网搜索"
         "capture" -> "消息采集"
         "brief" -> "定时简报"
         "cloud" -> "云端更新"

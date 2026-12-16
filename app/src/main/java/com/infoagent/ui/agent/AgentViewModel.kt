@@ -53,7 +53,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         client,
         { settings.config() },
         boundsProvider = { bounds() },
-    ).withEnricher(com.infoagent.enrich.ContextEnricher.forApp(db, app))
+    )
     private val _selectedDate = MutableStateFlow(com.infoagent.data.util.DayBoundary.today())
     val selectedDate: StateFlow<String> = _selectedDate.asStateFlow()
 
