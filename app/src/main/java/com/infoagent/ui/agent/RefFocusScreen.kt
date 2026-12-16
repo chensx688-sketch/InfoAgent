@@ -143,7 +143,7 @@ private fun RefMessageRow(row: RefRow) {
             Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        msg.sender.ifBlank { if (msg.direction == "OUT") "我" else "对方" },
+                        com.infoagent.ui.messages.MessageTranscript.speakerOf(msg),
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = if (row.focused) accent else MaterialTheme.colorScheme.onSurfaceVariant,

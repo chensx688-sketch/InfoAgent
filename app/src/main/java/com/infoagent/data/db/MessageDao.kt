@@ -73,6 +73,35 @@ interface MessageDao {
     )
     fun observeMessages(peerId: String, since: Long, limit: Int = 200): Flow<List<WechatMessageEntity>>
 
+    @Query("""
+        SELECT * FROM (
+            SELECT * FROM wechat_message WHERE peer_id = :peerId AND app_source = :appSource AND source = :origin
+            ORDER BY ts DESC, id DESC LIMIT :limit
+        ) ORDER BY ts ASC, id ASC
+    """)
+    fun observeScopedMessages(peerId: String, appSource: String, origin: String, limit: Int): Flow<List<WechatMessageEntity>>
+
+    @Query("SELECT * FROM wechat_message WHERE id = :id")
+    fun observeExactMessage(id: Long): Flow<List<WechatMessageEntity>>
+
+    data class HistoryPreview(
+        val peerId: String, val peerName: String, val appSource: String, val origin: String,
+        val content: String, val sender: String, val msgType: String, val direction: String,
+        val ts: Long, val latestId: Long, val count: Int,
+    )
+
+    @Query("""
+        SELECT m.peer_id AS peerId, m.peer_name AS peerName, m.app_source AS appSource,
+               m.source AS origin, m.content, m.sender, m.msg_type AS msgType, m.direction,
+               m.ts, m.id AS latestId, grouped.cnt AS count
+        FROM wechat_message m
+        JOIN (
+           SELECT MAX(id) AS selectedId, COUNT(*) AS cnt
+           FROM wechat_message GROUP BY peer_id, app_source, source
+        ) grouped ON m.id = grouped.selectedId
+    """)
+    fun observeHistoryPreviews(): Flow<List<HistoryPreview>>
+
     @Query("SELECT * FROM wechat_message ORDER BY ts DESC LIMIT :limit")
     fun observeRecent(limit: Int = 200): Flow<List<WechatMessageEntity>>
 

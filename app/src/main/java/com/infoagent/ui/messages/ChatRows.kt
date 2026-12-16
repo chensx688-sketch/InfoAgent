@@ -50,7 +50,7 @@ object ChatRows {
             val prev = current?.lastOrNull()
             val sameCluster = prev != null &&
                 prev.direction == m.direction &&
-                (!isGroup || prev.sender == m.sender) &&
+                (!isGroup || m.direction == "OUT" || (MessageTranscript.knownSender(m) != null && prev.sender == m.sender)) &&
                 m.ts - prev.ts <= CLUSTER_GAP_MS
             if (sameCluster && current != null) current.add(m) else clusters.add(mutableListOf(m))
         }
@@ -80,7 +80,7 @@ object ChatRows {
                         pos = pos,
                         // 名字只在群的「别人说话」簇首显示：自己的消息和单聊都不需要
                         showSender = isGroup && i == 0 &&
-                            message.direction == "IN" && message.sender.isNotBlank(),
+                            message.direction != "OUT",
                     ),
                 )
             }

@@ -31,7 +31,13 @@ data class ConversationUi(
     val preview: String = "",
     /** 置顶：列表最上方单独一段，不参与「今天/昨天/更早」分组 */
     val pinned: Boolean = false,
-)
+    val appSource: String = "",
+    val origin: String = "",
+    val latestId: Long = 0,
+    val hasSharedName: Boolean = false,
+) {
+    val rowKey: String get() = if (latestId == 0L) peerId else "$peerId@$appSource@$origin"
+}
 
 /**
  * 一条搜索命中 + 前后各一条上下文。
@@ -181,30 +187,21 @@ class MessagesViewModel(app: Application) : AndroidViewModel(app) {
 
     val conversations: Flow<List<ConversationUi>> = kotlinx.coroutines.flow.combine(
         db.messageDao().observeConversations(),
-        // C11：条数用 SQL 聚合（会随入库自动刷新），避免「只统计最近 400 条」失真
-        db.messageDao().observeCountsByPeer(),
-        // 会话列表第二行：每个会话最新一条说了什么
-        db.messageDao().observeLastMessages(),
-    ) { list, peerCounts, lastMessages ->
-        val counts = peerCounts.associate { it.peerId to it.cnt }
-        val lastByPeer = lastMessages.associateBy { it.peerId }
-        list.map {
-            val last = lastByPeer[it.peerId]
-            ConversationUi(
-                peerId = it.peerId,
-                name = it.name.ifEmpty { it.peerId },
-                isGroup = it.isGroup == 1L,
-                lastTs = it.lastTs ?: 0L,
-                count = (counts[it.peerId] ?: 0L).toInt(),
-                preview = ConversationGrouping.previewOf(
-                    msgType = last?.msgType,
-                    direction = last?.direction,
-                    sender = last?.sender,
-                    content = last?.content,
-                    isGroup = it.isGroup == 1L,
-                ),
-                pinned = it.pinned == 1L,
-            )
+        db.messageDao().observeHistoryPreviews(),
+    ) { list, previews ->
+        val legacy = list.associateBy { it.peerId }
+        val counts = previews.groupingBy { it.peerId }.eachCount()
+        previews.map { row ->
+            val prefs = legacy[row.peerId]
+            val shared = (counts[row.peerId] ?: 0) > 1
+            val displayName = row.peerName.ifBlank { prefs?.name.orEmpty().ifBlank { row.peerId } }
+            val isGroup = !shared && prefs?.isGroup == 1L
+            ConversationUi(row.peerId, displayName, isGroup, row.ts, row.count,
+                ConversationGrouping.previewOf(row.msgType, row.direction,
+                    row.sender.takeUnless { it.trim() == displayName.trim() },
+                    row.content, isGroup),
+                pinned = prefs?.pinned == 1L, appSource = row.appSource, origin = row.origin,
+                latestId = row.latestId, hasSharedName = shared)
         }
     }
 
@@ -251,10 +248,13 @@ class MessagesViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun messages(peerId: String): Flow<List<WechatMessageEntity>> =
+    fun messages(peerId: String, appSource: String?, origin: String?, anchor: Long?): Flow<List<WechatMessageEntity>> =
+        if (anchor != null && (appSource !in setOf("wechat", "qq") || origin != "notification")) {
+            db.messageDao().observeExactMessage(anchor)
+        } else if (appSource.isNullOrBlank() || origin.isNullOrBlank()) kotlinx.coroutines.flow.flowOf(emptyList()) else
         pageSizes.map { it[peerId] ?: PAGE_SIZE }
             .distinctUntilChanged()
-            .flatMapLatest { limit -> db.messageDao().observeMessages(peerId, 0L, limit) }
+            .flatMapLatest { limit -> db.messageDao().observeScopedMessages(peerId, requireNotNull(appSource), origin, limit) }
 
     fun pageSize(peerId: String): Int = pageSizes.value[peerId] ?: PAGE_SIZE
 

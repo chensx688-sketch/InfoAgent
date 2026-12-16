@@ -146,6 +146,9 @@ fun MessagesScreen(
     if (paneActive) PollWhileResumed(intervalMs = 5_000L) { vm.refreshCaptureState() }
 
     var selectedPeer by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedApp by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedOrigin by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedDisplay by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedAnchor by rememberSaveable { mutableStateOf<Long?>(null) }
     // 切 Tab 再回来要保住搜索态（配合 MainActivity 的 SaveableStateHolder）
     var searchOpen by rememberSaveable { mutableStateOf(false) }
@@ -205,7 +208,10 @@ fun MessagesScreen(
         if (!paneActive) focusRequested = false
     }
 
-    val selectedName = conversations.firstOrNull { it.peerId == selectedPeer }?.name ?: selectedPeer.orEmpty()
+    val selectedRow = conversations.firstOrNull {
+        it.peerId == selectedPeer && it.appSource == selectedApp && it.origin == selectedOrigin
+    }
+    val selectedName = selectedDisplay ?: selectedRow?.name ?: selectedPeer.orEmpty()
 
     aiMemoId?.let { id ->
         AiMessageOriginals(vm, id, onDismiss = { aiMemoId = null }, onOpen = {
@@ -220,6 +226,9 @@ fun MessagesScreen(
             onOpenConversation = {
                 original = null
                 selectedAnchor = message.id
+                selectedApp = message.appSource
+                selectedOrigin = message.source
+                selectedDisplay = message.peerName.ifBlank { message.peerId }
                 selectedPeer = message.peerId
             },
             onCopy = { clipboard.setText(AnnotatedString(message.content)); toast = "已复制" },
@@ -412,8 +421,10 @@ fun MessagesScreen(
                 vm = vm,
                 peerId = selectedPeer!!,
                 peerName = selectedName,
-                point = convPoints[selectedPeer!!],
-                isGroup = conversations.firstOrNull { it.peerId == selectedPeer }?.isGroup == true,
+                point = if (selectedRow?.hasSharedName == false) convPoints[selectedPeer!!] else null,
+                isGroup = selectedRow?.isGroup == true,
+                appSource = selectedApp,
+                origin = selectedOrigin,
                 onBack = { selectedPeer = null; selectedAnchor = null },
                 anchorMessageId = selectedAnchor,
                 onToast = { toast = it },
@@ -448,32 +459,44 @@ fun MessagesScreen(
                             stickyHeader(key = "header-pinned") {
                                 DayGroupHeader(label = "置顶", count = pinnedRows.size)
                             }
-                            items(pinnedRows, key = { it.peerId }) { conv ->
+                            items(pinnedRows, key = { it.rowKey }) { conv ->
                                 ConversationRow(
                                     conv = conv,
-                                    point = convPoints[conv.peerId],
+                                    point = if (conv.hasSharedName) null else convPoints[conv.peerId],
                                     focused = conv.peerId in focusPeers,
                                     modifier = Modifier.animateItem(),
                                     onToggleFocus = { vm.toggleFocus(conv.peerId) },
                                     onToggleGroup = { vm.setGroup(conv.peerId, !conv.isGroup) },
                                     onTogglePin = { vm.togglePin(conv.peerId, !conv.pinned) },
-                                ) { selectedPeer = conv.peerId }
+                                ) {
+                                    selectedApp = conv.appSource
+                                    selectedOrigin = conv.origin
+                                    selectedDisplay = conv.name
+                                    selectedAnchor = null
+                                    selectedPeer = conv.peerId
+                                }
                             }
                         }
                         grouped.forEach { (day, items) ->
                             stickyHeader(key = "header-${day.name}") {
                                 DayGroupHeader(label = day.label, count = items.size)
                             }
-                            items(items, key = { it.peerId }) { conv ->
+                            items(items, key = { it.rowKey }) { conv ->
                                 ConversationRow(
                                     conv = conv,
-                                    point = convPoints[conv.peerId],
+                                    point = if (conv.hasSharedName) null else convPoints[conv.peerId],
                                     focused = conv.peerId in focusPeers,
                                     modifier = Modifier.animateItem(),
                                     onToggleFocus = { vm.toggleFocus(conv.peerId) },
                                     onToggleGroup = { vm.setGroup(conv.peerId, !conv.isGroup) },
                                     onTogglePin = { vm.togglePin(conv.peerId, !conv.pinned) },
-                                ) { selectedPeer = conv.peerId }
+                                ) {
+                                    selectedApp = conv.appSource
+                                    selectedOrigin = conv.origin
+                                    selectedDisplay = conv.name
+                                    selectedAnchor = null
+                                    selectedPeer = conv.peerId
+                                }
                             }
                         }
                         item { Spacer(Modifier.height(16.dp)) }
@@ -753,7 +776,7 @@ private fun ConversationRow(
     var menu by remember { mutableStateOf(false) }
     val color = avatarColor(conv.name)
     Column(modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-        Box(Modifier.fillMaxWidth().combinedClickable(onClick = onClick, onLongClick = { menu = true })) {
+        Box(Modifier.fillMaxWidth().combinedClickable(onClick = onClick, onLongClick = { if (!conv.hasSharedName) menu = true })) {
             Row(Modifier.padding(vertical = 10.dp, horizontal = 2.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(
                 Modifier.size(46.dp).background(color.copy(alpha = 0.20f), CircleShape),
@@ -810,6 +833,12 @@ private fun ConversationRow(
                 }
                 Spacer(Modifier.height(2.dp))
                 // 第二段：最后一条说了什么（非文本消息显示占位符，不留空白）
+                Text(
+                    historySourceLabel(conv.appSource, conv.origin) +
+                        if (conv.hasSharedName) " · 同名记录按来源分开，旧规则仍按名称" else "",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 Text(
                     conv.preview.ifBlank { "（暂无内容）" },
                     style = MaterialTheme.typography.bodySmall,
@@ -883,7 +912,7 @@ private fun SearchResults(results: List<SearchHit>, query: String, sourceFiltere
             ) {
                 Column(Modifier.padding(12.dp)) {
                     Text(
-                        "${m.peerName} · ${TimeFormat.listTime(m.ts)}",
+                        "${historySourceLabel(m.appSource, m.source)} · ${m.peerName} · ${MessageTranscript.speakerOf(m)} · ${TimeFormat.listTime(m.ts)}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -906,11 +935,7 @@ private fun SearchResults(results: List<SearchHit>, query: String, sourceFiltere
 @Composable
 private fun ContextLine(m: WechatMessageEntity?) {
     if (m == null) return
-    val who = when {
-        m.direction == "OUT" -> "我"
-        m.sender.isNotBlank() -> m.sender
-        else -> m.peerName
-    }
+    val who = MessageTranscript.speakerOf(m)
     Text(
         "$who：${ChatRows.typeLabel(m.msgType)?.let { "[$it] " }.orEmpty()}${
             m.content.replace(Regex("\\s+"), " ").trim().ifEmpty { "…" }

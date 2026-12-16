@@ -51,9 +51,12 @@ object MessageTranscript {
     /** 说话人：自己发的统一「我」，群聊用消息里的 sender，单聊用会话名 */
     fun speakerOf(m: WechatMessageEntity): String = when {
         m.direction == "OUT" -> "我"
-        m.sender.isNotBlank() -> m.sender
-        m.peerName.isNotBlank() -> m.peerName
-        else -> m.peerId
+        knownSender(m) != null -> requireNotNull(knownSender(m))
+        else -> "未知发言者"
+    }
+
+    internal fun knownSender(m: WechatMessageEntity): String? = m.sender.trim().takeIf {
+        it.isNotEmpty() && it != "我" && it != m.peerName.trim() && it != m.peerId.trim()
     }
 
     /** 非文字消息给括号占位，不要把 image/voice 这种原始类型名拷出去 */

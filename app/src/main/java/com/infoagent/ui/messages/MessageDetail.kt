@@ -110,9 +110,11 @@ internal fun MessageDetail(
     onFlag: (WechatMessageEntity, Long) -> Unit = { _, _ -> },
     onTodo: (WechatMessageEntity) -> Unit = {},
     anchorMessageId: Long? = null,
+    appSource: String? = null,
+    origin: String? = null,
 ) {
     val reduceMotion = com.infoagent.ui.design.rememberReduceMotion()
-    val messages by remember(peerId) { vm.messages(peerId) }.collectAsState(initial = emptyList())
+    val messages by remember(peerId, appSource, origin, anchorMessageId) { vm.messages(peerId, appSource, origin, anchorMessageId) }.collectAsState(initial = emptyList())
     val color = avatarColor(peerName)
     val listState = rememberLazyListState()
     // 只在「离开底部」这个布尔值变化时重组，而不是每滚动一帧都重组
@@ -139,7 +141,7 @@ internal fun MessageDetail(
         messages.map { m ->
             val cleaned = com.infoagent.data.util.MessageSanitizer.clean(m.peerName, m.sender, m.content, effectiveGroup)
             if (cleaned.sender != null || cleaned.content != m.content) {
-                m.copy(sender = cleaned.sender ?: m.sender, content = cleaned.content)
+                m.copy(content = if (cleaned.sender == null) cleaned.content else m.content)
             } else {
                 m
             }
@@ -199,7 +201,7 @@ internal fun MessageDetail(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    summary,
+                    historySourceLabel(appSource, origin) + " · " + summary,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -502,7 +504,7 @@ private fun MessageBubble(
         Column(horizontalAlignment = if (isOut) Alignment.End else Alignment.Start) {
             if (showSender) {
                 Text(
-                    message.sender,
+                    MessageTranscript.speakerOf(message),
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(start = 4.dp, bottom = 2.dp),

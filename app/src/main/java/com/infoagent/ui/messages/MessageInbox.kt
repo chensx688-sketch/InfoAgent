@@ -115,7 +115,7 @@ internal fun OriginalMessageDialog(
                 }
             }
         },
-        confirmButton = { LiquidTextButton(onClick = onOpenConversation) { Text("打开会话") } },
+        confirmButton = { LiquidTextButton(onClick = onOpenConversation) { Text(if (message.source == "notification" && message.appSource in setOf("wechat", "qq")) "打开会话" else "查看此条") } },
         dismissButton = {
             if (message.recalled == 0L) LiquidTextButton(onClick = onCopy) { Text("复制") }
         },
@@ -123,17 +123,7 @@ internal fun OriginalMessageDialog(
 }
 
 private fun sourceTitle(message: WechatMessageEntity): String {
-    val app = when (message.appSource) {
-        "wechat" -> "微信"
-        "qq" -> "QQ"
-        else -> "未知应用"
-    }
-    val origin = when (message.source) {
-        "paste" -> "粘贴导入"
-        "notification" -> "通知"
-        else -> "未知来源"
-    }
-    return listOf(app, origin, message.sender, TimeFormat.clock(message.ts))
+    return listOf(historySourceLabel(message.appSource, message.source), message.peerName.ifBlank { message.peerId }, MessageTranscript.speakerOf(message), TimeFormat.clock(message.ts))
         .filter { it.isNotBlank() }.joinToString(" · ")
 }
 
