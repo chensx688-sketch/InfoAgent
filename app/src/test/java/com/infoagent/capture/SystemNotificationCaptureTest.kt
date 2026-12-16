@@ -113,7 +113,9 @@ class SystemNotificationCaptureTest {
                 val pipeline = AutoMemoPipeline(db, mock,
                     { ApiConfig("https://unused.invalid", apiKey = "fake", model = "fake") },
                     { timestamp }, { day })
-                assertTrue(pipeline.run() is AutoMemoPipeline.Outcome.Created)
+                val outcome = pipeline.run()
+                assertTrue("Synthetic undated notification should produce an AI memo, got $outcome",
+                    outcome is AutoMemoPipeline.Outcome.Created)
                 assertEquals(AutoMemoPipeline.Outcome.Nothing, pipeline.run())
                 val persisted = db.memoDao().list(day, "TEMP").single { it.text == actionTitle }
                 assertEquals("AI", persisted.origin)

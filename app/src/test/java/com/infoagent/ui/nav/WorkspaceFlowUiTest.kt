@@ -15,6 +15,7 @@ import androidx.compose.ui.zIndex
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -198,7 +199,10 @@ class WorkspaceFlowUiTest {
         compose.onNode(memoList).performScrollToNode(hasText(label))
         compose.onNodeWithText("跨日待办").assertIsDisplayed()
         compose.onNodeWithText("$tomorrow 12:00", substring = true).assertIsDisplayed()
-        compose.onNodeWithText(label).assertIsDisplayed().performClick()
+        compose.onNodeWithText(label, useUnmergedTree = true).assertIsDisplayed().performTouchInput { click(center) }
+        compose.waitUntil(timeoutMillis = 15_000) {
+            compose.onAllNodes(hasTestTag("memo-draft")).fetchSemanticsNodes().isNotEmpty()
+        }
         compose.onNodeWithTag("memo-draft").performTextReplacement("跨日合成任务改名")
         compose.onNodeWithText("保存").performClick()
         waitFor("跨日合成任务改名")

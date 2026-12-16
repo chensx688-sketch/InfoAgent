@@ -379,10 +379,16 @@ object SafeParser {
             val ids = mutableListOf<Long>()
             o.optJSONArray("source_msg_ids")?.let { a -> for (j in 0 until a.length()) ids.add(a.optLong(j)) }
             val urgency = o.optString("urgency").ifEmpty { "normal" }
+            // org.json optString may stringify JSON null as "null", which is not a date.
+            val rawDue = if (o.isNull("due")) null else o.opt("due")
+            if (rawDue != null && rawDue !is String) {
+                warnings.add("丢弃 1 条（due 不是指定的时间格式）")
+                continue
+            }
             items.add(
                 AutoMemoItem(
                     title = maxLen(title, 120)!!,
-                    due = maxLen(o.optString("due").ifEmpty { null }, 40),
+                    due = maxLen((rawDue as? String)?.takeIf { it.isNotBlank() }, 40),
                     urgency = if (urgency in setOf("normal", "urgent")) urgency else "normal",
                     sourceMsgIds = ids,
                 ),

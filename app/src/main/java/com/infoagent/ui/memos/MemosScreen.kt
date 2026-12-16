@@ -541,7 +541,10 @@ private fun MemoRow(
                 scaleY = scale
                 alpha = if (dragging) 0.92f else 1f
             }
-            .combinedClickable(onClick = { onEdit() }, onLongClick = { menu = true }),
+            .combinedClickable(
+                onClickLabel = "编辑备忘", onClick = { onEdit() },
+                onLongClickLabel = "备忘操作", onLongClick = { menu = true },
+            ),
         shape = RoundedCornerShape(16.dp),
     ) {
         Row(Modifier.padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
