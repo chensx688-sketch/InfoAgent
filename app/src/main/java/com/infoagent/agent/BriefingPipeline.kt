@@ -124,7 +124,8 @@ class BriefingPipeline(
             return@withContext BriefRun(null, 0, error = "没有筛出需要处理或关注的新消息", permanent = true)
         }
         val inputHash = CanonicalHasher.inputHash(gathered.input)
-        val cacheKey = "brief_${Prompts.VERSION}:relevance1:${if (manual || window == "MANUAL") "manual" else "scheduled"}:$inputHash"
+        val priorityKey = DedupKeys.contentHash(gathered.prioritySourceIds.sorted().joinToString(","))
+        val cacheKey = "brief_${Prompts.VERSION}:relevance1:${if (scheduledMaterial) "scheduled" else "manual"}:$inputHash:$priorityKey"
 
         val baseStats = BriefStats(
             materialCount = gathered.materialCount,
