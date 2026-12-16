@@ -155,10 +155,11 @@ class AutoMemoPipeline(
         val zone = DayBoundary.zone
         val requestNow = clock()
         val lines = messages.map { m ->
-            // 给“明天下午”提供消息当天的日期和时区，避免跨天处理时按调用时间猜测。
+            // 通知记录时间和粘贴导入时间来源不同，明确标记以免拿导入时刻当发送时间。
             val sent = java.time.Instant.ofEpochMilli(m.ts).atZone(zone)
                 .toOffsetDateTime().withSecond(0).withNano(0)
-            "[#${m.id}] $sent ${JSONObject.quote(m.sender.ifEmpty { m.peerName })}: " +
+            val label = if (m.source == "notification") "通知记录" else "导入记录，不是发送时间"
+            "[#${m.id}] $label $sent ${JSONObject.quote(m.sender.ifEmpty { m.peerName })}: " +
                 "${JSONObject.quote(m.content.take(160))}（${JSONObject.quote(m.peerName)}）"
         }
         val prompt = listOf(
@@ -396,7 +397,9 @@ class AutoMemoPipeline(
         if (message.ts <= 0L || message.ts > now || AutoMemoDueEvidence.isReplay(text) ||
             AutoMemoDueEvidence.isUncertain(text)
         ) return null
-        val sameDay = java.time.Instant.ofEpochMilli(message.ts).atZone(zone).toLocalDate() ==
+        // A pasted transcript's synthetic import timestamp is never a chronology anchor.
+        val sameDay = message.source == "notification" &&
+            java.time.Instant.ofEpochMilli(message.ts).atZone(zone).toLocalDate() ==
             java.time.Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
         val displayed = text.take(160)
         val dates = AutoMemoDueEvidence.instants(displayed, message.ts, zone, allowRelative = sameDay)

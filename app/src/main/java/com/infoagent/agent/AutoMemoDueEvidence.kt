@@ -1,12 +1,18 @@
 package com.infoagent.agent
 
 import java.time.Instant
+import java.time.LocalDate
 import java.time.OffsetDateTime
 import java.time.ZoneId
 
 /** Only literal instants or a source-relative day with an exact clock time are accepted. */
 internal object AutoMemoDueEvidence {
     private val iso = Regex("""(?<![\dT])\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:\d{2})(?![\d:])""")
+    // Complete calendar date + exact clock only. Zoned text belongs to the ISO parser,
+    // not a device-local guess. Reject date/time fragments and non-numeric/localized offsets.
+    private val explicitLocal = Regex(
+        """(?<![\d/-])(\d{4})(年|-)(\d{1,2})(月|-)(\d{1,2})(日\s*|\s+)([01]?\d|2[0-3])[:：]([0-5]\d)(?![\d:：]|\s*(?:[+-]\d|[zZ]\b|UTC\b|GMT\b|北京时间|东八区|美东|美西))""",
+    )
     private val relative = Regex("""(今天|明天|后天)\s*(上午|下午|晚上|中午|凌晨)?\s*(?:([01]?\d|2[0-3])[:：]([0-5]\d)|([0-9]{1,2}|[一二两三四五六七八九十]{1,3})点(半|[0-5]?\d分)?)(?![\d分刻点:：半一二两三四五六七八九十])""")
     private val uncertain = Regex("""大概|左右|可能|暂定|改到|改为|改成|不是|不确定|或者|择一|待定|点多|推迟|提前|取消|预计""")
 
@@ -16,7 +22,7 @@ internal object AutoMemoDueEvidence {
     /** New AI titles keep timing in due, but legacy/manual titles can start with the same time. */
     fun withoutLeadingExactTime(text: String): String {
         val trimmed = text.trim()
-        val match = (iso.find(trimmed) ?: relative.find(trimmed))?.takeIf { it.range.first == 0 }
+        val match = (iso.find(trimmed) ?: explicitLocal.find(trimmed) ?: relative.find(trimmed))?.takeIf { it.range.first == 0 }
         return match?.let { trimmed.substring(it.range.last + 1) }.takeUnless { it.isNullOrBlank() } ?: trimmed
     }
 
@@ -32,6 +38,16 @@ internal object AutoMemoDueEvidence {
         val result = iso.findAll(text).mapNotNull {
             runCatching { OffsetDateTime.parse(it.value).toInstant().toEpochMilli() }.getOrNull()
         }.toMutableSet()
+        for (match in explicitLocal.findAll(text)) {
+            val (year, sepOne, month, sepTwo, date, endOfDate, hour, minute) = match.destructured
+            if (sepOne == "年" && (sepTwo != "月" || !endOfDate.startsWith("日"))) continue
+            if (sepOne == "-" && (sepTwo != "-" || endOfDate.startsWith("日"))) continue
+            val local = runCatching {
+                LocalDate.of(year.toInt(), month.toInt(), date.toInt()).atTime(hour.toInt(), minute.toInt())
+            }.getOrNull() ?: continue
+            val validOffset = zone.rules.getValidOffsets(local).singleOrNull() ?: continue
+            result.add(local.toInstant(validOffset).toEpochMilli())
+        }
         if (!allowRelative) return result
         for (match in relative.findAll(text)) {
             val (date, period, hh, mm, hourText, minuteText) = match.destructured

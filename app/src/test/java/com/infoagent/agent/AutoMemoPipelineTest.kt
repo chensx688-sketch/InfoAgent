@@ -73,11 +73,14 @@ class AutoMemoPipelineTest {
         repo.ingest(IncomingMessage("wechat", "家人群", "家人群", "妈妈", "IN", "text", "周末回家吃饭", base - 30_000, isGroup = true))
     }
 
-    private suspend fun message(key: String, text: String, peer: String = "课程群", type: String = "text", ts: Long = fixtureNow): Long {
+    private suspend fun message(
+        key: String, text: String, peer: String = "课程群", type: String = "text",
+        ts: Long = fixtureNow, source: String = "notification",
+    ): Long {
         return db.messageDao().insert(
             WechatMessageEntity(
                 peerId = peer, peerName = peer, direction = "IN", msgType = type, content = text,
-                ts = ts, firstTs = ts, lastTs = ts, dedupKey = key,
+                ts = ts, firstTs = ts, lastTs = ts, dedupKey = key, source = source,
             ),
         )
     }
@@ -572,5 +575,27 @@ class AutoMemoPipelineTest {
         assertEquals(null, memo.assignedTime)
         assertEquals("AI", memo.origin)
         assertEquals(good, db.memoDao().sourcesOfMemo(memo.id).single().msgId)
+    }
+
+    @Test
+    fun currentPasteTimeCannotTurnAnOldTranscriptIntoAFreshTask() = runBlocking {
+        db = InfoAgentDatabase.build(context, "automemo-paste-anchor.db")
+        val rel = message("paste-relative", "明天下午三点交表", source = "paste")
+        val plain = message("paste-unknown", "请去归档", source = "paste")
+        val stale = message("paste-stale", "2026年11月2日 15:00 还仪器", source = "paste")
+        val uncertainZone = message("paste-local-zone", "2026年11月5日 15:30 UTC 集合", source = "paste")
+        val valid = message("paste-dated", "2026年11月5日 15:30 归还工具", source = "paste")
+        val due = java.time.LocalDateTime.parse("2026-11-05T15:30")
+            .atZone(DayBoundary.zone).toOffsetDateTime()
+        val client = FakeClient("""{"items":[{"title":"归还工具","due":"$due","source_msg_ids":[$valid]}]}""")
+        assertTrue(pipeline(client).run() is AutoMemoPipeline.Outcome.Created)
+        assertEquals(1, client.calls)
+        val prompt = client.prompts.single()
+        assertTrue(listOf(rel, plain, stale, uncertainZone).none { "[#$it]" in prompt })
+        assertTrue("导入记录，不是发送时间" in prompt)
+        val saved = db.memoDao().list("2026-11-04", "TEMP").single()
+        assertEquals(due.toInstant().toEpochMilli(), saved.assignedTime)
+        assertEquals("AI", saved.origin)
+        assertEquals(valid, db.memoDao().sourcesOfMemo(saved.id).single().msgId)
     }
 }

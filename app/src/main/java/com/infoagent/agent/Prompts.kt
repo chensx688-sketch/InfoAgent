@@ -70,7 +70,7 @@ $UNTRUSTED_RULE"""
         val dayText = if (weekday.isBlank()) today else "$today（$weekday）"
         val current = java.time.Instant.ofEpochMilli(now).atZone(zone).toOffsetDateTime()
         return "今天是 $dayText，设备时区 ${zone.id}，处理时刻 $current。" +
-            "每行时间是通知记录时刻，不保证是原始发送时刻。相对时间（明天/后天）只可按该条消息日期理解，不能按处理时刻重算。" +
+            "每行标明通知记录或导入记录，不保证是原始发送时刻。通知的相对时间只可按该通知记录日期理解，不能按处理时刻重算；导入时刻绝不作为原话相对时间的日期锚点。" +
             "过去、转发、模糊或时间证据矛盾的事项整条跳过。明确且当日的无时间行动才填 null；" +
             "有明确未来时间仅输出带时区偏移的 ISO8601，不猜、不改写。\n$AUTO_MEMO_SYSTEM"
     }
