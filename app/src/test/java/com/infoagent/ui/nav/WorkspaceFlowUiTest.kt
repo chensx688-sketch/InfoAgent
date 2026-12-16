@@ -1,5 +1,7 @@
 package com.infoagent.ui.nav
 import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.performScrollToNode
 
 import android.app.Application
@@ -186,7 +188,7 @@ class WorkspaceFlowUiTest {
         waitFor("1 件")
         compose.onNodeWithText("1 件").assertIsDisplayed()
         compose.waitUntil(15_000) { compose.onAllNodes(hasScrollAction()).fetchSemanticsNodes().isNotEmpty() }
-        compose.onNode(hasScrollAction()).performScrollToNode(hasText(label))
+        compose.onNode(hasScrollAction() and hasAnyAncestor(hasTestTag("today-inline-memos"))).performScrollToNode(hasText(label))
         compose.onNodeWithText("跨日待办").assertIsDisplayed()
         compose.onNodeWithText("$tomorrow 12:00", substring = true).assertIsDisplayed()
         compose.onNodeWithText(label).assertIsDisplayed().performClick()
