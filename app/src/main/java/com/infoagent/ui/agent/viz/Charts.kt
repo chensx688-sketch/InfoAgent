@@ -38,8 +38,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.infoagent.data.repo.HourPoint
 import com.infoagent.data.repo.PeerVolume
-import com.infoagent.ui.theme.AiGradientEnd
-import com.infoagent.ui.theme.AiGradientStart
 import com.infoagent.ui.theme.SuccessGreen
 import com.infoagent.ui.theme.WarnAmber
 
@@ -326,7 +324,7 @@ fun PeerBars(peers: List<PeerVolume>, modifier: Modifier = Modifier) {
                             .fillMaxWidth(peer.count.toFloat() / max.toFloat())
                             .fillMaxHeight()
                             .clip(RoundedCornerShape(4.dp))
-                            .background(Brush.horizontalGradient(listOf(AiGradientStart, AiGradientEnd))),
+                            .background(Brush.horizontalGradient(listOf(cs.primary.copy(alpha = 0.72f), cs.primary))),
                     )
                 }
                 Spacer(Modifier.width(6.dp))

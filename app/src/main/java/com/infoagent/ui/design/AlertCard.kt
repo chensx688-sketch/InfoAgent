@@ -32,9 +32,9 @@ import androidx.compose.ui.unit.dp
  *
  * 上一版的错误是「用暗红底表示重要」——深色底上的暗红只比背景亮几级，
  * 人眼读出来是"装饰"而不是"要处理"。正确的做法是：
- * 1. 底板仍是深玻璃（slate-900/60），保证高级感；
+ * 1. 底板仍是深玻璃（中性深色），保证高级感；
  * 2. 重要度交给**一条 3dp 的高饱和竖条 + 它的外发光**，这一个元素就能把视线钉住；
- * 3. 标题纯白 SemiBold，副标题 slate-300——先让字读得清，再谈质感。
+ * 3. 标题纯白 SemiBold，副标题 深浅主题正文色——先让字读得清，再谈质感。
  */
 @Composable
 fun AlertGlassCard(
@@ -49,7 +49,7 @@ fun AlertGlassCard(
         modifier = modifier.fillMaxWidth(),
         shape = Radius.card,
         strong = true,
-        fillOverride = if (dark) Color(0xFF0C1219).copy(alpha = 0.62f) else null,
+        fillOverride = if (dark) MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.62f) else null,
         shadow = 18.dp,
     ) {
         Row(Modifier.height(IntrinsicSize.Min)) {

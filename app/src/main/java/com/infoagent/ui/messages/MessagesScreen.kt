@@ -652,8 +652,8 @@ private fun FilterEmpty(label: String, onReset: () -> Unit) {
 internal fun avatarColor(name: String): Color {
     val palette = listOf(
         // 低饱和头像色：石墨底上唯一的彩色，太艳就会把玻璃压成背景
-        Color(0xFF7E8CA8), Color(0xFF6E8F8A), Color(0xFF8F8570),
-        Color(0xFF9A7E86), Color(0xFF7C86A8), Color(0xFF6F8FA6),
+        Color(0xFF857C70), Color(0xFF738275), Color(0xFF8F8570),
+        Color(0xFF9A7E86), Color(0xFF917968), Color(0xFF786D65),
     )
     val idx = (name.fold(0) { acc, c -> acc * 31 + c.code } and Int.MAX_VALUE) % palette.size
     return palette[idx]

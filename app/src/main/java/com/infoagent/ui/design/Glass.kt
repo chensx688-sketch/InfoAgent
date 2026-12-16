@@ -37,14 +37,15 @@ fun GlassSurface(
     onClick: (() -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
-    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val colors = MaterialTheme.colorScheme
+    val dark = colors.background.luminance() < 0.5f
     val fill = when {
         fillOverride != null -> androidx.compose.ui.graphics.SolidColor(fillOverride)
         !dark && strong -> Brush.verticalGradient(
-            listOf(Color.White.copy(alpha = 0.78f), Color(0x96DCEAFF)),
+            listOf(Color.White.copy(alpha = 0.78f), colors.surfaceContainerHigh.copy(alpha = 0.59f)),
         )
         !dark -> Brush.verticalGradient(
-            listOf(Color.White.copy(alpha = 0.90f), Color(0xCBDDEAFF)),
+            listOf(Color.White.copy(alpha = 0.90f), colors.surfaceContainerLow.copy(alpha = 0.80f)),
         )
         strong -> Brush.verticalGradient(
             listOf(Color(0x9937373B), Color(0x70202024)),

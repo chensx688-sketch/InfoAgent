@@ -63,7 +63,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -78,8 +77,6 @@ import com.infoagent.ui.design.GlassPill
 import com.infoagent.ui.design.GlassSurface
 import com.infoagent.ui.design.Radius
 import com.infoagent.ui.util.TimeFormat
-import com.infoagent.ui.theme.AiGradientEnd
-import com.infoagent.ui.theme.AiGradientStart
 import com.infoagent.ui.theme.WeChatGreen
 
 /**
@@ -623,18 +620,19 @@ private fun MemoRow(
 
 @Composable
 private fun AiBadge() {
+    val colors = MaterialTheme.colorScheme
     Row(
         Modifier
             .background(
-                Brush.linearGradient(listOf(AiGradientStart, AiGradientEnd)),
+                colors.secondaryContainer,
                 RoundedCornerShape(18.dp),
             )
             .padding(horizontal = 7.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(Icons.Outlined.AutoAwesome, contentDescription = null, tint = Color.White, modifier = Modifier.size(11.dp))
+        Icon(Icons.Outlined.AutoAwesome, contentDescription = null, tint = colors.onSecondaryContainer, modifier = Modifier.size(11.dp))
         Spacer(Modifier.width(3.dp))
-        Text("AI", style = MaterialTheme.typography.labelSmall, color = Color.White)
+        Text("AI", style = MaterialTheme.typography.labelSmall, color = colors.onSecondaryContainer)
     }
 }
 

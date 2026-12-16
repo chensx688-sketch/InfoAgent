@@ -97,7 +97,7 @@ private fun DrawScope.drawOrb(
                 Color.White.copy(alpha = 0.85f),
                 accent.copy(alpha = 0.75f),
                 accent.copy(alpha = 0.35f),
-                Color(0xFF0A0E16),
+                Color(0xFF101010),
             ),
             center = Offset(center.x - radius * 0.38f, center.y - radius * 0.42f),
             radius = radius * 2.05f,
