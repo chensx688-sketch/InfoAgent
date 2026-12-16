@@ -1,6 +1,8 @@
 package com.infoagent.ui.messages
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -31,6 +33,7 @@ internal enum class QuerySource(val label: String, val app: String?) {
     All("全部来源", null), Wechat("微信", "wechat"), Qq("QQ", "qq"),
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AiInbox(
     memos: List<MemoItemEntity>,
@@ -43,7 +46,7 @@ internal fun AiInbox(
         Column(Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
             Text("AI 整理", style = MaterialTheme.typography.titleMedium)
             Text(memos.first().text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 LiquidTextButton(onClick = onToggle) { Text(if (expanded) "收起" else "已生成的待办") }
                 if (onOpenAiMemos != null) LiquidTextButton(onClick = onOpenAiMemos) { Text("去备忘") }
             }
@@ -84,11 +87,16 @@ internal fun AiMessageOriginals(
                 error -> Text("原话读取失败")
                 rows == null -> Text("正在读取原话…")
                 rows.isEmpty() -> Text("这条待办关联的原话已不存在")
-                else -> LazyColumn(Modifier.heightIn(max = 280.dp)) {
+                else -> LazyColumn(Modifier.heightIn(max = 280.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     items(rows, key = { it.id }) { message ->
-                        Text(sourceTitle(message), style = MaterialTheme.typography.labelMedium)
-                        Text(visibleOriginal(message), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        LiquidTextButton(onClick = { onOpen(message) }) { Text("展开原话") }
+                        AppCard(Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(sourceTitle(message), style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(visibleOriginal(message), maxLines = 3, overflow = TextOverflow.Ellipsis)
+                                LiquidTextButton(onClick = { onOpen(message) }) { Text("展开原话") }
+                            }
+                        }
                     }
                 }
             }
@@ -110,8 +118,11 @@ internal fun OriginalMessageDialog(
         text = {
             LazyColumn(Modifier.heightIn(max = 300.dp)) {
                 item {
-                    Text(sourceTitle(message), style = MaterialTheme.typography.labelMedium)
-                    Text(visibleOriginal(message))
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(sourceTitle(message), style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(visibleOriginal(message), style = MaterialTheme.typography.bodyLarge)
+                    }
                 }
             }
         },

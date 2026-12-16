@@ -16,6 +16,12 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -238,48 +244,12 @@ internal fun MessageDetail(
                     slideOutVertically(Motion.exitOffset) { -it / 6 }
                 },
         ) {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                OutlinedTextField(
-                    value = localQuery,
-                    onValueChange = {
-                        localQuery = it
-                        cursor = 0
-                    },
-                    modifier = Modifier.weight(1f),
-                    singleLine = true,
-                    placeholder = { Text("在本会话里搜…", style = MaterialTheme.typography.bodySmall) },
-                    shape = RoundedCornerShape(12.dp),
-                    textStyle = MaterialTheme.typography.bodySmall,
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    when {
-                        localQuery.isBlank() -> ""
-                        hits.isEmpty() -> "无命中"
-                        else -> "${cursor.coerceIn(0, hits.lastIndex) + 1}/${hits.size}"
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (hits.isEmpty() && localQuery.isNotBlank()) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                )
-                // 命中之间来回跳：向上 = 更早
-                LiquidIconButton(enabled = hits.isNotEmpty(), onClick = {
-                    cursor = if (hits.isEmpty()) 0 else (cursor - 1 + hits.size) % hits.size
-                }) {
-                    Icon(Icons.Outlined.KeyboardArrowUp, contentDescription = "上一条命中", modifier = Modifier.size(20.dp))
-                }
-                LiquidIconButton(enabled = hits.isNotEmpty(), onClick = {
-                    cursor = if (hits.isEmpty()) 0 else (cursor + 1) % hits.size
-                }) {
-                    Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = "下一条命中", modifier = Modifier.size(20.dp))
-                }
-            }
+            ConversationSearchControls(
+                query = localQuery, onQueryChange = { localQuery = it; cursor = 0 },
+                hitCount = hits.size, cursor = cursor,
+                onPrevious = { if (hits.isNotEmpty()) cursor = (cursor - 1 + hits.size) % hits.size },
+                onNext = { if (hits.isNotEmpty()) cursor = (cursor + 1) % hits.size },
+            )
         }
         // 今日要点：一行灰底小字，点一下展开——不再用主色块跟气泡抢视线
         if (!point.isNullOrBlank()) {
@@ -454,7 +424,7 @@ private fun bubbleShape(isOut: Boolean, pos: ChatRow.Pos): RoundedCornerShape {
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun MessageBubble(
     message: WechatMessageEntity,
@@ -559,54 +529,59 @@ private fun MessageBubble(
                 if (menu) {
                     ModalBottomSheet(onDismissRequest = { menu = false }) {
                         // 先给上下文（谁·什么时候），再给动作：长按是为了「对这句话做点什么」，不是改设置
-                        Column(Modifier.padding(horizontal = 20.dp)) {
-                            Text(
-                                listOfNotNull(
-                                    message.sender.takeIf { it.isNotBlank() },
-                                    TimeFormat.clock(message.ts),
-                                ).joinToString(" · "),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Text(
-                                message.content.ifBlank { "（空消息）" },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 3,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(top = 4.dp),
-                            )
-                        }
-                        Column(Modifier.padding(top = 8.dp, bottom = 24.dp)) {
-                            // 快捷反应排：长按一句话最常见的三个念头，一步到位（不用先想「用哪个功能」）
-                            Row(
-                                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                ReactionPill("⭐ 重要", active = message.flagged == 1L) {
-                                    menu = false
-                                    onFlag(message, 1L)
+                        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 18.dp)) {
+                            Column(Modifier.padding(horizontal = 20.dp)) {
+                                Text(
+                                    listOfNotNull(
+                                        MessageTranscript.speakerOf(message),
+                                        TimeFormat.clock(message.ts),
+                                    ).joinToString(" · "),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    message.content.ifBlank { "（空消息）" },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(top = 4.dp),
+                                )
+                            }
+                            Column(Modifier.padding(top = 8.dp, bottom = 24.dp)) {
+                                // 快捷反应排：长按一句话最常见的三个念头，一步到位（不用先想「用哪个功能」）
+                                FlowRow(
+                                    Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    ReactionPill("⭐ 重要", active = message.flagged == 1L) {
+                                        menu = false
+                                        onFlag(message, 1L)
+                                    }
+                                    ReactionPill("📌 稍后看", active = message.flagged == 2L) {
+                                        menu = false
+                                        onFlag(message, 2L)
+                                    }
                                 }
-                                ReactionPill("📌 稍后看", active = message.flagged == 2L) {
+                                SheetAction("手动加一条待办", Icons.AutoMirrored.Outlined.List) {
                                     menu = false
-                                    onFlag(message, 2L)
+                                    onTodo(message)
                                 }
-                            }
-                            SheetAction("手动加一条待办", Icons.AutoMirrored.Outlined.List) {
-                                menu = false
-                                onTodo(message)
-                            }
-                            SheetAction("转为备忘", Icons.AutoMirrored.Outlined.List) {
-                                menu = false
-                                onMemo()
-                            }
-                            SheetAction("复制这条", Icons.Outlined.ContentCopy) {
-                                menu = false
-                                onCopy()
-                            }
-                            SheetAction("删除", Icons.Outlined.Delete, danger = true) {
-                                menu = false
-                                onDelete()
+                                SheetAction("转为备忘", Icons.AutoMirrored.Outlined.List) {
+                                    menu = false
+                                    onMemo()
+                                }
+                                SheetAction("复制这条", Icons.Outlined.ContentCopy) {
+                                    menu = false
+                                    onCopy()
+                                }
+                                Spacer(Modifier.height(12.dp))
+                                androidx.compose.material3.HorizontalDivider(Modifier.padding(horizontal = 20.dp))
+                                Spacer(Modifier.height(8.dp))
+                                SheetAction("移到回收站", Icons.Outlined.Delete, danger = true) {
+                                    menu = false
+                                    onDelete()
+                                }
                             }
                         }
                     }
@@ -660,8 +635,9 @@ private fun SheetAction(
         Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 3.dp)
+            .heightIn(min = 48.dp)
             .liquidAction(onClick)
-            .padding(horizontal = 16.dp, vertical = 13.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
@@ -671,3 +647,46 @@ private fun SheetAction(
 }
 
 
+
+/** Keep the input wide and wrap navigation onto its own row on small/large-text layouts. */
+@Composable
+internal fun ConversationSearchControls(
+    query: String, onQueryChange: (String) -> Unit, hitCount: Int, cursor: Int,
+    onPrevious: () -> Unit, onNext: () -> Unit,
+) {
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+        val separate = maxWidth < 340.dp || androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.25f
+        val field: @Composable (Modifier) -> Unit = { modifier ->
+            OutlinedTextField(
+                value = query, onValueChange = onQueryChange, modifier = modifier,
+                singleLine = true, label = { Text("本会话内搜索") },
+                shape = RoundedCornerShape(12.dp),
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                    imeAction = androidx.compose.ui.text.input.ImeAction.Search,
+                ),
+                keyboardActions = androidx.compose.foundation.text.KeyboardActions(
+                    onSearch = { defaultKeyboardAction(androidx.compose.ui.text.input.ImeAction.Done) },
+                ),
+            )
+        }
+        val controls: @Composable () -> Unit = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(if (hitCount == 0) "未找到" else "${cursor.coerceIn(0, hitCount - 1) + 1}/$hitCount",
+                    style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                LiquidIconButton(enabled = hitCount > 0, modifier = Modifier.size(48.dp), onClick = onPrevious) {
+                    Icon(Icons.Outlined.KeyboardArrowUp, contentDescription = "上一条命中")
+                }
+                LiquidIconButton(enabled = hitCount > 0, modifier = Modifier.size(48.dp), onClick = onNext) {
+                    Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = "下一条命中")
+                }
+            }
+        }
+        if (separate) Column {
+            field(Modifier.fillMaxWidth())
+            if (query.isNotBlank()) Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.End) { controls() }
+        } else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            field(Modifier.weight(1f))
+            if (query.isNotBlank()) controls()
+        }
+    }
+}

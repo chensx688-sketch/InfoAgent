@@ -35,6 +35,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -116,7 +118,7 @@ import androidx.compose.runtime.derivedStateOf
  * 消息页（FR-03）：采集状态卡 + 会话列表（头像色块/今日条数/今日要点）→ 消息流
  * （日期分隔、收发气泡、撤回虚化、长按转备忘/复制/删除）+ 搜索 + 手动导入。
  */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun MessagesScreen(
     vm: MessagesViewModel = viewModel(),
@@ -360,7 +362,7 @@ fun MessagesScreen(
                     }
                     LiquidTextButton(onClick = { closeSearch() }) { Text("取消") }
                 }
-                Row(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     QuerySource.entries.forEach { source ->
                         LiquidFilterChip(
                             selected = searchSource == source.name,
@@ -518,6 +520,7 @@ fun MessagesScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CaptureStatusCard(
     permission: Boolean,
@@ -632,7 +635,7 @@ private fun CaptureStatusCard(
                 )
                 Spacer(Modifier.weight(1f))
                 if (normal) {
-                    LiquidIconButton(onClick = { details = false }, modifier = Modifier.size(22.dp)) {
+                    LiquidIconButton(onClick = { details = false }, modifier = Modifier.size(48.dp)) {
                         Icon(
                             Icons.Outlined.ExpandLess,
                             contentDescription = "收起",
@@ -642,9 +645,9 @@ private fun CaptureStatusCard(
                     }
                 }
             }
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 com.infoagent.ui.design.TintedPill(
                     text = if (rebinding) "正在启动…" else if (keepAlive) "停止保活" else "启动后台采集",
