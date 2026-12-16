@@ -1,15 +1,15 @@
 {
-  "versionCode": 60,
-  "versionName": "1.10.9",
-  "apkUrl": "https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.9/app-release.apk",
+  "versionCode": 61,
+  "versionName": "1.10.10",
+  "apkUrl": "https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.10/app-release.apk",
   "apkUrls": [
-    "https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.9/app-release.apk",
-    "https://ghfast.top/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.9/app-release.apk",
-    "https://gh-proxy.com/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.9/app-release.apk",
-    "https://ghproxy.net/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.9/app-release.apk"
+    "https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.10/app-release.apk",
+    "https://ghfast.top/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.10/app-release.apk",
+    "https://gh-proxy.com/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.10/app-release.apk",
+    "https://ghproxy.net/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.10/app-release.apk"
   ],
-  "sha256": "e7ac2a65a130b2902ef88b721cc16fdf54601ba3dc11a55c87af4c2cc61624bc",
-  "notes": "减少无关消息和猜测日期入备忘，修复可信截止跨夜遗漏；今日备忘、定时简报运行状态和二级页布局改进，去除自动天气。上下滚动掉帧留待下一版；未支持小米超级岛。",
+  "sha256": "0d38007f81ede75951bbb953e6275c4fb3289452c5f9f09ac6941860302623d1",
+  "notes": "今日保留跨天待办并直达详情，增加稍后看；消息转备忘先编辑，简报当日待办可操作。改进模型设置、提醒状态与备份校验，修复切页细缝。整屏偶发闪屏和滚动掉帧仍待定位，暂未适配小米超级岛。",
   "minSdk": 26,
   "keyChange": false
 }
