@@ -172,7 +172,28 @@ class BriefDurablePlanStoreTest {
     @Test fun onlyExplicitSuccessfulEmptyIsNotAScheduleFailure() {
         assertEquals("NO_CONTENT", briefTerminalWithoutOutput("SKIPPED", "没有新消息，保留待办供今日页查看"))
         assertEquals("NO_CONTENT", briefTerminalWithoutOutput("SKIPPED", "本段收到 4 条，没有筛出需要处理或关注的消息"))
+        assertEquals("NO_CONTENT", briefTerminalWithoutOutput("SKIPPED", "这一段没有新消息可整理"))
+        assertEquals("NO_CONTENT", briefTerminalWithoutOutput("SKIPPED", "没有筛出需要处理或关注的新消息"))
         assertEquals("MISSED", briefTerminalWithoutOutput("SKIPPED", "还没有配置 API（设置里填写接口地址与 Key）"))
         assertEquals("MISSED", briefTerminalWithoutOutput("FAILED", "没有新消息，保留待办供今日页查看"))
+    }
+
+    @Test fun previousDayExpiredCurrentTicketIsMissedWithoutReplacingTodayOrLeakingOldConfig() = runBlocking {
+        val db = InfoAgentDatabase.build(context, "durable-brief-missed-window.db")
+        try {
+            val evening = store.reconcile(db, { start }, { original }).first()
+            val timeAfterWindow = evening.expectedAt + 86_400_001L
+            store.reconcile(db, { timeAfterWindow }, { original })
+            val health = store.health(db, original, timeAfterWindow)
+            assertEquals("EXPIRED_BRIEF_PLAN", db.scheduleDao().scheduledRun(evening.id)?.state)
+            assertEquals(BriefDurablePlanStore.HealthPhase.MISSED_WINDOW, health.lastMissed?.phase)
+            assertEquals(evening.expectedAt, health.lastMissed?.expectedAt)
+            assertNull(health.lastMissed?.completedAt)
+            assertFalse(health.slots.any { it.expectedAt == evening.expectedAt })
+            assertNull(store.health(db, original.copy(revision = "changed"), timeAfterWindow).lastMissed)
+            assertNull(store.health(db, original.copy(zone = ZoneId.of("UTC")), timeAfterWindow).lastMissed)
+        } finally {
+            db.close()
+        }
     }
 }

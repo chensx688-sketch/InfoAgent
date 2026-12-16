@@ -26,14 +26,14 @@ internal object BriefDurablePlanStore {
     /** Health is a read-only projection of Room evidence, not a guarantee of OS execution. */
     enum class HealthPhase {
         NOT_REGISTERED, PLANNED, DUE_UNCLAIMED, RUNNING_UNCONFIRMED, RETRY,
-        GENERATED, GENERATED_LATE, NO_CONTENT, MODEL_CONFIG, BUDGET, FAILED, AMBIGUOUS,
+        GENERATED, GENERATED_LATE, NO_CONTENT, MODEL_CONFIG, BUDGET, FAILED, AMBIGUOUS, MISSED_WINDOW,
     }
 
     data class SlotHealth(
         val slot: BriefingScheduler.Slot, val expectedAt: Long?, val completedAt: Long?, val phase: HealthPhase,
     )
 
-    data class Health(val nextPlanAt: Long?, val slots: List<SlotHealth>)
+    data class Health(val nextPlanAt: Long?, val slots: List<SlotHealth>, val lastMissed: SlotHealth? = null)
 
     suspend fun health(db: InfoAgentDatabase, snapshot: Snapshot, now: Long): Health = db.withTransaction {
         val dao = db.scheduleDao()
@@ -44,6 +44,12 @@ internal object BriefDurablePlanStore {
             row.expectedAt > now && row.reason?.startsWith(prefix) == true &&
                 dao.exactBriefSlotRows(requireNotNull(row.kind), row.expectedAt).singleOrNull()?.id == row.id
         }
+        val lastMissed = dao.latestExpiredBriefPlan(prefix, date.atStartOfDay(snapshot.zone).toInstant().toEpochMilli())
+            ?.let { row ->
+                snapshot.slots.firstOrNull { row.kind == "BRIEF_${it.window}" }?.let {
+                    SlotHealth(it, row.expectedAt, null, HealthPhase.MISSED_WINDOW)
+                }
+            }
         Health(next?.expectedAt, snapshot.slots.map { slot ->
             val at = date.atTime(slot.hour, slot.minute).atZone(snapshot.zone).toInstant().toEpochMilli()
             val matches = dao.exactBriefSlotRows("BRIEF_${slot.window}", at)
@@ -67,11 +73,12 @@ internal object BriefDurablePlanStore {
                     "额度" in it || "预算" in it
                 } == true -> HealthPhase.BUDGET
                 row.state == "MISSED" -> HealthPhase.FAILED
+                row.state == EXPIRED && row.reason?.startsWith(prefix) == true -> HealthPhase.MISSED_WINDOW
                 row.state == RETIRED || row.state == EXPIRED || row.state == PLANNED -> HealthPhase.NOT_REGISTERED
                 else -> HealthPhase.AMBIGUOUS
             }
             SlotHealth(slot, row?.expectedAt, row?.firedAt, phase)
-        })
+        }, lastMissed)
     }
 
     /**

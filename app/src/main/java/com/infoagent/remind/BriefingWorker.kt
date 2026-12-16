@@ -178,6 +178,9 @@ internal fun briefTerminalWithoutOutput(state: String, reason: String?): String 
 
 internal fun isNoBriefContentReason(reason: String?): Boolean =
     reason == "没有新消息，保留待办供今日页查看" ||
+        reason == "没有筛出需要处理或关注的新消息" ||
+        reason == "这一段没有新消息" || reason == "这一段没有新消息可整理" ||
+        reason?.startsWith("这一段没有新消息，") == true ||
         reason?.matches(Regex("""本段收到 \d+ 条，没有筛出需要处理或关注的消息""")) == true
 
 internal class ObsoleteBriefTicket : CancellationException("scheduled brief no longer current")

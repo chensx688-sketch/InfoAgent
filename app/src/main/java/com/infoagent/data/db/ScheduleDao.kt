@@ -35,6 +35,16 @@ interface ScheduleDao {
     @Query("SELECT * FROM scheduled_run WHERE state = 'PLANNED_BRIEF' AND kind IN ('BRIEF_MORNING','BRIEF_AFTERNOON','BRIEF_EVENING') ORDER BY expected_at, id")
     suspend fun durableBriefPlans(): List<ScheduledRunEntity>
 
+    @Query(
+        "SELECT r.* FROM scheduled_run r WHERE r.state = 'EXPIRED_BRIEF_PLAN' " +
+            "AND r.kind IN ('BRIEF_MORNING','BRIEF_AFTERNOON','BRIEF_EVENING') " +
+            "AND r.expected_at < :before AND substr(r.reason, 1, length(:prefix)) = :prefix " +
+            "AND NOT EXISTS (SELECT 1 FROM scheduled_run d WHERE d.kind = r.kind " +
+            "AND d.expected_at = r.expected_at AND d.id != r.id) " +
+            "ORDER BY r.expected_at DESC, r.id DESC LIMIT 1",
+    )
+    suspend fun latestExpiredBriefPlan(prefix: String, before: Long): ScheduledRunEntity?
+
     @Query("UPDATE scheduled_run SET state = :state, reason = :reason, fired_at = :firedAt, run_id = :runId, updated_at = :now WHERE id = :id AND state = :previousState AND reason = :previousReason")
     suspend fun transitionBriefPlan(
         id: Long, previousState: String, previousReason: String,
