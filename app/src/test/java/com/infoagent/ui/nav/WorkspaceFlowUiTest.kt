@@ -192,8 +192,9 @@ class WorkspaceFlowUiTest {
         }
         compose.onNodeWithText("全部备忘").assertIsDisplayed().performClick()
         compose.onNodeWithTag("today-inline-memos").assertIsDisplayed()
-        waitFor("$expectedPending 件")
-        compose.onNodeWithText("$expectedPending 件").assertIsDisplayed()
+        val pendingLabel = "待处理 $expectedPending 件"
+        waitFor(pendingLabel)
+        compose.onNodeWithText(pendingLabel).assertIsDisplayed()
         val memoList = SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex) and
             hasAnyAncestor(hasTestTag("today-inline-memos"))
         compose.onNode(memoList).performScrollToNode(hasText(label))
