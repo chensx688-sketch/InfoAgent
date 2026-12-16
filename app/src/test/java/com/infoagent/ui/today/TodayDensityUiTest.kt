@@ -29,14 +29,22 @@ import org.robolectric.annotation.SQLiteMode
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class, qualifiers = "w411dp-h914dp-xhdpi")
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
-class TodayDensityUiTest {
+class TodayDensityUiTest : TodayDensityFixture() {
+    @Test fun lightShowsSignalsAndActionsAtOnePointTwoFive() = exercise(false)
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = Application::class, qualifiers = "w411dp-h914dp-xhdpi")
+@SQLiteMode(SQLiteMode.Mode.NATIVE)
+class TodayDarkDensityUiTest : TodayDensityFixture() {
+    @Test fun darkShowsTheSameSignalsAndActionsAtOnePointTwoFive() = exercise(true)
+}
+
+/** Separate classes intentionally fork the Windows native SQLite worker and its singleton. */
+abstract class TodayDensityFixture {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
-    @Test fun lightShowsSignalsAndActionsAtOnePointTwoFive() = exercise(false)
-
-    @Test fun darkShowsTheSameSignalsAndActionsAtOnePointTwoFive() = exercise(true)
-
-    private fun exercise(dark: Boolean) {
+    protected fun exercise(dark: Boolean) {
         val db = InfoAgentDatabase.get(compose.activity.applicationContext)
         val day = DayBoundary.today()
         val now = System.currentTimeMillis()
