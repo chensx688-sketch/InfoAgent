@@ -32,7 +32,11 @@ import org.robolectric.annotation.SQLiteMode
 class TodayDensityUiTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
-    @Test fun topSignalsAndBothActionsFitDespiteATaskBacklogAtOnePointTwoFive() {
+    @Test fun lightShowsSignalsAndActionsAtOnePointTwoFive() = exercise(false)
+
+    @Test fun darkShowsTheSameSignalsAndActionsAtOnePointTwoFive() = exercise(true)
+
+    private fun exercise(dark: Boolean) {
         val db = InfoAgentDatabase.get(compose.activity.applicationContext)
         val day = DayBoundary.today()
         val now = System.currentTimeMillis()
@@ -63,7 +67,7 @@ class TodayDensityUiTest {
         compose.setContent {
             val density = LocalDensity.current.density
             CompositionLocalProvider(LocalDensity provides Density(density, 1.25f)) {
-                InfoAgentTheme(darkTheme = false) { InfoAgentAppUi() }
+                InfoAgentTheme(darkTheme = dark) { InfoAgentAppUi() }
             }
         }
         compose.waitUntil(15_000) { compose.onAllNodes(hasText("提交实训测量手簿")).fetchSemanticsNodes().isNotEmpty() }
