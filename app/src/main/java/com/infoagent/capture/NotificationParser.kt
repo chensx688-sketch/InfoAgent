@@ -24,11 +24,11 @@ data class RawNotification(
     val isOngoing: Boolean = false,
     /** A5：会话是否已知为群聊（由会话表查询后传入）；单聊不再按冒号切分 */
     val knownGroup: Boolean = false,
-    /** N1：历史出现过的发送者前缀（用于新群首条消息也能正确切分） */
+    /** 兼容现有调用方；历史字符串不提供本次文本昵称的来源证明。 */
     val knownSenders: Set<String> = emptySet(),
     /** P0：EXTRA_MESSAGES 的结构化消息（为空则回退文本解析） */
     val messages: List<RawMessage> = emptyList(),
-    /** EXTRA_CONVERSATION_TITLE 非空：系统明确这是群会话 */
+    /** 旧格式会话标题提示；显式平台标记优先。 */
     val isGroupConversation: Boolean = false,
     /** A platform MessagingStyle can explicitly declare a named conversation non-group. */
     val explicitGroupConversation: Boolean? = null,
@@ -81,13 +81,6 @@ object NotificationParser {
     /** B2：供 Service 过滤历史发送者用 */
     fun isLabelWord(word: String): Boolean = word.trim() in LABELS
 
-    /** 同一批多行里出现的不同前缀（≥2 视为群聊证据，N1 修复的一部分） */
-    private fun distinctPrefixes(lines: List<String>): Set<String> = lines.mapNotNull { line ->
-        val m = SENDER_PREFIX.matchEntire(line) ?: return@mapNotNull null
-        val p = m.groupValues[1].trim()
-        if (p.length in 1..12 && p.none { it.isDigit() } && p !in LABELS) p else null
-    }.toSet()
-
     private val SYSTEM_HINTS = listOf(
         "你已成为", "邀请你", "修改群名", "加入了群聊", "退出了群聊",
         "被移出", "你有一条新消息", "对方正在输入",
@@ -116,7 +109,7 @@ object NotificationParser {
 
     fun parse(raw: RawNotification): ParseOutcome {
         if (!isSupported(raw.packageName)) return ParseOutcome.Ignored
-        var peerName = raw.title?.trim().orEmpty()
+        val peerName = raw.title?.trim().orEmpty()
         if (peerName.isEmpty()) return ParseOutcome.Ignored
         if (peerName in APP_TITLES) return ParseOutcome.Ignored
 
@@ -124,26 +117,21 @@ object NotificationParser {
         if (raw.messages.isNotEmpty()) {
             val structured = parseStructured(raw, peerName)
             if (structured.isNotEmpty()) return ParseOutcome.Messages(structured)
-            if (raw.messages.all { it.isSelf }) return ParseOutcome.Ignored
+            // The publisher's preview may repeat a self reply, withdrawal, or system item.
+            // Never turn a rejected structured notification back into an inbound text message.
+            return ParseOutcome.Ignored
         }
 
-        var body = (raw.bigText?.takeIf { it.isNotBlank() } ?: raw.text?.takeIf { it.isNotBlank() }).orEmpty()
-        // 微信群通知自带「[18条]」计数前缀；微信只对群聊加这个前缀，因此它本身是群聊证据
-        val countPrefixed = body.split('\n', '\r').any { COUNT_PREFIX_LINE.containsMatchIn(it) }
-        // 先剥掉计数前缀再做后续解析
-        body = body.split('\n', '\r')
-            .joinToString("\n") { MessageSanitizer.stripCountPrefix(it) }
-            .trim()
-
-        // 少数版本把「发送者: 内容」塞进标题：拆开，避免把会话名当正文
-        SENDER_PREFIX.matchEntire(peerName)?.let { m ->
-            val head = m.groupValues[1].trim()
-            val tail = m.groupValues[2].trim()
-            if (head.isNotEmpty() && tail.isNotEmpty() && body.isEmpty()) {
-                peerName = head
-                body = tail
-            }
-        }
+        val originalBody = (raw.bigText?.takeIf { it.isNotBlank() }
+            ?: raw.text?.takeIf { it.isNotBlank() }).orEmpty().trim()
+        val rawLines = originalBody.lineSequence().toList()
+        val wechat = raw.packageName == WECHAT
+        val hasWechatCount = wechat && rawLines.any { COUNT_PREFIX_LINE.containsMatchIn(it) }
+        val group = raw.explicitGroupConversation
+            ?: (raw.knownGroup || hasWechatCount)
+        val body = rawLines.joinToString("\n") {
+            if (wechat && group) MessageSanitizer.stripCountPrefix(it) else it
+        }.trim()
         if (body.isEmpty()) return ParseOutcome.Folded(peerName, 0)
 
         FOLDED.find(body)?.let { m ->
@@ -164,69 +152,10 @@ object NotificationParser {
             append(':').append(raw.category.orEmpty())
         }
 
-        val lines = body.split('\n', '\r').map { it.trim() }.filter { it.isNotEmpty() }
-        if (lines.isEmpty()) return ParseOutcome.Ignored
-
-        val prefixes = distinctPrefixes(lines)
-        // B2（收紧后可纠错）：群聊证据 =
-        //  0) 通知带「[N条]」计数前缀（微信只对群聊加）；
-        //  1) 系统/会话表已判群；
-        //  2) 历史发送者与本次前缀有交集，且并集 ≥2；
-        //  3) 并集累计 ≥3 个不同人名。
-        // 仅"本批多行两个前缀"只算疑似：会切 sender 但不写 isGroup，等下一次命中再升级，避免单聊里
-        // 「预算：5万 / 工期：2周」这种两行被永久标成群。
-        val history = raw.knownSenders.filterNot { it.isBlank() || it.length > 20 }
-        val union = (history + prefixes).toSet()
-        val historyHits = prefixes.intersect(history.toSet())
-        val groupEvidence = countPrefixed ||
-            raw.knownGroup ||
-            (historyHits.isNotEmpty() && union.size >= 2) ||
-            union.size >= 3
-        val suspectedMultiSender = prefixes.size >= 2
-
-        val messages = lines.mapNotNull { rawLine ->
-            // 去掉「群名: 内容」里与标题重复的会话名前缀，避免群名被当成正文
-            var line = rawLine
-            if (line.startsWith("$peerName:") || line.startsWith("$peerName：")) {
-                line = line.substring(peerName.length + 1).trim()
-                if (line.isEmpty()) return@mapNotNull null
-            }
-            // 整行就是会话名（典型误读）→ 丢弃
-            if (line == peerName) return@mapNotNull null
-
-            val m = SENDER_PREFIX.matchEntire(line)
-            val prefix = m?.groupValues?.get(1)?.trim()
-            val looksLikeSender = m != null && prefix != null &&
-                prefix != peerName &&
-                prefix.length in 1..20 &&
-                !prefix.all { it.isDigit() } &&
-                !prefix.contains("://") &&
-                !prefix.lowercase().startsWith("http") &&
-                prefix !in LABELS
-            // 单聊正文里的「会议地点：A 座」「https://…」不切分；
-            // 有群聊证据或"疑似多发送者"时切 sender，但只有 groupEvidence 才把会话标成群。
-            val split = looksLikeSender && (groupEvidence || suspectedMultiSender)
-            val sender: String
-            val content: String
-            val group: Boolean
-            val rawSender: String
-            if (split && m != null && prefix != null) {
-                rawSender = prefix
-                content = m.groupValues[2].trim()
-                // B2：疑似多发送者只切 sender，不把会话标成群（等下一次命中再升级）
-                group = groupEvidence
-            } else if (m != null && prefix == peerName) {
-                rawSender = peerName
-                content = m.groupValues[2].trim()
-                group = groupEvidence
-            } else {
-                rawSender = peerName
-                content = line
-                group = groupEvidence
-            }
-            // 群聊里没有发送者前缀时不要把群名当人，用统一占位
-            sender = if (group && rawSender == peerName) MessageSanitizer.UNKNOWN_SENDER else rawSender
+        val rows = parseTextRows(rawLines, peerName, group, wechat)
+        val messages = rows.mapNotNull { (nickname, content) ->
             if (content.isEmpty() || content == peerName) return@mapNotNull null
+            val sender = nickname ?: if (group) MessageSanitizer.UNKNOWN_SENDER else peerName
             // QQ 群@前缀保留原文（规则见 §13 FR-28）
             // 微信经常把「[图片]晚上一起吃饭？」放同一条，用包含匹配 + 取最长键，避免图文混排被当成纯文本
             val msgType = TYPE_PLACEHOLDERS.entries
@@ -246,6 +175,49 @@ object NotificationParser {
             )
         }
         return if (messages.isEmpty()) ParseOutcome.Ignored else ParseOutcome.Messages(messages)
+    }
+
+    private data class TextRow(val nickname: String?, val text: String)
+
+    private fun parseTextRows(
+        lines: List<String>,
+        peerName: String,
+        group: Boolean,
+        wechat: Boolean,
+    ): List<TextRow> {
+        val rows = mutableListOf<TextRow>()
+        var nickname: String? = null
+        val pending = mutableListOf<String>()
+        fun flush() {
+            val text = pending.joinToString("\n").trim()
+            if (text.isNotEmpty()) rows += TextRow(nickname, text)
+            pending.clear()
+            nickname = null
+        }
+        for (rawLine in lines) {
+            val counted = group && wechat && COUNT_PREFIX_LINE.containsMatchIn(rawLine)
+            val line = if (counted) MessageSanitizer.stripCountPrefix(rawLine) else rawLine.trim()
+            val wrapped = group && (line.startsWith("$peerName:") || line.startsWith("$peerName："))
+            val text = if (wrapped) line.substring(peerName.length + 1).trim() else line
+            if (counted || wrapped) flush()
+            val marker = if (counted || wrapped) SENDER_PREFIX.matchEntire(text) else null
+            val candidate = marker?.groupValues?.get(1)?.trim()
+            val value = marker?.groupValues?.get(2)?.trim().orEmpty()
+            if (candidate != null && candidate != peerName && candidate.length in 1..20 &&
+                candidate.any { it.isLetter() } && candidate !in LABELS &&
+                candidate.none { it in "[]【】「」『』<>@/：:" } && !candidate.startsWith("http", ignoreCase = true) &&
+                value.isNotEmpty() && !value.startsWith("//")
+            ) {
+                nickname = candidate
+                pending += value
+            } else {
+                // Ambiguous lines are content, not additional speakers. For a known group
+                // without a publisher boundary the entire preview has an unknown speaker.
+                pending += text
+            }
+        }
+        flush()
+        return rows
     }
 
     /**

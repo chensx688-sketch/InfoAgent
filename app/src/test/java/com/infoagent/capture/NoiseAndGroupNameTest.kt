@@ -11,11 +11,9 @@ class NoiseAndGroupNameTest {
         RawNotification(NotificationParser.WECHAT, title, text, big, "tag", "msg", ts, knownGroup = group)
 
     @Test
-    fun `标题带发送者冒号时拆成会话与正文`() {
-        val out = NotificationParser.parse(wechat("王总: 明天下午三点开会", ""))
-        val m = (out as ParseOutcome.Messages).messages.single()
-        assertEquals("王总", m.peerName)
-        assertEquals("明天下午三点开会", m.content)
+    fun `只有标题带冒号而没有正文不拆成消息`() {
+        assertEquals(ParseOutcome.Folded("王总: 明天下午三点开会", 0),
+            NotificationParser.parse(wechat("王总: 明天下午三点开会", "")))
     }
 
     @Test
@@ -62,32 +60,15 @@ class NoiseAndGroupNameTest {
     }
 
     @Test
-    fun `两个历史前缀才判群（N1）`() {
+    fun `旧昵称和多个冒号不构成本次入站群身份`() {
+        val body = "李四: 文档放群文件了\n王五: 收到\n小赵: 我看看"
         val out = NotificationParser.parse(
-            wechat("项目群", "李四: 周五交周报").copy(knownSenders = setOf("李四", "王五")),
+            wechat("项目群", body).copy(knownSenders = setOf("李四", "王五")),
         )
         val m = (out as ParseOutcome.Messages).messages.single()
-        assertEquals("李四", m.sender)
-        assertEquals("周五交周报", m.content)
-        assertTrue(m.isGroup)
-    }
-
-    @Test
-    fun `多行两个前缀先切 sender 但不标群（B2 可纠错）`() {
-        val out = NotificationParser.parse(wechat("项目群", "李四: 文档放群文件了\n王五: 收到"))
-        val msgs = (out as ParseOutcome.Messages).messages
-        assertEquals(2, msgs.size)
-        assertEquals(listOf("李四", "王五"), msgs.map { it.sender })
-        assertFalse("单批多前缀只是疑似，不应直接写 isGroup", msgs.any { it.isGroup })
-    }
-
-    @Test
-    fun `历史发送者与本次前缀交叉时升级为群（B2）`() {
-        val out = NotificationParser.parse(
-            wechat("项目群", "李四: 文档放群文件了\n王五: 收到").copy(knownSenders = setOf("李四")),
-        )
-        val msgs = (out as ParseOutcome.Messages).messages
-        assertTrue("命中历史 + 并集≥2 应判群", msgs.all { it.isGroup })
+        assertEquals("项目群", m.sender)
+        assertEquals(body, m.content)
+        assertFalse(m.isGroup)
     }
 
     @Test

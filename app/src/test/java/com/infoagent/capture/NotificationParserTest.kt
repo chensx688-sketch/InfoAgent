@@ -24,7 +24,7 @@ class NotificationParserTest {
 
     @Test
     fun `群聊发送者前缀解析`() {
-        val out = NotificationParser.parse(wechat("产品交流群", "李四: 周五前交周报", group = true))
+        val out = NotificationParser.parse(wechat("产品交流群", "产品交流群: 李四: 周五前交周报", group = true))
         val m = (out as ParseOutcome.Messages).messages.single()
         assertEquals("产品交流群", m.peerName)
         assertEquals("李四", m.sender)
@@ -34,7 +34,7 @@ class NotificationParserTest {
 
     @Test
     fun `多行 bigText 逐行拆解`() {
-        val out = NotificationParser.parse(wechat("产品交流群", null, "李四: 文档放群文件了\n王五: 收到", group = true))
+        val out = NotificationParser.parse(wechat("产品交流群", null, "[2条]李四: 文档放群文件了\n[2条]王五: 收到", group = true))
         val msgs = (out as ParseOutcome.Messages).messages
         assertEquals(2, msgs.size)
         assertEquals("李四", msgs[0].sender)
@@ -112,5 +112,46 @@ class NotificationParserTest {
         val m = (out as ParseOutcome.Messages).messages.single()
         assertEquals("qq", m.appSource)
         assertTrue(m.content.contains("@全体成员"))
+    }
+    @Test
+    fun `QQ confirmed group preserves nicknames and reply text within explicit envelopes`() {
+        val raw = RawNotification(NotificationParser.QQ, "项目群", null,
+            "项目群: 小李: [回复王五]: 时间：三点\n项目群: 小李: 第二条\n项目群: 王五: 收到",
+            postTime = 1000L, explicitGroupConversation = true)
+        val rows = (NotificationParser.parse(raw) as ParseOutcome.Messages).messages
+        assertEquals(listOf("小李", "小李", "王五"), rows.map { it.sender })
+        assertEquals(listOf("[回复王五]: 时间：三点", "第二条", "收到"), rows.map { it.content })
+    }
+
+    @Test
+    fun `group preview without a publisher envelope keeps colons quotes and newlines as one unknown message`() {
+        val body = "地点：西楼\n[回复小李]: 别急\n引用：小王: 不必回复"
+        val rows = (NotificationParser.parse(wechat("项目群", body, group = true)) as ParseOutcome.Messages).messages
+        assertEquals("群成员", rows.single().sender)
+        assertEquals(body, rows.single().content)
+    }
+
+    @Test
+    fun `explicit platform direct conversation overrides stale group history and legacy count`() {
+        val raw = wechat("备注名", "[2条]李四: 地址：西楼", group = true)
+            .copy(explicitGroupConversation = false)
+        val text = (NotificationParser.parse(raw) as ParseOutcome.Messages).messages.single()
+        assertFalse(text.isGroup)
+        assertEquals("备注名", text.sender)
+        assertEquals("[2条]李四: 地址：西楼", text.content)
+
+        val structured = raw.copy(messages = listOf(RawMessage("资料名", "原文：不拆", 123L),
+            RawMessage("旧资料名", "第二条", 456L)))
+        val rows = (NotificationParser.parse(structured) as ParseOutcome.Messages).messages
+        assertTrue(rows.none { it.isGroup })
+        assertEquals(listOf("资料名", "旧资料名"), rows.map { it.sender })
+        assertEquals(listOf(123L, 456L), rows.map { it.ts })
+    }
+
+    @Test
+    fun `filtered structured sender is not resurrected from preview`() {
+        val raw = wechat("李四", "我刚回复过了").copy(
+            messages = listOf(RawMessage(null, "我刚回复过了", 123L, isSelf = true)))
+        assertEquals(ParseOutcome.Ignored, NotificationParser.parse(raw))
     }
 }
