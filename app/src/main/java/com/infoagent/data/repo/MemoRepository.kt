@@ -22,6 +22,8 @@ class MemoRepository(private val db: InfoAgentDatabase) {
 
     fun dailyFlow(date: String = DayBoundary.today()): Flow<List<MemoItemEntity>> = dao.observe(date, "DAILY")
 
+    fun crossDayDatedTempFlow(date: String): Flow<List<MemoItemEntity>> = dao.observeCrossDayDatedTemp(date)
+
     fun tempFlow(date: String = DayBoundary.today()): Flow<List<MemoItemEntity>> = dao.observe(date, "TEMP")
 
     fun stageFlow(): Flow<List<MemoItemEntity>> = dao.observeKind("STAGE")
@@ -167,9 +169,9 @@ class MemoRepository(private val db: InfoAgentDatabase) {
             archived++
         }
 
-        // B8：临时事件超过 30 天也进归档并删除，避免永久孤儿数据
+        // Retain unfinished dated tasks for 30 local days after the later of creation cycle and deadline.
         val cutoff = java.time.LocalDate.parse(today).minusDays(30).toString()
-        dao.staleTempBefore(cutoff).forEach { m ->
+        dao.staleTempBefore(cutoff, DayBoundary.dayRange(cutoff)[0]).forEach { m ->
             dao.insertArchive(
                 MemoArchiveEntity(
                     memoId = m.id,

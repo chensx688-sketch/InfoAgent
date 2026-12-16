@@ -28,6 +28,8 @@ class MemosViewModel(app: Application) : AndroidViewModel(app) {
     val daily: Flow<List<MemoItemEntity>> = _today.flatMapLatest { repo.dailyFlow(it) }
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val crossDayDatedTemp = _today.flatMapLatest { repo.crossDayDatedTempFlow(it) }
+
     val temp: Flow<List<MemoItemEntity>> = _today.flatMapLatest { repo.tempFlow(it) }
 
     /** 阶段事件：跨天保留，不参与日清 */
@@ -142,6 +144,15 @@ class MemosViewModel(app: Application) : AndroidViewModel(app) {
         val date = LocalDate.parse(day)
         return date.atTime(LocalTime.of(h, m)).atZone(zone).toInstant().toEpochMilli()
     }
+
+    fun parseEditedTime(input: String, original: Long?): Long? {
+        if (original == null) return parseTime(input)
+        if (input.trim().replace('：', ':') == timeText(original)) return original
+        return parseTime(input, DayBoundary.dayOf(original))
+    }
+
+    fun datedTimeText(ts: Long?): String =
+        if (ts == null) "" else "${DayBoundary.dayOf(ts)} ${timeText(ts)}"
 
     fun timeText(ts: Long?): String =
         if (ts == null) "" else Instant.ofEpochMilli(ts).atZone(ZoneId.systemDefault())

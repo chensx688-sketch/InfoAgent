@@ -1,4 +1,7 @@
 package com.infoagent.data.repo
+import com.infoagent.data.db.MemoItemEntity
+import com.infoagent.data.util.DayBoundary
+import kotlinx.coroutines.flow.first
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
@@ -213,4 +216,45 @@ class MemoRolloverTest {
         assertEquals(setOf(manual, pending), db.memoDao().missingReminders(now).toSet())
         assertEquals("AI", db.memoDao().byId(legacy)?.origin)
     }
+
+    @Test fun datedPendingTempSurvivesMidnightAndUsesDeadlineForRetention() = runBlocking {
+        val name = "memo-cross-day-dated.db"
+        db = InfoAgentDatabase.build(context, name)
+        val yesterday = "2026-12-15"
+        val today = "2026-12-16"
+        val ancient = "2026-10-01"
+        val futureDeadline = DayBoundary.dayRange("2027-01-06")[0] + 34_567L
+        suspend fun seed(day: String, label: String, time: Long?, origin: String, done: Long = 0): Long =
+            db.memoDao().insert(MemoItemEntity(kind = "TEMP", cycleDate = day, text = label, assignedTime = time,
+                sortOrder = 17, origin = origin, done = done, createdAt = 123, updatedAt = 456))
+        val beforeMidnight = seed(yesterday, "AI deadline", futureDeadline, "AI")
+        val oldFuture = seed(ancient, "manual future date", futureDeadline + 2, "MANUAL")
+        val oldDone = seed(ancient, "done", futureDeadline, "MANUAL", done = 1)
+        val oldUndated = seed(ancient, "undated", null, "AI")
+        val hiddenUndated = seed(yesterday, "still hidden", null, "AI")
+        val oldElapsed = seed(ancient, "aged deadline", DayBoundary.dayRange("2026-11-01")[0], "AI")
+        val sameDay = seed(today, "today's work", futureDeadline, "MANUAL")
+        val dao = db.memoDao()
+        val repo = MemoRepository(db)
+        val original = dao.byId(beforeMidnight)
+        assertEquals(listOf(beforeMidnight, hiddenUndated), repo.tempFlow(yesterday).first().map { it.id })
+        repo.archiveBefore(today)
+        assertEquals(listOf(sameDay), repo.tempFlow(today).first().map { it.id })
+        assertEquals(listOf(beforeMidnight, oldFuture), repo.crossDayDatedTempFlow(today).first().map { it.id })
+        assertEquals(original, dao.byId(beforeMidnight))
+        assertEquals(null, dao.byId(oldDone))
+        assertEquals(null, dao.byId(oldUndated))
+        assertEquals(null, dao.byId(oldElapsed))
+        assertTrue(repo.archiveOf(ancient).any { it.memoId == oldElapsed })
+        repo.toggleDone(beforeMidnight, true)
+        assertEquals(listOf(oldFuture), repo.crossDayDatedTempFlow(today).first().map { it.id })
+        db.close()
+        db = InfoAgentDatabase.build(context, name)
+        val restarted = MemoRepository(db)
+        assertEquals(listOf(oldFuture), restarted.crossDayDatedTempFlow(today).first().map { it.id })
+        restarted.archiveBefore("2027-02-07")
+        assertEquals(emptyList<Long>(), restarted.crossDayDatedTempFlow("2027-02-07").first().map { it.id })
+        assertTrue(restarted.archiveOf(ancient).any { it.memoId == oldFuture })
+    }
+
 }

@@ -35,8 +35,17 @@ interface MemoDao {
     suspend fun updateKindOrder(id: Long, kind: String, order: Long, cycleDate: String, now: Long)
 
     /** B8：超过保留期的临时事件（按 cycle_date 判定） */
-    @Query("SELECT * FROM memo_item WHERE kind = 'TEMP' AND cycle_date < :cutoff ORDER BY cycle_date ASC")
-    suspend fun staleTempBefore(cutoff: String): List<MemoItemEntity>
+    @Query(
+        "SELECT * FROM memo_item WHERE kind = 'TEMP' AND cycle_date < :cutoff " +
+            "AND (done != 0 OR assigned_time IS NULL OR assigned_time < :deadlineCutoff) ORDER BY cycle_date ASC",
+    )
+    suspend fun staleTempBefore(cutoff: String, deadlineCutoff: Long): List<MemoItemEntity>
+
+    @Query(
+        "SELECT * FROM memo_item WHERE kind = 'TEMP' AND cycle_date < :today AND done = 0 " +
+            "AND assigned_time IS NOT NULL ORDER BY assigned_time, cycle_date, sort_order, id",
+    )
+    fun observeCrossDayDatedTemp(today: String): Flow<List<MemoItemEntity>>
 
     @Query("SELECT * FROM memo_item WHERE cycle_date = :date AND kind = :kind ORDER BY sort_order ASC, id ASC")
     fun observe(date: String, kind: String): Flow<List<MemoItemEntity>>

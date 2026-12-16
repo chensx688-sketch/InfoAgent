@@ -93,6 +93,7 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
     val daily by vm.daily.collectAsState(initial = emptyList())
     val stage by vm.stage.collectAsState(initial = emptyList())
     val temp by vm.temp.collectAsState(initial = emptyList())
+    val crossDayDatedTemp by vm.crossDayDatedTemp.collectAsState(initial = emptyList())
     val facts by vm.facts.collectAsState(initial = emptyList())
     var showExpired by rememberSaveable { mutableStateOf(false) }
     // P4：已完成的默认折叠——一屏里最该看的是「还没做的」
@@ -100,18 +101,21 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
     var showStageDone by rememberSaveable { mutableStateOf(false) }
     var showTempDone by rememberSaveable { mutableStateOf(false) }
 
+    val editorContext = androidx.compose.ui.platform.LocalContext.current
     var editorVisible by remember { mutableStateOf(false) }
     var editingKind by remember { mutableStateOf("TEMP") }
     var editingId by remember { mutableStateOf<Long?>(null) }
     var editingText by remember { mutableStateOf("") }
     var editingTime by remember { mutableStateOf("") }
+    var editingAssignedTime by remember { mutableStateOf<Long?>(null) }
     var editingAiDeadline by remember { mutableStateOf(false) }
 
     fun openEditor(kind: String, item: MemoItemEntity? = null) {
         editingKind = kind
         editingId = item?.id
         editingText = item?.text.orEmpty()
-        editingTime = vm.timeText(item?.assignedTime)
+        editingAssignedTime = item?.assignedTime
+        editingTime = vm.timeText(editingAssignedTime)
         editingAiDeadline = item?.origin == "AI"
         editorVisible = true
     }
@@ -336,6 +340,28 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
                     }
                 }
             }
+            if (crossDayDatedTemp.isNotEmpty()) {
+                item(key = "cross-day-temp-header") {
+                    SectionHeaderPlain("跨日待办", "之前记下、仍未完成的有日期待办")
+                }
+                items(crossDayDatedTemp, key = { "cross-day-${it.id}" }) { item ->
+                    MemoRow(
+                        item = item,
+                        onToggle = { vm.toggle(item.id, it) },
+                        onEdit = { openEditor("TEMP", item) },
+                        onDelete = { vm.delete(item.id) },
+                        onMoveUp = null,
+                        onMoveDown = null,
+                        onUpgrade = null,
+                        onSource = { sourceItem = item },
+                        timeLabel = vm.datedTimeText(item.assignedTime),
+                        onConfirmReminder = if (canOfferAiReminder(item, System.currentTimeMillis())) {
+                            { vm.confirmAiReminder(item.id) }
+                        } else null,
+                        onDragStep = {},
+                    )
+                }
+            }
             // ---- 长期记忆（DB v6：只增 + 时间有效性）----
             }
             if (visibleKind == "ALL") {
@@ -405,8 +431,12 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
             time = editingTime,
             aiDeadline = editingAiDeadline,
             onDismiss = { editorVisible = false },
-            onConfirm = { text, timeText ->
-                val ts = vm.parseTime(timeText)
+            onConfirm = confirm@{ text, timeText ->
+                val ts = vm.parseEditedTime(timeText, editingAssignedTime)
+                if (timeText.isNotBlank() && ts == null) {
+                    android.widget.Toast.makeText(editorContext, "时间无效，请重新选择", android.widget.Toast.LENGTH_SHORT).show()
+                    return@confirm
+                }
                 if (editingId == null) vm.add(editingKind, text, ts) else vm.update(editingId!!, text, ts)
                 editorVisible = false
             },

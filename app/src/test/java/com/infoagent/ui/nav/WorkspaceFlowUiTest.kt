@@ -1,4 +1,6 @@
 package com.infoagent.ui.nav
+import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.performScrollToNode
 
 import android.app.Application
 import androidx.activity.ComponentActivity
@@ -158,6 +160,40 @@ class WorkspaceFlowUiTest {
         waitFor("今日手写备忘")
         compose.onNodeWithTag("today-inline-memos").assertDoesNotExist()
         compose.onNodeWithText("全部备忘").assertIsDisplayed()
+    }
+
+
+    @Test fun fullMemosShowsAndEditsDatedTaskFromPreviousCycleWithoutChangingDeadline() {
+        val db = InfoAgentDatabase.get(compose.activity.applicationContext)
+        val day = DayBoundary.today()
+        val tomorrow = DayBoundary.shift(day, 1)
+        val deadline = DayBoundary.dayRange(tomorrow)[0] + 12 * 60 * 60_000L + 34_000L
+        val previous = DayBoundary.shift(day, -1)
+        val label = "跨日合成任务"
+        val id = runBlocking {
+            db.memoDao().insert(MemoItemEntity(kind = "TEMP", text = label, sortOrder = 7, cycleDate = previous,
+                assignedTime = deadline, createdAt = 123, updatedAt = 123, origin = "AI"))
+        }
+        compose.setContent {
+            InfoAgentTheme(darkTheme = true) {
+                CompositionLocalProvider(LocalMemoEditorHost provides { _, editor ->
+                    Box(Modifier.fillMaxSize().zIndex(1f)) { editor() }
+                }) { AppNavHost(startRoute = "memos") }
+            }
+        }
+        compose.waitUntil(15_000) { compose.onAllNodes(hasScrollAction()).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText(label))
+        compose.onNodeWithText("跨日待办").assertIsDisplayed()
+        compose.onNodeWithText("$tomorrow 12:00", substring = true).assertIsDisplayed()
+        compose.onNodeWithText(label).assertIsDisplayed().performClick()
+        compose.onNodeWithTag("memo-draft").performTextReplacement("跨日合成任务改名")
+        compose.onNodeWithText("保存").performClick()
+        waitFor("跨日合成任务改名")
+        val saved = runBlocking { db.memoDao().byId(id)!! }
+        assertEquals(deadline, saved.assignedTime)
+        assertEquals(previous, saved.cycleDate)
+        assertEquals(123L, saved.createdAt)
+        assertEquals(7L, saved.sortOrder)
     }
 
 }
