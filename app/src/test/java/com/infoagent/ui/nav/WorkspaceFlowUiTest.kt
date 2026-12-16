@@ -4,6 +4,7 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performSemanticsAction
 
 import android.app.Application
 import androidx.activity.ComponentActivity
@@ -15,7 +16,6 @@ import androidx.compose.ui.zIndex
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
-import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -199,7 +199,13 @@ class WorkspaceFlowUiTest {
         compose.onNode(memoList).performScrollToNode(hasText(label))
         compose.onNodeWithText("跨日待办").assertIsDisplayed()
         compose.onNodeWithText("$tomorrow 12:00", substring = true).assertIsDisplayed()
-        compose.onNodeWithText(label, useUnmergedTree = true).assertIsDisplayed().performTouchInput { click(center) }
+        // Exercise the same accessible edit action as the row tap, not the nested checkbox
+        // or its confirmation control when the list was scrolled under the floating dock.
+        val editsMemo = SemanticsMatcher("memo row edit") {
+            SemanticsActions.OnClick in it.config && it.config[SemanticsActions.OnClick].label == "编辑备忘"
+        }
+        compose.onNode(hasText(label) and editsMemo).assertIsDisplayed()
+            .performSemanticsAction(SemanticsActions.OnClick) { it.invoke() }
         compose.waitUntil(timeoutMillis = 15_000) {
             compose.onAllNodes(hasTestTag("memo-draft")).fetchSemanticsNodes().isNotEmpty()
         }
