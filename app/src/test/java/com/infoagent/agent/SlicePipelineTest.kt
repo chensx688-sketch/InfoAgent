@@ -603,13 +603,14 @@ class SlicePipelineTest {
                 ts = now - 500, firstTs = now - 500, lastTs = now - 500, dedupKey = "assigned-other",
             ),
         )
-        suspend fun memo(title: String, origin: String) = db.memoDao().insert(
-            com.infoagent.data.db.MemoItemEntity(kind = "TEMP", text = title, origin = origin, cycleDate = "2026-11-04",
+        suspend fun memo(title: String, origin: String, kind: String = "TEMP") = db.memoDao().insert(
+            com.infoagent.data.db.MemoItemEntity(kind = kind, text = title, origin = origin, cycleDate = "2026-11-04",
                 sortOrder = 1, createdAt = now, updatedAt = now),
         )
         val unverified = memo("错误草稿：给老师交表", "AI")
         db.memoDao().insertSource(com.infoagent.data.db.MemoSourceEntity(unverified, message))
         memo("没有任何原话的旧 AI 草稿", "AI")
+        memo("改过分类但仍未确认的 AI 草稿", "AI", "STAGE")
         memo("用户手写的待办", "MANUAL")
         memo("用户确认过的待办", "AI_CONFIRMED")
         seed()
@@ -624,11 +625,34 @@ class SlicePipelineTest {
         assertTrue("小王，请你把实训表交给老师" !in client.lastUserPrompt)
         assertTrue("错误草稿：给老师交表" !in client.lastUserPrompt)
         assertTrue("没有任何原话的旧 AI 草稿" !in client.lastUserPrompt)
+        assertTrue("改过分类但仍未确认的 AI 草稿" !in client.lastUserPrompt)
         assertTrue("用户手写的待办" in client.lastUserPrompt)
         assertTrue("用户确认过的待办" in client.lastUserPrompt)
         val manual = pipe.generate("MANUAL", force = true, manual = true)
         assertTrue(manual.brief != null)
         assertTrue("错误草稿：给老师交表" in client.lastUserPrompt)
         assertTrue("没有任何原话的旧 AI 草稿" in client.lastUserPrompt)
+    }
+
+    @Test fun automaticIncrementPreservesOnlyIdsFromPriorGeneratedProse() = runBlocking {
+        db = InfoAgentDatabase.build(context, "brief-old-digest-no-prose.db")
+        seed()
+        val first = db.messageDao().messagesBetween(now - 1000 * 60, now).single()
+        val poisoned = "这段历史模型文字夹带了不应再次发送的群聊"
+        val client = FakeClient(payload.replace("下午三点开会", poisoned).replace(
+            "\"key_time\":\"15:00\"", "\"key_time\":\"15:00\",\"refs\":[${first.id}]"
+        ))
+        val pipe = pipeline(client)
+        assertEquals("OK", pipe.generateSlice("MORNING", force = true).state)
+        assertTrue(poisoned in db.briefSliceDao().latestOk("2026-11-04")?.payloadJson.orEmpty())
+        now += 60 * 60_000L
+        val fresh = "你能不能把新的实训报告发给我？"
+        MessageRepository(db).ingest(IncomingMessage("wechat", "同学", "同学", "同学", "IN", "text", fresh, now - 4000))
+        client.payload = payload
+        assertEquals("OK", pipe.generateSlice("AFTERNOON", force = true).state)
+        assertTrue(fresh in client.lastUserPrompt)
+        assertTrue("已覆盖的证据编号：${first.id}" in client.lastUserPrompt)
+        assertTrue(poisoned !in client.lastUserPrompt)
+        assertTrue(first.content !in client.lastUserPrompt)
     }
 }
