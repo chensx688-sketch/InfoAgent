@@ -18,7 +18,8 @@ import org.robolectric.annotation.SQLiteMode
 class HistoryBySourceTest {
     @Test fun scopedHistoryFiltersBeforePaginationAndKeepsPasteSeparate() = runBlocking {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
-        Room.inMemoryDatabaseBuilder(ctx, InfoAgentDatabase::class.java).allowMainThreadQueries().build().use { db ->
+        val db = Room.inMemoryDatabaseBuilder(ctx, InfoAgentDatabase::class.java).allowMainThreadQueries().build()
+        try {
             val d = db.messageDao()
             fun row(ts: Long, app: String, origin: String = "notification") = WechatMessageEntity(
                 peerId = "同名群", peerName = "同名群", sender = "成员-$app",
@@ -35,6 +36,8 @@ class HistoryBySourceTest {
             assertEquals(listOf("paste"), d.observeExactMessage(paste).first().map { it.source })
             assertEquals(mapOf(("wechat" to "notification") to 2, ("qq" to "notification") to 4,
                 ("wechat" to "paste") to 1), d.observeHistoryPreviews().first().associate { (it.appSource to it.origin) to it.count })
+        } finally {
+            db.close()
         }
     }
 
