@@ -2,62 +2,56 @@ package com.infoagent.island
 
 import android.app.Notification
 import android.app.NotificationManager
-import android.app.PendingIntent
 import android.content.Context
-import android.content.Intent
 import androidx.core.app.NotificationManagerCompat
 import androidx.test.core.app.ApplicationProvider
+import com.infoagent.data.db.InfoAgentDatabase
 import com.infoagent.remind.NotificationChannels
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
-/**
- * 复审 1.6：岛只装饰业务通知，notify 只调用 1 次（双通知回归）。
- * 不走数据库，直接验证「装饰 + 单次 notify」。
- */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
+@org.robolectric.annotation.SQLiteMode(org.robolectric.annotation.SQLiteMode.Mode.NATIVE)
 class NotificationSingleTest {
-
     private val app: Context get() = ApplicationProvider.getApplicationContext()
 
-    @Test
-    fun `装饰后只发一条 且复用业务渠道`() {
-        val pi = PendingIntent.getActivity(
-            app,
-            1,
-            Intent(app, com.infoagent.MainActivity::class.java),
-            PendingIntent.FLAG_IMMUTABLE,
-        )
-        val builder = Notification.Builder(app, NotificationChannels.KEY_TIME)
-            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-            .setContentTitle("⏰ 09:00")
-            .setContentText("喝水")
-            .setContentIntent(pi)
-
-        IslandRouter.decorate(
-            app,
-            builder,
-            IslandPayload(key = "reminder-4242", title = "⏰ 09:00", content = "喝水", progress = 30),
-        )
-        NotificationManagerCompat.from(app).notify(4242, builder.build())
-
+    @Test fun formerIslandPreferenceDoesNotDecorateOrDuplicateBusinessNotifications() = runBlocking {
+        val prefs = app.getSharedPreferences("ui_state", Context.MODE_PRIVATE)
+        assertTrue(prefs.edit().putBoolean("island_enabled", true).commit())
+        val db = InfoAgentDatabase.get(app)
+        NotificationChannels.ensure(app)
+        val factory = NotificationFactory(app, db.scheduleDao())
+        val (id, reminder) = factory.buildReminder(4242L, "喝水", "09:00")
+        assertEquals(id, factory.buildReminder(4242L, "喝水", "09:00").first)
+        NotificationManagerCompat.from(app).notify(id, reminder.build())
         val shadow = shadowOf(app.getSystemService(NotificationManager::class.java))
-        assertEquals("一次提醒只应有一条通知", 1, shadow.size())
+        assertEquals(1, shadow.size())
         val posted = shadow.allNotifications.single()
-        assertEquals("key_time_reminder", posted.channelId)
-        assertNotNull("通知必须带有可点击内容意图", posted.contentIntent)
-
-        // P0-1 回归：业务通知不能被设置超时自动消失
-        assertEquals("提醒类通知不得设置 timeoutAfter", 0L, timeoutAfterOf(posted))
+        assertEquals(NotificationChannels.KEY_TIME, posted.channelId)
+        assertEquals(0L, timeoutAfterOf(posted))
+        val reminderIntent = shadowOf(requireNotNull(posted.contentIntent)).savedIntent
+        assertEquals("memo", reminderIntent.getStringExtra("open"))
+        assertEquals(4242L, reminderIntent.getLongExtra("entity_id", -1L))
+        val (_, builder) = factory.buildBriefing(18L, "2026-12-16", "待办摘要", "正文", false)
+        val brief = builder.build()
+        val briefIntent = shadowOf(requireNotNull(brief.contentIntent)).savedIntent
+        assertEquals("agent", briefIntent.getStringExtra("open"))
+        assertEquals(18L, briefIntent.getLongExtra("entity_id", -1L))
+        assertEquals("2026-12-16", briefIntent.getStringExtra("biz_date"))
+        val memo = factory.buildAutoMemo(17L, 1, "实训").second.build()
+        assertEquals(NotificationChannels.AUTO_MEMO, memo.channelId)
+        for (n in listOf(posted, brief, memo)) {
+            assertTrue(n.extras.keySet().none { it.startsWith("miui.") || it.contains("oplus") })
+        }
+        assertTrue("Retired preference remains available for rollback", prefs.getBoolean("island_enabled", false))
     }
 
-    /** Notification.timeoutAfter 不是稳定公开 API，用反射读字段 */
     private fun timeoutAfterOf(n: Notification): Long = runCatching {
         val f = Notification::class.java.getDeclaredField("timeoutAfter").apply { isAccessible = true }
         f.getLong(n)

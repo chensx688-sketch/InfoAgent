@@ -20,10 +20,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
-import androidx.lifecycle.lifecycleScope
 import com.infoagent.ui.theme.InfoAgentTheme
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
@@ -93,26 +90,6 @@ class MainActivity : ComponentActivity() {
         )
         startRouteState.value = routeOf(intent)
         deepLinkState.value = deepLinkOf(intent)
-        // 联调入口（仅 DEBUG）：发一条带岛装饰的通知，验证不会出现第二条
-        if (com.infoagent.BuildConfig.DEBUG && intent?.getBooleanExtra("island_test", false) == true) {
-            lifecycleScope.launch(Dispatchers.IO) {
-                val db = com.infoagent.data.db.InfoAgentDatabase.get(applicationContext)
-                val factory = com.infoagent.island.NotificationFactory(applicationContext, db.scheduleDao())
-                val (id, builder) = factory.buildReminder(0L, "系统岛测试：由系统通知展示", "测试")
-                com.infoagent.island.IslandRouter.decorate(
-                    applicationContext,
-                    builder,
-                    com.infoagent.island.IslandPayload(
-                        key = "island-test",
-                        title = "☀ 信息小agent",
-                        content = "系统岛测试：由系统通知展示",
-                        progress = 40,
-                        deepLink = com.infoagent.island.IslandIntents.openApp(applicationContext, "agent"),
-                    ),
-                )
-                com.infoagent.island.NotificationPoster.notify(applicationContext, id, builder)
-            }
-        }
         setContent {
             val themeMode by com.infoagent.ui.theme.ThemeMode.mode.collectAsState()
             val dark = when (themeMode) {

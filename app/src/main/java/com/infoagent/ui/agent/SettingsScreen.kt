@@ -318,51 +318,6 @@ private fun SettingsTab(
         CaptureScopeSection(context = context)
         }
 
-        if (show("capture")) {
-        Spacer(Modifier.height(16.dp))
-        Text("系统岛提示", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-        Text(
-            "只发系统通知：Android 16 会尝试 Live Updates（状态栏胶囊/进度条），" +
-                "是否显示成岛由系统决定；不会再画悬浮窗贴图。",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        val islandPrefs = context.getSharedPreferences("ui_state", android.content.Context.MODE_PRIVATE)
-        var islandOn by remember { mutableStateOf(islandPrefs.getBoolean("island_enabled", false)) }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            LiquidSwitch(label = "岛装饰", checked = islandOn, onCheckedChange = { on ->
-                islandOn = on
-                scope.launch {
-                    runCatching { com.infoagent.data.settings.SettingsRepository(context.applicationContext).setIslandEnabled(on) }
-                }
-            })
-            Spacer(Modifier.width(8.dp))
-            Text(if (islandOn) "已开启岛装饰（澎湃可能显示为浮窗）" else "未开启：只发普通通知", style = MaterialTheme.typography.bodySmall)
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            LiquidTextButton(onClick = {
-                scope.launch {
-                    // 装饰一条真实通知再发：验证「只 +1 条」且岛能力生效
-                    val db = com.infoagent.data.db.InfoAgentDatabase.get(context.applicationContext)
-                    val factory = com.infoagent.island.NotificationFactory(context.applicationContext, db.scheduleDao())
-                    val (id, builder) = factory.buildReminder(0L, "系统岛测试：由系统通知展示", "测试")
-                    com.infoagent.island.IslandRouter.decorate(
-                        context.applicationContext,
-                        builder,
-                        com.infoagent.island.IslandPayload(
-                            key = "island-test",
-                            title = "☀ 信息小agent",
-                            content = "系统岛测试：由系统通知展示",
-                            progress = 40,
-                            deepLink = com.infoagent.island.IslandIntents.openApp(context, "agent"),
-                        ),
-                    )
-                    com.infoagent.island.NotificationPoster.notify(context.applicationContext, id, builder)
-                }
-            }) { Text("测试系统岛") }
-        }
-        }
-
         if (show("brief")) {
         Spacer(Modifier.height(16.dp))
         Text("简报时间", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)

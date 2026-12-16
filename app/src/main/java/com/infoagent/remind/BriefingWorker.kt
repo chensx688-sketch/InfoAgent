@@ -153,12 +153,6 @@ class BriefingWorker(context: Context, params: WorkerParameters) : CoroutineWork
                         headline = if (late) "补发·原定 " + clockText(expectedAt, zone) + "｜" + headline else headline,
                         body = Prompts.briefToPlainText(brief), stale = false,
                     )
-                    val windowLabel = claim.snapshot.slots.first { it.window == window }.label + "简报"
-                    com.infoagent.island.IslandRouter.decorate(applicationContext, builder,
-                        com.infoagent.island.IslandPayload(
-                            key = "brief-" + run.sliceId, title = "☀ " + windowLabel, content = headline,
-                            deepLink = com.infoagent.island.IslandIntents.openApp(applicationContext, "agent"),
-                        ))
                     NotificationManagerCompat.from(applicationContext).notify(notificationId, builder.build())
                 }
             } catch (e: SecurityException) {

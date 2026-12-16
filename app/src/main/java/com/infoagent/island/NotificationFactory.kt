@@ -12,7 +12,7 @@ import com.infoagent.remind.NotificationChannels
 
 /**
  * 通知工厂（§9）：统一出口 + 持久 notification_id。
- * 只构建 builder，不再自己发通知；岛装饰由调用方经 IslandRouter.decorate 完成（避免双通知）。
+ * 只构建标准 Android 通知。调用方负责通过实际业务渠道发送一次。
  */
 class NotificationFactory(
     private val context: Context,

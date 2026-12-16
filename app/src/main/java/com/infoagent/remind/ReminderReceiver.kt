@@ -50,13 +50,6 @@ internal suspend fun deliverReminder(app: Context, id: Long) {
         val time = java.time.Instant.ofEpochMilli(reminder.fireAt)
             .atZone(java.time.ZoneId.systemDefault()).toLocalTime().toString().take(5)
         val (notificationId, builder) = NotificationFactory(app, dao).buildReminder(id, title, time)
-        com.infoagent.island.IslandRouter.decorate(
-            app, builder,
-            com.infoagent.island.IslandPayload(
-                key = "reminder-$id", title = "提醒", content = title,
-                deepLink = com.infoagent.island.IslandIntents.openApp(app, "memo"),
-            ),
-        )
         manager.notify(notificationId, builder.build())
     } catch (e: Exception) {
         dao.releaseReminder(id, now)
