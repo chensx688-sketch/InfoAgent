@@ -32,6 +32,8 @@ class ScheduledBriefHealthUiTest {
             alert = BriefAlertSetting.ChannelBlocked,
             capture = BriefCaptureSetting.NotConnected,
             backgroundRestricted = true,
+            memoAlert = MemoAlertSetting.Permitted,
+            memoExactAllowed = false,
         )
         val expanded = mutableStateOf(false)
         var refreshes = 0
@@ -49,6 +51,9 @@ class ScheduledBriefHealthUiTest {
         compose.onNodeWithText("系统后台：当前限制此应用").assertExists()
         compose.onNodeWithText("消息采集：已有通知使用权，当前未连接").assertExists()
         compose.onNodeWithText("简报通知：此类别已关闭", substring = true).assertExists()
+        compose.onNodeWithText("备忘通知：系统允许").assertExists()
+        compose.onNodeWithText("备忘精确提醒：未授权，提醒可能延后").assertExists()
+        compose.onNodeWithText("要检查采集连接", substring = true).assertExists()
         compose.onNodeWithText("刷新状态").performClick()
         assertEquals(1, refreshes)
     }

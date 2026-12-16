@@ -22,12 +22,12 @@ import com.infoagent.remind.BriefDurablePlanStore
 import com.infoagent.remind.BriefDurablePlanStore.HealthPhase
 import com.infoagent.remind.BriefingScheduler
 import com.infoagent.remind.NotificationChannels
+import com.infoagent.remind.ReminderScheduler
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -75,6 +75,13 @@ internal enum class BriefAlertSetting(val label: String) {
     Unknown("简报通知：未确认此类别状态"),
 }
 
+internal enum class MemoAlertSetting(val label: String) {
+    Permitted("备忘通知：系统允许"),
+    Disabled("备忘通知：系统已关闭"),
+    ChannelBlocked("备忘通知：关键时间提醒类别已关闭"),
+    Unknown("备忘通知：未确认关键时间提醒类别状态"),
+}
+
 internal enum class BriefCaptureSetting(val label: String) {
     Denied("消息采集：未开启通知使用权"),
     NotConnected("消息采集：已有通知使用权，当前未连接"),
@@ -86,6 +93,8 @@ internal data class BriefHealthUi(
     val recent: List<BriefHealthEntry> = emptyList(),
     val alert: BriefAlertSetting = BriefAlertSetting.Unknown,
     val capture: BriefCaptureSetting? = null,
+    val memoAlert: MemoAlertSetting? = null,
+    val memoExactAllowed: Boolean? = null,
     val backgroundRestricted: Boolean? = null,
     val loadFailed: Boolean = false,
 )
@@ -140,6 +149,13 @@ internal fun BriefHealthCard(
                     }
                     Text(it.alert.label, style = MaterialTheme.typography.bodySmall)
                     it.capture?.let { capture -> Text(capture.label, style = MaterialTheme.typography.bodySmall) }
+                    it.memoAlert?.let { memo -> Text(memo.label, style = MaterialTheme.typography.bodySmall) }
+                    it.memoExactAllowed?.let { exact ->
+                        Text(
+                            if (exact) "备忘精确提醒：系统允许" else "备忘精确提醒：未授权，提醒可能延后",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
                     it.backgroundRestricted?.let { restricted ->
                         Text(
                             if (restricted) "系统后台：当前限制此应用" else "系统后台：未报告显式限制",
@@ -150,6 +166,17 @@ internal fun BriefHealthCard(
                 Text(
                     "计划时间不是系统保证；省电或强行停止后，系统可能推迟或阻止启动。单凭本机记录不能确认原因。",
                     style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
+                )
+                Text(
+                    when {
+                        health?.recent?.any { it.phase == BriefHealthPhase.SetupNeeded } == true ->
+                            "需要配置时，返回设置首页打开「模型」。"
+                        health?.capture == BriefCaptureSetting.NotConnected || health?.capture == BriefCaptureSetting.Denied ->
+                            "要检查采集连接，返回设置首页打开「消息采集」。"
+                        health?.memoExactAllowed == false -> "可在本页下方「备忘提醒」查看系统权限。"
+                        else -> "改过时间后，先点本页「保存并重排」，再刷新核对记录。"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
                 )
                 LiquidTextButton(onClick = onRefresh) { Text("刷新状态") }
             }
@@ -164,12 +191,9 @@ internal fun ScheduledBriefHealthSection(context: Context, configurationChanged:
     var refresh by remember { mutableIntStateOf(0) }
     var health by remember { mutableStateOf<BriefHealthUi?>(null) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(context, lifecycle, configurationChanged, refresh, expanded) {
+    LaunchedEffect(context, lifecycle, configurationChanged, refresh) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            do {
-                health = readBriefHealth(context)
-                if (expanded) delay(15_000L)
-            } while (expanded)
+            health = readBriefHealth(context)
         }
     }
     BriefHealthCard(health, expanded, { expanded = !expanded }, { ++refresh })
@@ -178,7 +202,9 @@ internal fun ScheduledBriefHealthSection(context: Context, configurationChanged:
 private suspend fun readBriefHealth(context: Context): BriefHealthUi {
     // Read current settings and platform facts without touching any capture/work/notification action.
     val allowed = NotificationManagerCompat.from(context).areNotificationsEnabled()
-    val channel = context.getSystemService(NotificationManager::class.java)?.getNotificationChannel(NotificationChannels.BRIEFING)
+    val manager = context.getSystemService(NotificationManager::class.java)
+    val channel = manager?.getNotificationChannel(NotificationChannels.BRIEFING)
+    val memoChannel = manager?.getNotificationChannel(NotificationChannels.KEY_TIME)
     val alert = when {
         !allowed -> BriefAlertSetting.Disabled
         channel == null -> BriefAlertSetting.Unknown
@@ -191,7 +217,19 @@ private suspend fun readBriefHealth(context: Context): BriefHealthUi {
         else -> BriefCaptureSetting.NotConnected
     }
     val restricted = if (Build.VERSION.SDK_INT >= 28) context.getSystemService(ActivityManager::class.java)?.isBackgroundRestricted else null
-    val basic = BriefHealthUi(alert = alert, capture = capture, backgroundRestricted = restricted)
+    val memoAlert = when {
+        !allowed -> MemoAlertSetting.Disabled
+        memoChannel == null -> MemoAlertSetting.Unknown
+        memoChannel.importance == NotificationManager.IMPORTANCE_NONE -> MemoAlertSetting.ChannelBlocked
+        else -> MemoAlertSetting.Permitted
+    }
+    val basic = BriefHealthUi(
+        alert = alert,
+        memoAlert = memoAlert,
+        memoExactAllowed = ReminderScheduler.hasExactAlarmPermission(context),
+        capture = capture,
+        backgroundRestricted = restricted,
+    )
     return try {
         withContext(Dispatchers.IO) {
             val now = System.currentTimeMillis()
