@@ -148,9 +148,12 @@ class WorkspaceFlowUiTest {
         compose.onNodeWithTag("today-inline-memos").assertIsDisplayed()
         compose.onNode(hasText("今日") and hasClickAction()).assertIsSelected()
         compose.onNodeWithText("已写入的 AI 备忘").assertIsDisplayed()
-        val saved = runBlocking { db.memoDao().list(day, "TEMP") }
-        assertEquals(listOf("AI", "MANUAL"), saved.map { it.origin })
-        assertEquals(todayCutoff + 60_000, saved.first().assignedTime)
+        // Other real-host tests may leave rows in this Robolectric singleton; validate only
+        // the two unique fixtures while still reading the same production Room DAO.
+        val saved = runBlocking { db.memoDao().list(day, "TEMP").associateBy { it.text } }
+        assertEquals("AI", saved.getValue("已写入的 AI 备忘").origin)
+        assertEquals("MANUAL", saved.getValue("今日手写备忘").origin)
+        assertEquals(todayCutoff + 60_000, saved.getValue("已写入的 AI 备忘").assignedTime)
         compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
         waitFor("今日手写备忘")
         compose.onNodeWithTag("today-inline-memos").assertDoesNotExist()
