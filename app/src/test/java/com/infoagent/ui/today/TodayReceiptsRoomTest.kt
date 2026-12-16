@@ -48,7 +48,7 @@ class TodayReceiptsRoomTest {
             }
             val low = add("实训群", "刚在食堂遇到一个熟人")
             val weak = add("实训群", "随便聊聊上次考试")
-            val strong = add("实训群", "请在明天17:00前提交实训报告")
+            val strong = add("实训群", "@所有人 请在明天17:00前提交实训报告")
             val direct = add("同学", "请在今天18:00前回复是否参加实训", group = false)
             val mentioned = add("实训群", "[有人@我] 请在明天17:30前回复是否参加实训")
             val fakeMention = add("实训群", "有人说[有人@我]请在明天17:30前回复是否参加实训")
