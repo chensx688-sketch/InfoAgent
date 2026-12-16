@@ -37,8 +37,8 @@ interface MessageDao {
     @Query("SELECT * FROM wechat_message WHERE id = :id LIMIT 1")
     suspend fun findById(id: Long): WechatMessageEntity?
 
-    // 重复通知：只刷新 last_ts（D06，不新增）
-    @Query("UPDATE wechat_message SET last_ts = :ts WHERE dedup_key = :key")
+    // 重复通知：只推进 last_ts（D06，不新增）；乱序重放不能回拨。
+    @Query("UPDATE wechat_message SET last_ts = MAX(last_ts, :ts) WHERE dedup_key = :key")
     suspend fun touchLastTs(key: String, ts: Long)
 
     @Query("UPDATE wechat_message SET recalled = :recalled WHERE id = :id")
@@ -49,6 +49,16 @@ interface MessageDao {
 
     @Query("UPDATE wechat_message SET archived = 1 WHERE id = :id")
     suspend fun markArchived(id: Long)
+
+    @Query("UPDATE wechat_message SET archived = 0 WHERE id = :id")
+    suspend fun undoArchive(id: Long)
+
+    @Query(
+        "SELECT m.* FROM wechat_message m WHERE m.ts >= :since AND m.ts < :until " +
+            "AND NOT EXISTS (SELECT 1 FROM conversation c WHERE c.peer_id = m.peer_id AND c.muted = 1) " +
+            "ORDER BY m.ts DESC, m.id DESC",
+    )
+    fun observeInbox(since: Long, until: Long): Flow<List<WechatMessageEntity>>
 
     /**
      * 会话消息分页：**取最新 N 条**（limit 从 300 递增到 3000），再按时间升序返回。
@@ -75,6 +85,18 @@ interface MessageDao {
     /** 自动整理的水位查询：按**消息 id** 推进（A3），不要与按时间的 messagesSince 混用 */
     @Query("SELECT * FROM wechat_message WHERE id > :afterId ORDER BY id ASC LIMIT :limit")
     suspend fun messagesAfterId(afterId: Long, limit: Int): List<WechatMessageEntity>
+
+    // Do not advance the watermark across a deferred row, even if a later ID has an older timestamp.
+    @Query("""
+        SELECT * FROM wechat_message
+        WHERE id > :afterId AND ts <= :upperTs
+          AND id <= COALESCE(
+            (SELECT MIN(id) - 1 FROM wechat_message WHERE id > :afterId AND ts > :upperTs),
+            9223372036854775807
+          )
+        ORDER BY id ASC LIMIT :limit
+    """)
+    suspend fun messagesAfterIdThroughHistoricalWindow(afterId: Long, upperTs: Long, limit: Int): List<WechatMessageEntity>
 
     @Query("SELECT MAX(id) FROM wechat_message")
     suspend fun maxMessageId(): Long?
@@ -108,6 +130,12 @@ interface MessageDao {
     /** C10：中文单字/跨词命中不了 FTS(bigram) 时的 LIKE 兜底 */
     @Query("SELECT * FROM wechat_message WHERE content LIKE '%' || :q || '%' ORDER BY ts DESC LIMIT :limit")
     suspend fun searchLike(q: String, limit: Int): List<WechatMessageEntity>
+
+    @Query(
+        "SELECT * FROM wechat_message WHERE app_source = :appSource AND content LIKE '%' || :q || '%' " +
+            "ORDER BY ts DESC LIMIT :limit",
+    )
+    suspend fun searchLikeByApp(q: String, appSource: String, limit: Int): List<WechatMessageEntity>
 
     data class PeerCount(
         @androidx.room.ColumnInfo(name = "peerId") val peerId: String,
@@ -175,17 +203,18 @@ interface MessageDao {
      * 只取这一段时间窗，避免把整段长会话读进内存。
      */
     @Query(
-        "SELECT * FROM wechat_message WHERE peer_id = :peerId AND ts BETWEEN :from AND :to " +
-            "ORDER BY ts ASC LIMIT 80",
+        "SELECT * FROM wechat_message WHERE peer_id = :peerId AND app_source = :appSource AND source = :origin " +
+            "AND :appSource IN ('wechat','qq') AND :origin IN ('notification','paste') " +
+            "AND ts BETWEEN :from AND :to ORDER BY ts ASC, id ASC LIMIT 80",
     )
-    suspend fun aroundPeer(peerId: String, from: Long, to: Long): List<WechatMessageEntity>
+    suspend fun aroundPeer(peerId: String, appSource: String, origin: String, from: Long, to: Long): List<WechatMessageEntity>
 
-    // 撤回匹配候选（§8.8：同会话、同 sender、方向 IN、时间窗 2 分钟）
+    // 撤回匹配候选（§8.8：先限定应用和会话，再按发送者、时间窗取最近候选）
     @Query(
-        "SELECT * FROM wechat_message WHERE peer_id = :peerId AND sender = :sender AND direction = 'IN' " +
+        "SELECT * FROM wechat_message WHERE app_source = :appSource AND peer_id = :peerId AND sender = :sender AND direction = 'IN' " +
             "AND ts BETWEEN :from AND :to AND recalled = 0 ORDER BY ts DESC LIMIT 3"
     )
-    suspend fun withdrawCandidates(peerId: String, sender: String, from: Long, to: Long): List<WechatMessageEntity>
+    suspend fun withdrawCandidates(appSource: String, peerId: String, sender: String, from: Long, to: Long): List<WechatMessageEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertConversation(conversation: ConversationEntity)
@@ -194,7 +223,12 @@ interface MessageDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertConversationIgnore(conversation: ConversationEntity): Long
 
-    @Query("UPDATE conversation SET name = :name, is_group = :isGroup, last_ts = :lastTs WHERE peer_id = :peerId")
+    // 接受晚到的历史记录，但名称与排序时间以最新收到的消息为准。
+    @Query(
+        "UPDATE conversation SET name = CASE WHEN last_ts IS NULL OR :lastTs >= last_ts THEN :name ELSE name END, " +
+            "is_group = :isGroup, last_ts = CASE WHEN last_ts IS NULL OR :lastTs > last_ts THEN :lastTs ELSE last_ts END " +
+            "WHERE peer_id = :peerId"
+    )
     suspend fun updateConversationFromMessage(peerId: String, name: String, isGroup: Long, lastTs: Long)
 
     /** B2：历史发送者（sender 列，过滤掉等于会话名的） */
@@ -208,7 +242,7 @@ interface MessageDao {
     @Query("UPDATE wechat_message SET sender = :peerName WHERE peer_id = :peerId")
     suspend fun resetSenders(peerId: String, peerName: String)
 
-    @Query("UPDATE conversation SET last_ts = :ts WHERE peer_id = :peerId")
+    @Query("UPDATE conversation SET last_ts = CASE WHEN last_ts IS NULL OR :ts > last_ts THEN :ts ELSE last_ts END WHERE peer_id = :peerId")
     suspend fun touchConversation(peerId: String, ts: Long)
 
     @Query("UPDATE conversation SET priority = :priority WHERE peer_id = :peerId")
@@ -235,11 +269,26 @@ interface MessageDao {
     @Query("SELECT value FROM watch_rule WHERE rule_type = 'PEER' AND action = 'FOCUS'")
     suspend fun focusPeers(): List<String>
 
+    @Query("SELECT value FROM watch_rule WHERE rule_type = 'PEER' AND action = 'FOCUS'")
+    fun observeFocusPeers(): Flow<List<String>>
+
+    @Query("SELECT peer_id FROM conversation WHERE priority = 1")
+    suspend fun priorityPeerIds(): List<String>
+
+    @Query("SELECT value FROM watch_rule WHERE rule_type = 'PEER' AND action = 'IGNORE'")
+    suspend fun ignoredPeerIds(): List<String>
+
+    @Query("SELECT value FROM watch_rule WHERE rule_type = 'PEER' AND action = 'IGNORE'")
+    fun observeIgnoredPeers(): Flow<List<String>>
+
+    @Query("SELECT peer_id FROM conversation WHERE is_group = 1")
+    suspend fun groupPeerIds(): List<String>
+
     /** R5：关注会话真正落库（此前 watch_rule 只有读没有写） */
     @Insert
     suspend fun insertWatchRule(rule: WatchRuleEntity): Long
 
-    @Query("DELETE FROM watch_rule WHERE rule_type = 'PEER' AND value = :peerId")
+    @Query("DELETE FROM watch_rule WHERE rule_type = 'PEER' AND action = 'FOCUS' AND value = :peerId")
     suspend fun clearFocus(peerId: String)
 
     @Query("SELECT * FROM attach_item WHERE msg_id = :msgId")
@@ -253,16 +302,18 @@ interface MessageDao {
     @Query("SELECT peer_id FROM conversation WHERE pinned = 1")
     suspend fun pinnedPeers(): List<String>
 
-    // 搜索命中点的前后各一条：只显示命中那一句看不出「当时在聊什么」
+    // 搜索命中的前后文须有同样的来源；旧 peer_id 不能单独认定是同一会话。
     @Query(
-        "SELECT * FROM wechat_message WHERE peer_id = :peerId " +
+        "SELECT * FROM wechat_message WHERE peer_id = :peerId AND app_source = :appSource AND source = :origin " +
+            "AND :appSource IN ('wechat','qq') AND :origin IN ('notification','paste') " +
             "AND (ts < :ts OR (ts = :ts AND id < :id)) ORDER BY ts DESC, id DESC LIMIT 1",
     )
-    suspend fun messageBefore(peerId: String, ts: Long, id: Long): WechatMessageEntity?
+    suspend fun messageBefore(peerId: String, appSource: String, origin: String, ts: Long, id: Long): WechatMessageEntity?
 
     @Query(
-        "SELECT * FROM wechat_message WHERE peer_id = :peerId " +
+        "SELECT * FROM wechat_message WHERE peer_id = :peerId AND app_source = :appSource AND source = :origin " +
+            "AND :appSource IN ('wechat','qq') AND :origin IN ('notification','paste') " +
             "AND (ts > :ts OR (ts = :ts AND id > :id)) ORDER BY ts ASC, id ASC LIMIT 1",
     )
-    suspend fun messageAfter(peerId: String, ts: Long, id: Long): WechatMessageEntity?
+    suspend fun messageAfter(peerId: String, appSource: String, origin: String, ts: Long, id: Long): WechatMessageEntity?
 }

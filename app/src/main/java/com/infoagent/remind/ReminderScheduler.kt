@@ -41,21 +41,65 @@ object ReminderScheduler {
         replace(context, memoId, memo?.text.orEmpty(), memo?.assignedTime?.takeIf { memo.done == 0L })
     }
 
+    /** Explicit UI action. True confirms durable consent and a matching persisted reminder, not OS delivery. */
+    suspend fun confirmAiReminder(context: Context, memoId: Long): Boolean = mutation.withLock {
+        val db = InfoAgentDatabase.get(context)
+        val (prior, next) = persistAiConfirmation(db, memoId, System.currentTimeMillis())
+            ?: return@withLock false
+        if (prior != null && prior.id != next.id) disarm(context, prior)
+        runCatching { arm(context, next.id, next.fireAt) }
+        db.scheduleDao().reminderOfMemo(memoId)?.let {
+            it.id == next.id && it.fireAt == next.fireAt && it.fired == 0L &&
+                db.memoDao().byId(memoId)?.let { memo ->
+                    memo.origin == "AI_CONFIRMED" && memo.assignedTime == next.fireAt && memo.done == 0L
+                } == true
+        } == true
+    }
+
+    internal suspend fun persistAiConfirmation(
+        db: InfoAgentDatabase, memoId: Long, now: Long,
+    ): Pair<ReminderEntity?, ReminderEntity>? = db.withTransaction {
+        val memos = db.memoDao()
+        val memo = memos.byId(memoId) ?: return@withTransaction null
+        val fireAt = memo.assignedTime?.takeIf { it > now } ?: return@withTransaction null
+        if (memo.done != 0L || memo.origin !in setOf("AI", "AI_CONFIRMED")) return@withTransaction null
+        if (memo.origin == "AI" && memos.confirmAiReminder(memoId, fireAt, now) != 1) {
+            return@withTransaction null
+        }
+        val dao = db.scheduleDao()
+        val old = dao.reminderOfMemo(memoId)
+        if (old?.fireAt == fireAt && old.fired == 0L) return@withTransaction old to old
+        dao.deleteRemindersOfMemo(memoId)
+        val next = ReminderEntity(kind = "MEMO", memoId = memoId, title = memo.text, fireAt = fireAt)
+        old to next.copy(id = dao.insertReminder(next))
+    }
+
+    private fun disarm(context: Context, reminder: ReminderEntity) {
+        runCatching { context.getSystemService(AlarmManager::class.java)?.cancel(alarmIntent(context, reminder.id)) }
+        runCatching { WorkManager.getInstance(context).cancelUniqueWork("reminder_" + reminder.id) }
+    }
+
     private suspend fun replace(context: Context, memoId: Long, title: String, fireAt: Long?): Long? {
         val db = InfoAgentDatabase.get(context)
         val dao = db.scheduleDao()
         val (prior, next) = db.withTransaction {
             val old = dao.reminderOfMemo(memoId)
+            val memo = db.memoDao().byId(memoId)
+            if (fireAt != null && memo?.origin == "AI") {
+                // Existing matching legacy alarm may survive; a deadline is not new consent.
+                if (memo.done == 0L && memo.assignedTime == fireAt && old?.fireAt == fireAt && old.fired == 0L) {
+                    return@withTransaction null to old.id
+                }
+                dao.deleteRemindersOfMemo(memoId)
+                return@withTransaction old to null
+            }
             dao.deleteRemindersOfMemo(memoId)
             val id = fireAt?.takeIf { it > System.currentTimeMillis() }?.let {
                 dao.insertReminder(ReminderEntity(kind = "MEMO", memoId = memoId, title = title, fireAt = it))
             }
             old to id
         }
-        prior?.let {
-            runCatching { context.getSystemService(AlarmManager::class.java)?.cancel(alarmIntent(context, it.id)) }
-            runCatching { WorkManager.getInstance(context).cancelUniqueWork("reminder_" + it.id) }
-        }
+        prior?.let { disarm(context, it) }
         if (next != null && fireAt != null) arm(context, next, fireAt)
         return next
     }
@@ -68,9 +112,15 @@ object ReminderScheduler {
 
     suspend fun rescheduleAll(context: Context) {
         syncMissing(context)
-        val dao = InfoAgentDatabase.get(context).scheduleDao()
+        val db = InfoAgentDatabase.get(context)
+        val dao = db.scheduleDao()
         val now = System.currentTimeMillis()
-        dao.pendingReminders(now).forEach { arm(context, it.id, it.fireAt) }
+        dao.pendingReminders(now).forEach {
+            val memo = it.memoId?.let { id -> db.memoDao().byId(id) }
+            if (memo?.origin != "AI" || (memo.done == 0L && memo.assignedTime == it.fireAt)) {
+                arm(context, it.id, it.fireAt)
+            }
+        }
         dao.dueReminders(now).forEach {
             // 重启只补发最近错过的提醒，不在开机时轰炸用户。
             if (now - it.fireAt <= TimeUnit.MINUTES.toMillis(30)) {

@@ -20,6 +20,7 @@ data class IncomingMessage(
     val isGroup: Boolean = false,
     /** 结构化消息的去重盐（如 #0/#1），让同分钟同内容的多条消息各自保留 */
     val dedupSalt: String = "",
+    val source: String = "notification",
 )
 
 sealed interface IngestResult {
@@ -70,7 +71,7 @@ class MessageRepository(private val db: InfoAgentDatabase) {
                 ts = msg.ts,
                 firstTs = msg.ts,
                 lastTs = msg.ts,
-                source = "notification",
+                source = msg.source,
                 appSource = msg.appSource,
                 dedupKey = dedupKey,
             ),
@@ -93,48 +94,52 @@ class MessageRepository(private val db: InfoAgentDatabase) {
     }
 
     /** 删除消息：先入回收站（B1 接线），再物理删除主表与 FTS */
-    suspend fun deleteMessage(message: WechatMessageEntity) = db.withTransaction {
-        runCatching {
-            com.infoagent.data.export.RecycleController(db).softDelete(
-                "wechat_message",
-                org.json.JSONObject()
-                    .put("peer_id", message.peerId)
-                    .put("peer_name", message.peerName)
-                    .put("sender", message.sender)
-                    .put("direction", message.direction)
-                    .put("msg_type", message.msgType)
-                    .put("content", message.content)
-                    .put("ts", message.ts)
-                    .put("first_ts", message.firstTs)
-                    .put("last_ts", message.lastTs)
-                    .put("source", message.source)
-                    .put("app_source", message.appSource)
-                    .put("dedup_key", message.dedupKey)
-                    .put("recalled", message.recalled)
-                    .put("archived", message.archived)
-                    .put("flagged", message.flagged),
-            )
-        }
-        dao.deleteById(message.id)
-        db.ftsStore.deleteRow(db.openHelper.writableDatabase, message.id)
-    }
+    suspend fun deleteMessage(message: WechatMessageEntity) = deleteMessage(message.id)
 
-    /** 兼容旧调用（按 id 查不到就不写回收站） */
-    suspend fun deleteMessage(id: Long) {
-        val message = dao.findById(id) ?: return
-        deleteMessage(message)
+    suspend fun deleteMessage(id: Long): Boolean = db.withTransaction {
+        val message = dao.findById(id) ?: return@withTransaction false
+        val attachments = org.json.JSONArray()
+        dao.attachesOf(id).forEach { a ->
+            attachments.put(org.json.JSONObject().put("id", a.id).put("type", a.type)
+                .put("content", a.content ?: org.json.JSONObject.NULL).put("ts", a.ts))
+        }
+        com.infoagent.data.export.RecycleController(db).softDelete(
+            "wechat_message",
+            org.json.JSONObject()
+                .put("id", message.id)
+                .put("attachments", attachments)
+                .put("peer_id", message.peerId)
+                .put("peer_name", message.peerName)
+                .put("sender", message.sender)
+                .put("direction", message.direction)
+                .put("msg_type", message.msgType)
+                .put("content", message.content)
+                .put("ts", message.ts)
+                .put("first_ts", message.firstTs)
+                .put("last_ts", message.lastTs)
+                .put("source", message.source)
+                .put("app_source", message.appSource)
+                .put("dedup_key", message.dedupKey)
+                .put("recalled", message.recalled)
+                .put("archived", message.archived)
+                .put("flagged", message.flagged),
+        )
+        dao.deleteById(id)
+        db.ftsStore.deleteRow(db.openHelper.writableDatabase, id)
+        true
     }
 
     suspend fun markRecalled(id: Long, recalled: Long = 1) = dao.updateRecalled(id, recalled)
 
-    suspend fun search(query: String, limit: Int = 100): List<WechatMessageEntity> {
+    suspend fun search(query: String, limit: Int = 100, appSource: String? = null): List<WechatMessageEntity> {
         val q = query.trim()
         if (q.isEmpty()) return emptyList()
         // C10：FTS（bigram）与 LIKE 合并，单字查询/跨词查询也能命中
-        val ids = runCatching { db.ftsStore.search(q, limit) }.getOrDefault(emptyList())
+        val ids = runCatching { db.ftsStore.search(q, limit, appSource) }.getOrDefault(emptyList())
         val ftsRows = if (ids.isEmpty()) emptyList() else dao.byIds(ids)
         if (ftsRows.size >= limit) return ftsRows
-        val likeRows = dao.searchLike(q, limit).filterNot { row -> ftsRows.any { it.id == row.id } }
+        val fallback = if (appSource == null) dao.searchLike(q, limit) else dao.searchLikeByApp(q, appSource, limit)
+        val likeRows = fallback.filterNot { row -> ftsRows.any { it.id == row.id } }
         return (ftsRows + likeRows).take(limit)
     }
 }

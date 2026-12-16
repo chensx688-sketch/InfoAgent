@@ -1,0 +1,92 @@
+package com.infoagent.ui.nav
+
+import android.app.Application
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.zIndex
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
+import com.infoagent.data.db.InfoAgentDatabase
+import com.infoagent.data.db.MemoItemEntity
+import com.infoagent.data.util.DayBoundary
+import com.infoagent.ui.memos.LocalMemoEditorHost
+import com.infoagent.ui.theme.InfoAgentTheme
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.SQLiteMode
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = Application::class, qualifiers = "w411dp-h891dp-xhdpi")
+@SQLiteMode(SQLiteMode.Mode.NATIVE)
+class WorkspaceFlowUiTest {
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    private fun waitFor(text: String) = compose.waitUntil(timeoutMillis = 15_000) {
+        compose.onAllNodes(hasText(text)).fetchSemanticsNodes().isNotEmpty()
+    }
+
+    @Test fun todayManualAddAndMessagesAndSettingsUseTheRealHost() {
+        val db = InfoAgentDatabase.get(compose.activity.applicationContext)
+        val day = DayBoundary.today()
+        val now = System.currentTimeMillis()
+        runBlocking {
+            db.memoDao().insert(
+                MemoItemEntity(kind = "TEMP", text = "样例优先事项", sortOrder = 1, cycleDate = day,
+                    assignedTime = now + 10 * 60_000, createdAt = now, updatedAt = now),
+            )
+        }
+        compose.setContent {
+            InfoAgentTheme(darkTheme = true) {
+                // Robolectric cannot idle a second Android dialog window; keep the app's real
+                // editor and save callback but host the form in the same Compose root.
+                CompositionLocalProvider(LocalMemoEditorHost provides { _, editor ->
+                    Box(Modifier.fillMaxSize().zIndex(1f)) { editor() }
+                }) { AppNavHost() }
+            }
+        }
+        waitFor("样例优先事项")
+        compose.onNodeWithText("样例优先事项").assertIsDisplayed()
+        compose.onNodeWithText("添加待办").performClick()
+        compose.onAllNodes(hasSetTextAction())[0].performTextReplacement("手工录入路径检查")
+        compose.onNodeWithText("保存").performClick()
+        waitFor("手工录入路径检查")
+        val saved = runBlocking { db.memoDao().list(day, "TEMP").single { it.text == "手工录入路径检查" } }
+        assertEquals("MANUAL", saved.origin)
+        assertNull(saved.assignedTime)
+
+        val dock = compose.onNodeWithTag("liquid-dock")
+        dock.performTouchInput {
+            down(centerLeft + Offset(width * 0.17f, 0f))
+            moveTo(centerLeft + Offset(width * 0.50f, 0f))
+        }
+        // During preview it is not a committed selection; the dock owns selected semantics.
+        compose.onNode(hasText("今日") and hasClickAction()).assertIsSelected()
+        dock.performTouchInput { up() }
+        compose.onNode(hasText("消息") and hasClickAction()).assertIsSelected()
+        compose.onNodeWithContentDescription("设置").performClick()
+        waitFor("备份与回收站")
+        compose.onNodeWithText("备份与回收站").assertIsDisplayed()
+        compose.onNodeWithContentDescription("返回").performClick()
+        compose.onNodeWithTag("liquid-dock").assertIsDisplayed()
+    }
+}

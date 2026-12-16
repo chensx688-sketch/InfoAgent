@@ -10,6 +10,11 @@ object BriefingPrefs {
 
     private const val FILE = "brief_times"
     private const val KEY_PREFIX = "time_"
+    private const val KEY_REVISION = "revision"
+    private const val LEGACY_REVISION = "00000000-0000-0000-0000-000000000000"
+    private val lock = Any()
+
+    internal data class Snapshot(val revision: String, val slots: List<BriefingScheduler.Slot>)
 
     data class Time(val hour: Int, val minute: Int) {
         fun text(): String = "%02d:%02d".format(hour, minute)
@@ -21,16 +26,57 @@ object BriefingPrefs {
         "EVENING" to Time(22, 0),
     )
 
-    fun time(context: Context, window: String): Time {
-        val prefs = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
-        val raw = prefs.getString(KEY_PREFIX + window, null) ?: return defaults[window] ?: Time(10, 0)
-        return parse(raw) ?: defaults[window] ?: Time(10, 0)
+    private fun prefs(context: Context) = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+
+    private fun time(values: Map<String, *>, window: String): Time =
+        (values[KEY_PREFIX + window] as? String)?.let(::parse) ?: defaults[window] ?: Time(10, 0)
+
+    fun time(context: Context, window: String): Time =
+        synchronized(lock) { time(prefs(context).all, window) }
+
+    internal fun snapshot(context: Context): Snapshot = synchronized(lock) {
+        val values = prefs(context).all
+        Snapshot(
+            values[KEY_REVISION] as? String ?: LEGACY_REVISION,
+            java.util.Collections.unmodifiableList(defaults.keys.map { window ->
+                val t = time(values, window)
+                val label = when (window) {
+                    "MORNING" -> "上午"
+                    "AFTERNOON" -> "下午"
+                    else -> "晚间"
+                }
+                BriefingScheduler.Slot(window, t.hour, t.minute, label)
+            }),
+        )
     }
 
-    fun setTime(context: Context, window: String, text: String) {
-        parse(text)?.let {
-            context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
-                .edit().putString(KEY_PREFIX + window, it.text()).apply()
+    /** null means saved (or unchanged). Do not advance the revision when the times are equal. */
+    internal fun saveTimes(context: Context, morning: String, afternoon: String, evening: String): String? {
+        val formatError = "时间格式应为 HH:mm"
+        val proposed = Times(parse(morning) ?: return formatError, parse(afternoon) ?: return formatError,
+            parse(evening) ?: return formatError)
+        validate(proposed)?.let { return it }
+        return synchronized(lock) {
+            val prefs = prefs(context)
+            val before = prefs.all
+            if (times(before) == proposed) return@synchronized null
+            val keys = defaults.keys.map { KEY_PREFIX + it } + KEY_REVISION
+            val editor = prefs.edit()
+                .putString(KEY_PREFIX + "MORNING", proposed.morning.text())
+                .putString(KEY_PREFIX + "AFTERNOON", proposed.afternoon.text())
+                .putString(KEY_PREFIX + "EVENING", proposed.evening.text())
+                .putString(KEY_REVISION, java.util.UUID.randomUUID().toString())
+            if (editor.commit()) return@synchronized null
+
+            // commit() can fail after updating the in-process map. Restore the last snapshot
+            // before releasing our lock; disk durability after an I/O failure is not guaranteed.
+            val rollback = prefs.edit()
+            for (key in keys) {
+                val old = before[key] as? String
+                if (old == null) rollback.remove(key) else rollback.putString(key, old)
+            }
+            rollback.commit()
+            "保存失败，请重试"
         }
     }
 
@@ -44,35 +90,30 @@ object BriefingPrefs {
     }
 
     /** 供调度器使用：把偏好展开成 Slot（window/label 与默认一致） */
-    fun slots(context: Context): List<BriefingScheduler.Slot> = defaults.keys.map { window ->
-        val t = time(context, window)
-        val label = when (window) {
-            "MORNING" -> "上午"
-            "AFTERNOON" -> "下午"
-            else -> "晚间"
-        }
-        BriefingScheduler.Slot(window, t.hour, t.minute, label)
-    }
+    fun slots(context: Context): List<BriefingScheduler.Slot> = snapshot(context).slots
 
     /** A2：上午窗口长度（分钟）= 24h - 晚间点 + 上午点 */
-    fun morningWindowMinutes(context: Context): Int {
-        val t = times(context)
-        return 24 * 60 - t.evening.hour * 60 - t.evening.minute + t.morning.hour * 60 + t.morning.minute
-    }
+    fun morningWindowMinutes(context: Context): Int = morningWindowMinutes(times(context))
+
+    private fun morningWindowMinutes(times: Times): Int =
+        24 * 60 - toMinutes(times.evening) + toMinutes(times.morning)
 
     data class Times(val morning: Time, val afternoon: Time, val evening: Time)
 
-    fun times(context: Context): Times = Times(
-        morning = time(context, "MORNING"),
-        afternoon = time(context, "AFTERNOON"),
-        evening = time(context, "EVENING"),
+    fun times(context: Context): Times = synchronized(lock) { times(prefs(context).all) }
+
+    private fun times(values: Map<String, *>): Times = Times(
+        morning = time(values, "MORNING"),
+        afternoon = time(values, "AFTERNOON"),
+        evening = time(values, "EVENING"),
     )
 
     private fun toMinutes(t: Time) = t.hour * 60 + t.minute
 
     /** A2：时点先后 + 窗口长度校验；返回 null 表示合法 */
-    fun validate(context: Context): String? {
-        val t = times(context)
+    fun validate(context: Context): String? = validate(times(context))
+
+    private fun validate(t: Times): String? {
         val m = toMinutes(t.morning)
         val a = toMinutes(t.afternoon)
         val e = toMinutes(t.evening)
@@ -87,7 +128,7 @@ object BriefingPrefs {
     /** 给设置页显示：当前窗口覆盖范围与长度 */
     fun coverageText(context: Context): String {
         val t = times(context)
-        val len = morningWindowMinutes(context)
+        val len = morningWindowMinutes(t)
         fun fmt(x: Time) = "%02d:%02d".format(x.hour, x.minute)
         return "上午简报覆盖：昨日 ${fmt(t.evening)} – 今日 ${fmt(t.morning)}（${len / 60} 小时 ${len % 60} 分）"
     }

@@ -1,5 +1,14 @@
 package com.infoagent.ui.memos
 
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import com.infoagent.ui.design.LiquidFilterChip
+import kotlinx.coroutines.launch
+
+import com.infoagent.ui.design.LiquidTextButton
+import com.infoagent.ui.design.LiquidIconButton
+import com.infoagent.ui.design.LiquidButton
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -40,13 +49,11 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -100,17 +107,21 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
     var editingId by remember { mutableStateOf<Long?>(null) }
     var editingText by remember { mutableStateOf("") }
     var editingTime by remember { mutableStateOf("") }
+    var editingAiDeadline by remember { mutableStateOf(false) }
 
     fun openEditor(kind: String, item: MemoItemEntity? = null) {
         editingKind = kind
         editingId = item?.id
         editingText = item?.text.orEmpty()
         editingTime = vm.timeText(item?.assignedTime)
+        editingAiDeadline = item?.origin == "AI"
         editorVisible = true
     }
 
     val dock = com.infoagent.ui.design.LocalDockInset.current
     val memoListState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val filterScope = androidx.compose.runtime.rememberCoroutineScope()
+    var visibleKind by rememberSaveable { mutableStateOf("ALL") }
     var sourceItem by remember { mutableStateOf<MemoItemEntity?>(null) }
     sourceItem?.let { item ->
         var focus by remember(item.id) { mutableStateOf<com.infoagent.data.repo.RefFocus?>(null) }
@@ -136,9 +147,32 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
 
     Column(Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize(), state = memoListState, contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = dock)) {
-            item {
-                TodayProgressCard(done = doneCount, total = daily.size, temp = temp.count { it.done == 0L })
+            item("memo-top") {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("待处理", style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("${daily.count { it.done == 0L } + stage.count { it.done == 0L } + temp.count { it.done == 0L }} 件",
+                                style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold)
+                        }
+                        LiquidButton(onClick = { openEditor(if (visibleKind == "ALL") "TEMP" else visibleKind) }) {
+                            Icon(Icons.Outlined.Add, null, Modifier.size(18.dp))
+                            Text("新增备忘")
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for ((kind, name) in listOf("ALL" to "全部", "TEMP" to "临时", "DAILY" to "每日", "STAGE" to "阶段")) {
+                            LiquidFilterChip(visibleKind == kind, onClick = {
+                                visibleKind = kind
+                                filterScope.launch { memoListState.scrollToItem(0) }
+                            }) { Text(name) }
+                        }
+                    }
+                }
             }
+            if (visibleKind == "ALL" || visibleKind == "DAILY") {
             item {
                 SectionHeader(
                     title = "每日必做",
@@ -160,14 +194,14 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
                         onToggle = { vm.toggle(item.id, it) },
                         onEdit = { openEditor("DAILY", item) },
                         onDelete = { vm.delete(item.id) },
-                        onMoveUp = { vm.moveUp(item.id) },
-                        onMoveDown = { vm.moveDown(item.id) },
+                        onMoveUp = pending.getOrNull(index - 1)?.id?.let { neighbor -> { vm.move(item.id, -1, neighbor); Unit } },
+                        onMoveDown = pending.getOrNull(index + 1)?.id?.let { neighbor -> { vm.move(item.id, 1, neighbor); Unit } },
                         onUpgrade = null,
                         onSource = { sourceItem = item },
                         timeLabel = vm.timeText(item.assignedTime),
+                        onConfirmReminder = if (canOfferAiReminder(item, System.currentTimeMillis())) { { vm.confirmAiReminder(item.id) } } else null,
                         onDragStep = { delta ->
-                            if (delta < 0 && index > 0) vm.moveUp(item.id)
-                            if (delta > 0 && index < pending.lastIndex) vm.moveDown(item.id)
+                            pending.getOrNull(index + delta)?.let { vm.move(item.id, delta, it.id) }
                         },
                     )
                 }
@@ -182,8 +216,8 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
                                 onToggle = { vm.toggle(item.id, it) },
                                 onEdit = { openEditor("DAILY", item) },
                                 onDelete = { vm.delete(item.id) },
-                                onMoveUp = {},
-                                onMoveDown = {},
+                                onMoveUp = null,
+                                onMoveDown = null,
                                 onUpgrade = null,
                                 onSource = { sourceItem = item },
                                 timeLabel = vm.timeText(item.assignedTime),
@@ -193,6 +227,8 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
                     }
                 }
             }
+            }
+            if (visibleKind == "ALL" || visibleKind == "STAGE") {
             item {
                 SectionHeader(
                     title = "阶段事件",
@@ -213,14 +249,14 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
                         onToggle = { vm.toggle(item.id, it) },
                         onEdit = { openEditor("STAGE", item) },
                         onDelete = { vm.delete(item.id) },
-                        onMoveUp = { vm.moveUp(item.id) },
-                        onMoveDown = { vm.moveDown(item.id) },
+                        onMoveUp = pending.getOrNull(index - 1)?.id?.let { neighbor -> { vm.move(item.id, -1, neighbor); Unit } },
+                        onMoveDown = pending.getOrNull(index + 1)?.id?.let { neighbor -> { vm.move(item.id, 1, neighbor); Unit } },
                         onUpgrade = null,
                         onSource = { sourceItem = item },
                         timeLabel = vm.timeText(item.assignedTime),
+                        onConfirmReminder = if (canOfferAiReminder(item, System.currentTimeMillis())) { { vm.confirmAiReminder(item.id) } } else null,
                         onDragStep = { delta ->
-                            if (delta < 0 && index > 0) vm.moveUp(item.id)
-                            if (delta > 0 && index < pending.lastIndex) vm.moveDown(item.id)
+                            pending.getOrNull(index + delta)?.let { vm.move(item.id, delta, it.id) }
                         },
                     )
                 }
@@ -235,8 +271,8 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
                                 onToggle = { vm.toggle(item.id, it) },
                                 onEdit = { openEditor("STAGE", item) },
                                 onDelete = { vm.delete(item.id) },
-                                onMoveUp = {},
-                                onMoveDown = {},
+                                onMoveUp = null,
+                                onMoveDown = null,
                                 onUpgrade = null,
                                 onSource = { sourceItem = item },
                                 timeLabel = vm.timeText(item.assignedTime),
@@ -246,6 +282,8 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
                     }
                 }
             }
+            }
+            if (visibleKind == "ALL" || visibleKind == "TEMP") {
             item {
                 SectionHeader(
                     title = "临时事件",
@@ -266,15 +304,15 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
                         onToggle = { vm.toggle(item.id, it) },
                         onEdit = { openEditor("TEMP", item) },
                         onDelete = { vm.delete(item.id) },
-                        onMoveUp = { vm.moveUp(item.id) },
-                        onMoveDown = { vm.moveDown(item.id) },
+                        onMoveUp = pending.getOrNull(index - 1)?.id?.let { neighbor -> { vm.move(item.id, -1, neighbor); Unit } },
+                        onMoveDown = pending.getOrNull(index + 1)?.id?.let { neighbor -> { vm.move(item.id, 1, neighbor); Unit } },
                         onUpgrade = { vm.upgrade(item.id) },
                         onPromoteToStage = { vm.promoteToStage(item.id) },
                         onSource = { sourceItem = item },
                         timeLabel = vm.timeText(item.assignedTime),
+                        onConfirmReminder = if (canOfferAiReminder(item, System.currentTimeMillis())) { { vm.confirmAiReminder(item.id) } } else null,
                         onDragStep = { delta ->
-                            if (delta < 0 && index > 0) vm.moveUp(item.id)
-                            if (delta > 0 && index < pending.lastIndex) vm.moveDown(item.id)
+                            pending.getOrNull(index + delta)?.let { vm.move(item.id, delta, it.id) }
                         },
                     )
                 }
@@ -289,8 +327,8 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
                                 onToggle = { vm.toggle(item.id, it) },
                                 onEdit = { openEditor("TEMP", item) },
                                 onDelete = { vm.delete(item.id) },
-                                onMoveUp = {},
-                                onMoveDown = {},
+                                onMoveUp = null,
+                                onMoveDown = null,
                                 onUpgrade = null,
                                 onSource = { sourceItem = item },
                                 timeLabel = vm.timeText(item.assignedTime),
@@ -301,6 +339,8 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
                 }
             }
             // ---- 长期记忆（DB v6：只增 + 时间有效性）----
+            }
+            if (visibleKind == "ALL") {
             item {
                 val active = facts.count { it.validTo == null && it.status != "DISMISSED" }
                 SectionHeaderPlain(
@@ -349,6 +389,7 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
                     }
                 }
             }
+            }
             item { Spacer(Modifier.height(28.dp)) }
         }
     }
@@ -363,6 +404,7 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
             },
             text = editingText,
             time = editingTime,
+            aiDeadline = editingAiDeadline,
             onDismiss = { editorVisible = false },
             onConfirm = { text, timeText ->
                 val ts = vm.parseTime(timeText)
@@ -370,37 +412,6 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
                 editorVisible = false
             },
         )
-    }
-}
-
-@Composable
-private fun TodayProgressCard(done: Int, total: Int, temp: Int) {
-    val ratio = if (total == 0) 0f else done.toFloat() / total
-    val animatedRatio by animateFloatAsState(ratio, spring(stiffness = 300f), label = "ratio")
-    com.infoagent.ui.design.AppCard(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-        Row(Modifier.fillMaxWidth().padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(76.dp), contentAlignment = Alignment.Center) {
-                androidx.compose.material3.CircularProgressIndicator(
-                    progress = { animatedRatio }, modifier = Modifier.fillMaxSize(), strokeWidth = 7.dp,
-                    color = MaterialTheme.colorScheme.primary,
-                    trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                    strokeCap = androidx.compose.ui.graphics.StrokeCap.Round,
-                )
-                Text("$done/$total", style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold, maxLines = 1)
-            }
-            Spacer(Modifier.width(18.dp))
-            Column(Modifier.weight(1f)) {
-                Text(when {
-                    total == 0 -> "安排今天"
-                    done == total -> "今日必做已完成"
-                    else -> "还剩 ${total - done} 件必做"
-                }, style = MaterialTheme.typography.titleLarge)
-                Spacer(Modifier.height(5.dp))
-                Text(if (temp == 0) "暂无临时待办" else "另有 $temp 件临时待办",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
     }
 }
 
@@ -414,15 +425,13 @@ private fun SectionHeader(title: String, subtitle: String, onAdd: () -> Unit) {
             Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             Text(subtitle, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        IconButton(onClick = onAdd) {
-            GlassPill(shape = RoundedCornerShape(14.dp), strong = true) {
-                Icon(
+        LiquidIconButton(onClick = onAdd) {
+            Icon(
                     Icons.Outlined.Add,
                     contentDescription = "添加",
                     tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(6.dp).size(20.dp),
-                )
-            }
+                modifier = Modifier.size(22.dp),
+            )
         }
     }
 }
@@ -467,20 +476,25 @@ private fun MemoRow(
     onToggle: (Boolean) -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
-    onMoveUp: () -> Unit,
-    onMoveDown: () -> Unit,
+    onMoveUp: (() -> Unit)?,
+    onMoveDown: (() -> Unit)?,
     onUpgrade: (() -> Unit)?,
     onPromoteToStage: (() -> Unit)? = null,
     onSource: () -> Unit,
     timeLabel: String,
     onDragStep: (Int) -> Unit,
+    onConfirmReminder: (suspend () -> Boolean)? = null,
 ) {
     var menu by remember { mutableStateOf(false) }
     var dragOffset by remember { mutableFloatStateOf(0f) }
+    val currentDragStep by androidx.compose.runtime.rememberUpdatedState(onDragStep)
     var dragging by remember { mutableStateOf(false) }
     val density = LocalDensity.current
     val stepPx = with(density) { 64.dp.toPx() }
     val done = item.done == 1L
+    val actionScope = androidx.compose.runtime.rememberCoroutineScope()
+    val actionContext = androidx.compose.ui.platform.LocalContext.current
+    var confirmingReminder by remember(item.id) { mutableStateOf(false) }
     val textColor by animateColorAsState(
         targetValue = if (done) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
         label = "textColor",
@@ -519,18 +533,42 @@ private fun MemoRow(
                     if (timeLabel.isNotEmpty()) {
                         Icon(Icons.Outlined.Schedule, contentDescription = null, modifier = Modifier.size(13.dp))
                         Spacer(Modifier.width(3.dp))
-                        Text(timeLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                        Text(if (item.origin == "AI") "截止 $timeLabel" else timeLabel,
+                            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.width(8.dp))
                     }
-                    if (item.origin == "AI") AiBadge()
+                    if (isAiMemo(item.origin)) AiBadge()
                     if (item.sourceConv != null) {
                         Spacer(Modifier.width(6.dp))
                         SourceChip(item.sourceApp ?: "wechat", item.sourceConv, onSource)
                     }
                 }
+                if (onConfirmReminder != null) {
+                    LiquidButton(enabled = !confirmingReminder, onClick = {
+                        if (!confirmingReminder) {
+                            confirmingReminder = true
+                            actionScope.launch {
+                                val activated = try {
+                                    onConfirmReminder()
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                    false
+                                } finally {
+                                    confirmingReminder = false
+                                }
+                                android.widget.Toast.makeText(
+                                    actionContext,
+                                    if (activated) "已设提醒" else "未能设置提醒，请检查截止时间或重新打开备忘",
+                                    android.widget.Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                        }
+                    }) { Text("确认设置提醒") }
+                }
             }
             // 拖动手柄：向上/向下越过阈值即换位
-            Box(
+            if (onMoveUp != null || onMoveDown != null) Box(
                 Modifier
                     .size(40.dp)
                     .pointerInput(item.id) {
@@ -542,10 +580,10 @@ private fun MemoRow(
                                 change.consume()
                                 dragOffset += amount.y
                                 if (dragOffset > stepPx) {
-                                    onDragStep(1)
+                                    currentDragStep(1)
                                     dragOffset -= stepPx
                                 } else if (dragOffset < -stepPx) {
-                                    onDragStep(-1)
+                                    currentDragStep(-1)
                                     dragOffset += stepPx
                                 }
                             },
@@ -561,14 +599,18 @@ private fun MemoRow(
                 )
             }
             Box {
-                IconButton(onClick = { menu = true }) { Text("⋮", style = MaterialTheme.typography.titleMedium) }
+                LiquidIconButton(onClick = { menu = true }) { Text("⋮", style = MaterialTheme.typography.titleMedium) }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     if (item.sourceMsgId != null) {
                         DropdownMenuItem(text = { Text("查看原消息") }, onClick = { menu = false; onSource() })
                     }
                     DropdownMenuItem(text = { Text("编辑") }, onClick = { menu = false; onEdit() })
-                    DropdownMenuItem(text = { Text("上移") }, onClick = { menu = false; onMoveUp() })
-                    DropdownMenuItem(text = { Text("下移") }, onClick = { menu = false; onMoveDown() })
+                    if (onMoveUp != null) {
+                        DropdownMenuItem(text = { Text("上移") }, onClick = { menu = false; onMoveUp() })
+                    }
+                    if (onMoveDown != null) {
+                        DropdownMenuItem(text = { Text("下移") }, onClick = { menu = false; onMoveDown() })
+                    }
                     if (onUpgrade != null) {
                         DropdownMenuItem(text = { Text("升级为每日必做") }, onClick = { menu = false; onUpgrade() })
                     }
@@ -601,58 +643,91 @@ private fun AiBadge() {
 
 @Composable
 private fun SourceChip(app: String, conv: String, onSource: () -> Unit) {
-    Surface(onClick = onSource, shape = Radius.pill, color = MaterialTheme.colorScheme.secondaryContainer) {
+    LiquidTextButton(onClick = onSource, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 3.dp)) {
         Text(
             "${if (app == "qq") "QQ" else "微信"}·$conv",
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSecondaryContainer,
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
     }
 }
 
+internal typealias MemoEditorHost = @Composable (dismiss: () -> Unit, content: @Composable () -> Unit) -> Unit
+
+/** Native dialog stays the production default; a one-root host makes its real form testable. */
+internal val LocalMemoEditorHost = androidx.compose.runtime.compositionLocalOf<MemoEditorHost> {
+    { dismiss, content -> androidx.compose.ui.window.Dialog(onDismissRequest = dismiss, content = content) }
+}
+
 @Composable
-private fun MemoEditorDialog(
+internal fun MemoEditorDialog(
     title: String,
     text: String,
     time: String,
     onDismiss: () -> Unit,
     onConfirm: (String, String) -> Unit,
+    aiDeadline: Boolean = false,
 ) {
-    var textValue by remember { mutableStateOf(text) }
-    var timeValue by remember { mutableStateOf(time) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = {
-            Column {
-                OutlinedTextField(
-                    value = textValue,
-                    onValueChange = { textValue = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("内容") },
-                    placeholder = { Text("例如：健身 45 分钟") },
-                    maxLines = 3,
-                )
-                Spacer(Modifier.height(8.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    com.infoagent.ui.util.TimeField(
-                        label = "提醒时间",
-                        value = timeValue,
-                        onChange = { timeValue = it },
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (timeValue.isNotBlank()) {
-                        TextButton(onClick = { timeValue = "" }) { Text("清除") }
-                    }
-                }
-            }
+    LocalMemoEditorHost.current(onDismiss) {
+        var visible by remember { mutableStateOf(false) }
+        androidx.compose.runtime.LaunchedEffect(Unit) { visible = true }
+        val progress by animateFloatAsState(if (visible) 1f else 0f,
+            spring(dampingRatio = 0.85f, stiffness = 480f), label = "editorEnter")
+        androidx.compose.material3.Surface(
+            modifier = Modifier.fillMaxWidth().graphicsLayer {
+                alpha = progress.coerceIn(0f, 1f)
+                scaleX = 0.94f + 0.06f * progress
+                scaleY = scaleX
+                translationY = (1f - progress) * 18.dp.toPx()
+            },
+            shape = RoundedCornerShape(26.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+        ) {
+            MemoEditorForm(title, text, time, onDismiss, onConfirm, aiDeadline)
+        }
+    }
+}
+
+@Composable
+internal fun MemoEditorForm(
+    title: String, text: String, time: String,
+    onDismiss: () -> Unit, onConfirm: (String, String) -> Unit,
+    aiDeadline: Boolean = false,
+) {
+    var textValue by rememberSaveable { mutableStateOf(text) }
+    var timeValue by rememberSaveable { mutableStateOf(time) }
+    Column(Modifier.fillMaxWidth().verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(20.dp)) {
+        Text(title, style = MaterialTheme.typography.titleLarge)
+        Spacer(Modifier.height(16.dp))
+        OutlinedTextField(
+            value = textValue, onValueChange = { textValue = it },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("内容") }, placeholder = { Text("例如，整理测量数据") }, maxLines = 3,
+        )
+        Spacer(Modifier.height(12.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            com.infoagent.ui.util.TimeField(
+                label = if (aiDeadline) "截止时间（不自动提醒）" else "提醒时间", value = timeValue,
+                onChange = { timeValue = it }, modifier = Modifier.weight(1f),
+            )
+            if (timeValue.isNotBlank()) LiquidTextButton(onClick = { timeValue = "" }) { Text("清除") }
+        }
+        Text(when {
+            aiDeadline -> "保存只会更改截止时间。需要通知，在备忘里点「确认设置提醒」。"
+            timeValue.isBlank() -> "只保存待办，不会设置提醒。"
+            else -> "提醒使用你选的时间；已过去的时间不会触发。"
         },
-        confirmButton = { TextButton(onClick = { onConfirm(textValue, timeValue) }) { Text("保存") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
-    )
+            modifier = Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall)
+        Spacer(Modifier.height(16.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = androidx.compose.foundation.layout.Arrangement.End) {
+            LiquidTextButton(onClick = onDismiss) { Text("取消") }
+            LiquidButton(enabled = textValue.isNotBlank(), onClick = { onConfirm(textValue.trim(), timeValue) }) {
+                Text("保存")
+            }
+        }
+    }
 }
 
 /** 不带「+」的段标题：长期记忆是 AI 生成的，不该让用户手动加 */
@@ -722,7 +797,7 @@ private fun MemoryRow(
             )
         }
         Box {
-            IconButton(onClick = { menu = true }, modifier = Modifier.size(28.dp)) {
+            LiquidIconButton(onClick = { menu = true }, modifier = Modifier.size(28.dp)) {
                 Text("⋯", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {

@@ -56,11 +56,16 @@ class MessageFtsStore(private val db: RoomDatabase) {
     }
 
     /** 返回命中消息 id（按 rowid 排序） */
-    suspend fun search(query: String, limit: Int = 100): List<Long> = withContext(Dispatchers.IO) {
+    suspend fun search(query: String, limit: Int = 100, appSource: String? = null): List<Long> = withContext(Dispatchers.IO) {
         val expr = BigramTokenizer.matchExpression(query) ?: return@withContext emptyList()
-        val cursor = db.openHelper.readableDatabase.query(
-            "SELECT rowid FROM $TABLE WHERE $TABLE MATCH ? ORDER BY rowid DESC LIMIT $limit",
-            arrayOf(expr),
+        val readable = db.openHelper.readableDatabase
+        val cursor = if (appSource == null) readable.query(
+            "SELECT rowid FROM $TABLE WHERE $TABLE MATCH ? ORDER BY rowid DESC LIMIT ?",
+            arrayOf(expr, limit),
+        ) else readable.query(
+            "SELECT $TABLE.rowid FROM $TABLE JOIN wechat_message m ON m.id = $TABLE.rowid " +
+                "WHERE $TABLE MATCH ? AND m.app_source = ? ORDER BY $TABLE.rowid DESC LIMIT ?",
+            arrayOf(expr, appSource, limit),
         )
         cursor.use {
             val ids = mutableListOf<Long>()

@@ -37,6 +37,57 @@ class ExportImportTest {
     private fun db(name: String): InfoAgentDatabase = InfoAgentDatabase.build(context, name).also { dbs.add(it) }
 
     @Test
+    fun recycleSnapshotFailureLeavesOriginalMessageAndMemoIntact() = runBlocking {
+        val d = db("recycle-snapshot-failure.db")
+        val repo = MessageRepository(d)
+        val memos = com.infoagent.data.repo.MemoRepository(d)
+        val id = (repo.ingest(IncomingMessage("qq", "p", "测试", "同学", "IN", "text", "测量手簿", 100L))
+            as IngestResult.Created).id
+        val memo = requireNotNull(memos.addFromMessage(id))
+        d.openHelper.writableDatabase.execSQL(
+            "CREATE TRIGGER abort_recycle BEFORE INSERT ON recycle BEGIN SELECT RAISE(ABORT,'fixture'); END",
+        )
+        assertTrue(runCatching { repo.deleteMessage(id) }.isFailure)
+        assertTrue(runCatching { memos.delete(memo) }.isFailure)
+        assertEquals(id, d.messageDao().findById(id)?.id)
+        assertEquals(memo, d.memoDao().byId(memo)?.id)
+        assertEquals(listOf(id), d.ftsStore.search("测量手簿"))
+    }
+
+    @Test
+    fun freshMessageRecycleRetainsIdAttachmentAndExistingMemoReference() = runBlocking {
+        val d = db("recycle-exact-identity.db")
+        val repo = MessageRepository(d)
+        val id = (repo.ingest(IncomingMessage("qq", "p", "测试", "同学", "IN", "text", "测量手簿", 100L))
+            as IngestResult.Created).id
+        val memo = requireNotNull(com.infoagent.data.repo.MemoRepository(d).addFromMessage(id))
+        val sql = d.openHelper.writableDatabase
+        sql.execSQL("INSERT INTO attach_item(id,msg_id,type,content,ts) VALUES(8,?,'URL',NULL,100)", arrayOf(id))
+        val original = d.messageDao().findById(id)
+        val attachments = d.messageDao().attachesOf(id)
+        repo.deleteMessage(id)
+        assertEquals(null, d.messageDao().findById(id))
+        assertTrue(d.messageDao().attachesOf(id).isEmpty())
+        val rec = d.memoryDao().recycleList(System.currentTimeMillis(), 10).single()
+        val otherId = (repo.ingest(IncomingMessage("qq", "p", "测试", "同学", "IN", "text", "另一条", 101L))
+            as IngestResult.Created).id
+        sql.execSQL("INSERT INTO attach_item(id,msg_id,type,ts) VALUES(8,?,'URL',101)", arrayOf(otherId))
+        val controller = RecycleController(d)
+        assertEquals(false, controller.restore(rec.id))
+        assertEquals(null, d.messageDao().findById(id))
+        assertEquals(otherId, d.messageDao().attachesOf(otherId).single().msgId)
+        assertEquals(rec.id, d.memoryDao().recycle(rec.id)?.id)
+        sql.execSQL("DELETE FROM attach_item WHERE msg_id=?", arrayOf(otherId))
+        assertTrue(controller.restore(rec.id))
+        assertEquals(original, d.messageDao().findById(id))
+        assertEquals(attachments, d.messageDao().attachesOf(id))
+        assertEquals(id, d.memoDao().byId(memo)?.sourceMsgId)
+        assertEquals(id, d.memoDao().sourcesOfMemo(memo).single().msgId)
+        assertEquals(listOf(id), d.ftsStore.search("测量手簿"))
+        assertEquals(null, d.memoryDao().recycle(rec.id))
+    }
+
+    @Test
     fun `置顶标记随备份一起搬家（v13）`() = runBlocking {
         val src = db("pin-src.db")
         val repo = MessageRepository(src)
@@ -184,9 +235,11 @@ class ExportImportTest {
             .put("ts", 100L).put("first_ts", 100L).put("last_ts", 100L)
             .put("source", "notification").put("app_source", "wechat")
             .put("dedup_key", "recycle-dedup-1").put("recalled", 0).put("archived", 0).put("flagged", 0)
+        // Model an old no-ID snapshot without adding a second, fresh snapshot for the same row.
         recycle.softDelete("wechat_message", rowJson)
-        repo.deleteMessage(mid)
-        val rec2 = d.memoryDao().recycleList(System.currentTimeMillis(), 10).first()
+        d.messageDao().deleteById(mid)
+        d.ftsStore.delete(mid)
+        val rec2 = d.memoryDao().recycleList(System.currentTimeMillis(), 10).single()
         assertTrue(recycle.restore(rec2.id))
         assertEquals(1L, d.messageDao().countAll())
         assertTrue(d.ftsStore.search("被删").isNotEmpty())
@@ -252,5 +305,96 @@ class ExportImportTest {
         repeat(2) { ImportService(local).restore(backup) }
         assertEquals(localId, local.memoDao().byId(memo)?.sourceMsgId)
         assertEquals(localId, local.memoDao().sourcesOfMemo(memo).single().msgId)
+    }
+    @Test
+    fun collidingBackupRollsBackWithoutReplacingLocalMemoBriefOrReminder() = runBlocking {
+        val date = "2026-11-04"
+        for (table in listOf("brief_slice", "memo_item", "reminder")) {
+            val source = db("collision-source-$table.db")
+            val local = db("collision-local-$table.db")
+            val originalMemo = MemoItemEntity(
+                id = 7L, kind = "TEMP", text = "本地重要待办", sortOrder = 1,
+                cycleDate = date, assignedTime = 5000L, createdAt = 1L, updatedAt = 1L,
+            )
+            val originalBrief = com.infoagent.data.db.BriefSliceEntity(
+                id = 11L, bizDate = date, seq = 1, trigger = "MANUAL",
+                fromTs = 0L, toTs = 4000L, payloadJson = """{"local":"本地简报"}""", state = "OK", createdAt = 2L,
+            )
+            val originalReminder = com.infoagent.data.db.ReminderEntity(
+                id = 13L, kind = "MEMO", memoId = originalMemo.id, title = "本地提醒", fireAt = 5000L,
+            )
+            local.memoDao().insert(originalMemo)
+            local.briefSliceDao().insert(originalBrief)
+            local.scheduleDao().insertReminder(originalReminder)
+            MessageRepository(source).ingest(
+                IncomingMessage("wechat", "fixture", "备份", "备份", "IN", "text", "导入过程中临时写入", 2000L),
+            )
+            when (table) {
+                // Same day/sequence conflicts even though numeric primary keys are different.
+                "brief_slice" -> source.briefSliceDao().insert(originalBrief.copy(id = 22L, toTs = 2000L))
+                "memo_item" -> source.memoDao().insert(originalMemo.copy(text = "备份的另一条待办"))
+                "reminder" -> {
+                    source.memoDao().insert(originalMemo.copy(id = 8L, text = "备份中暂时插入的待办"))
+                    source.scheduleDao().insertReminder(originalReminder.copy(memoId = 8L, title = "备份提醒"))
+                }
+            }
+            val backup = ExportService(source).export()
+            repeat(2) {
+                val error = runCatching { ImportService(local).restore(backup) }.exceptionOrNull()
+                assertTrue("预期 $table 导入冲突，实际 $error", error is ImportService.RestoreConflict)
+                assertEquals(table, (error as ImportService.RestoreConflict).table)
+                assertEquals(originalMemo, local.memoDao().byId(originalMemo.id))
+                assertEquals(originalBrief, local.briefSliceDao().byId(originalBrief.id))
+                assertEquals(originalReminder, local.scheduleDao().reminder(originalReminder.id))
+                assertEquals(0L, local.messageDao().countAll())
+                assertEquals(null, local.memoDao().byId(8L))
+            }
+        }
+    }
+
+    @Test
+    fun historicalBriefUsesOnlyRemappedChatEvidenceInNonemptyDatabase() = runBlocking {
+        val source = db("brief-source.db")
+        val local = db("brief-local.db")
+        val repo = MessageRepository(source)
+        val msg = IncomingMessage("wechat", "fixture", "实训群", "同学", "IN", "text", "交报告", 2000L)
+        val fresh = (repo.ingest(msg) as IngestResult.Created).id
+        val repeated = (repo.ingest(msg.copy(content = "记得带尺子")) as IngestResult.Created).id
+        val missing = repeated + 1
+        val json = JSONObject("""
+            {"wechat_points":[{"conv":"实训群","point":"通知","refs":[$fresh,$missing]}],
+             "advice":[{"who":"同学","refs":[$repeated]},{"who":"不带来源的旧建议"}],
+             "topics":[{"name":"实训","refs":["$repeated",$fresh,$missing]}],
+             "recommendations":[{"memory_refs":[$fresh,$missing]}],
+             "legacy_metadata":{"refs":[$fresh,$missing]}}
+        """.trimIndent())
+        source.briefSliceDao().insert(
+            com.infoagent.data.db.BriefSliceEntity(
+                id = 21L, bizDate = "2026-11-04", seq = 1, trigger = "MORNING",
+                fromTs = 0L, toTs = 4000L, payloadJson = json.toString(), newCount = 2,
+                state = "OK", createdAt = 1L, coveredMaxId = repeated,
+            ),
+        )
+        val destination = MessageRepository(local)
+        destination.ingest(msg.copy(content = "另一条本机消息"))
+        destination.ingest(msg.copy(content = "占第二个编号"))
+        val localRepeated = (destination.ingest(msg.copy(content = "记得带尺子")) as IngestResult.Created).id
+        assertEquals(missing, localRepeated)
+        val backup = ExportService(source).export()
+        repeat(2) { ImportService(local).restore(backup) }
+        val localFresh = local.messageDao().messagesSince(0L, 20).single { it.content == "交报告" }.id
+        val stored = JSONObject(requireNotNull(local.briefSliceDao().byId(21L)?.payloadJson))
+        fun refs(field: String, key: String = "refs"): List<Long> {
+            val values = stored.getJSONArray(field).getJSONObject(0).getJSONArray(key)
+            return (0 until values.length()).map { values.getLong(it) }
+        }
+        assertEquals(listOf(localFresh), refs("wechat_points"))
+        assertEquals(listOf(localRepeated), refs("advice"))
+        assertEquals(listOf(localRepeated, localFresh), refs("topics"))
+        assertEquals(listOf(fresh, missing), refs("recommendations", "memory_refs"))
+        assertEquals(json.getJSONObject("legacy_metadata").toString(), stored.getJSONObject("legacy_metadata").toString())
+        assertTrue(!stored.getJSONArray("advice").getJSONObject(1).has("refs"))
+        val focused = com.infoagent.data.repo.RefFocusBuilder.load(local.messageDao(), refs("wechat_points"))
+        assertEquals("交报告", focused.rows.single { it.focused }.msg.content)
     }
 }

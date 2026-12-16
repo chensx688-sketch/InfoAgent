@@ -1,13 +1,17 @@
 package com.infoagent.data.export
 
+import android.database.sqlite.SQLiteConstraintException
 import androidx.room.withTransaction
+import androidx.sqlite.db.SimpleSQLiteQuery
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.infoagent.data.db.InfoAgentDatabase
 import com.infoagent.data.db.WechatMessageEntity
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
  * 导入恢复（§7 A04）：校验头 schema_version → 事务内按依赖序写入 → FTS 全量重建。
- * 冲突策略：消息按 dedup_key SKIP（重复即跳过）；其余表按主键 REPLACE。
+ * 冲突策略：相同记录跳过，来源按新 id 链接；无法安全合并的冲突整次回滚，不替换本地数据。
  */
 class ImportService(private val db: InfoAgentDatabase) {
 
@@ -31,12 +35,43 @@ class ImportService(private val db: InfoAgentDatabase) {
     class UnsupportedSchema(version: Int) :
         Exception("导入包 schema_version=$version 不受支持（当前 ${ExportService.CURRENT_SCHEMA}）")
 
+    class RestoreConflict(val table: String) :
+        Exception("备份与本地记录冲突，已停止导入，本地数据未修改。")
+
     data class Report(
         val messagesImported: Int = 0,
         val messagesSkipped: Int = 0,
         val memosImported: Int = 0,
         val tablesImported: Int = 0,
     )
+
+    /** Historical brief UI resolves these three explicit refs as message IDs, unlike memory_refs. */
+    private fun remapBriefMessageRefs(raw: String, messageIdMap: Map<Long, Long>): String {
+        val json = com.infoagent.agent.SafeParser.extractJson(raw) ?: return raw
+        val root = try {
+            JSONObject(json)
+        } catch (_: org.json.JSONException) {
+            // An unparseable historical response remains unparseable in the UI.
+            return raw
+        }
+        var changed = false
+        for (field in listOf("wechat_points", "advice", "topics")) {
+            val rows = root.optJSONArray(field) ?: continue
+            for (index in 0 until rows.length()) {
+                val item = rows.optJSONObject(index) ?: continue
+                val refs = item.optJSONArray("refs") ?: continue
+                val remapped = JSONArray()
+                for (refIndex in 0 until refs.length()) {
+                    val old = refs.opt(refIndex)?.toString()?.toLongOrNull()
+                    val local = old?.takeIf { it > 0 }?.let { messageIdMap[it] }?.takeIf { it > 0 }
+                    if (local != null) remapped.put(local)
+                    if (local == null || local != old) changed = true
+                }
+                item.put("refs", remapped)
+            }
+        }
+        return if (changed) root.toString() else raw
+    }
 
     suspend fun restore(jsonText: String): Report = db.withTransaction {
         val root = JSONObject(jsonText)
@@ -54,58 +89,34 @@ class ImportService(private val db: InfoAgentDatabase) {
         // 1) 设置与规则（无外键约束）
         rows("provider_config").forEach { r ->
             if (!r.has("id")) return@forEach
-            sqldb.execSQL(
-                "INSERT OR REPLACE INTO provider_config(id,name,base_url,endpoint,model,tier,capabilities,retry_after_until,is_active) VALUES(?,?,?,?,?,?,?,0,0)",
-                arrayOf(r.optLong("id"), r.optString("name"), r.optString("base_url"), r.optString("endpoint"), r.optString("model"), r.optLong("tier"), r.optString("capabilities")),
+            sqldb.insertPreserving(
+                "provider_config", "id,name,base_url,endpoint,model,tier,capabilities,retry_after_until,is_active",
+                arrayOf(r.optLong("id"), r.optString("name"), r.optString("base_url"), r.optString("endpoint"), r.optString("model"), r.optLong("tier"), r.optString("capabilities"), 0L, 0L),
+                localOnly = setOf("retry_after_until", "is_active"),
             )
         }
         rows("model_route").forEach { r ->
-            sqldb.execSQL(
-                "INSERT OR REPLACE INTO model_route(use_case,provider_id,model,tier,priority) VALUES(?,?,?,?,?)",
+            sqldb.insertPreserving(
+                "model_route", "use_case,provider_id,model,tier,priority",
                 arrayOf(r.optString("use_case"), r.optLong("provider_id"), r.optString("model"), r.optLong("tier"), r.optLong("priority")),
             )
         }
         rows("watch_rule").forEach { r ->
-            sqldb.execSQL(
-                "INSERT OR REPLACE INTO watch_rule(id,rule_type,value,action,created_at) VALUES(?,?,?,?,?)",
+            sqldb.insertPreserving(
+                "watch_rule", "id,rule_type,value,action,created_at",
                 arrayOf(r.optLong("id"), r.optString("rule_type"), r.optString("value"), r.optString("action"), r.optLong("created_at")),
             )
         }
         rows("conversation").forEach { r ->
             // pinned 用 optLong 兜底：老备份里没有这一列，导入后当「未置顶」处理
-            sqldb.execSQL(
-                "INSERT OR REPLACE INTO conversation(peer_id,name,is_group,last_ts,priority,muted,pinned) VALUES(?,?,?,?,?,?,?)",
+            sqldb.insertPreserving(
+                "conversation", "peer_id,name,is_group,last_ts,priority,muted,pinned",
                 arrayOf(
                     r.optString("peer_id"), r.optString("name"), r.optLong("is_group"), r.optLong("last_ts"),
                     r.optLong("priority"), r.optLong("muted"), r.optLong("pinned"),
                 ),
             )
         }
-        // v3：时间轴片段（按 id 覆盖）
-        rows("brief_slice").forEach { r ->
-            sqldb.execSQL(
-                "INSERT OR REPLACE INTO brief_slice(id,biz_date,seq,\"trigger\",from_ts,to_ts,payload_json,new_count,tokens_in,tokens_out,cost_est,state,error,created_at,read_at) " +
-                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                arrayOf(
-                    r.optLong("id"),
-                    r.optString("biz_date"),
-                    r.optLong("seq"),
-                    r.optString("trigger"),
-                    r.optLong("from_ts"),
-                    r.optLong("to_ts"),
-                    if (r.has("payload_json") && !r.isNull("payload_json")) r.getString("payload_json") else null,
-                    r.optLong("new_count"),
-                    r.optLong("tokens_in"),
-                    r.optLong("tokens_out"),
-                    r.optDouble("cost_est"),
-                    r.optString("state"),
-                    if (r.has("error") && !r.isNull("error")) r.getString("error") else null,
-                    r.optLong("created_at"),
-                    if (r.has("read_at") && !r.isNull("read_at")) r.getLong("read_at") else null,
-                ),
-            )
-        }
-
         // 2) 消息（dedup_key 冲突跳过；记录 旧id→新id 映射，供子表回填，A4）
         var imported = 0
         var skipped = 0
@@ -142,12 +153,41 @@ class ImportService(private val db: InfoAgentDatabase) {
                 imported++
             }
         }
+        // v3：时间轴片段，须等消息旧 id → 新 id 映射建立后恢复原话。
+        rows("brief_slice").forEach { r ->
+            sqldb.insertPreserving(
+                "brief_slice", "id,biz_date,seq,trigger,from_ts,to_ts,payload_json,new_count,tokens_in,tokens_out,cost_est,state,error,created_at,read_at,covered_max_id,context_json",
+                arrayOf(
+                    r.optLong("id"),
+                    r.optString("biz_date"),
+                    r.optLong("seq"),
+                    r.optString("trigger"),
+                    r.optLong("from_ts"),
+                    r.optLong("to_ts"),
+                    if (r.has("payload_json") && !r.isNull("payload_json")) remapBriefMessageRefs(r.getString("payload_json"), messageIdMap) else null,
+                    r.optLong("new_count"),
+                    r.optLong("tokens_in"),
+                    r.optLong("tokens_out"),
+                    r.optDouble("cost_est", 0.0),
+                    r.optString("state"),
+                    if (r.has("error") && !r.isNull("error")) r.getString("error") else null,
+                    r.optLong("created_at"),
+                    if (r.has("read_at") && !r.isNull("read_at")) r.getLong("read_at") else null,
+                    // Older backup formats lack these NOT NULL Room columns. The old device's
+                    // numeric coverage watermark is not meaningful in a merged message store.
+                    0L,
+                    "",
+                ),
+                localOnly = setOf("covered_max_id", "context_json"),
+            )
+        }
+
         rows("attach_item").forEach { r ->
             val oldMsgId = r.optLong("msg_id")
             val newMsgId = messageIdMap[oldMsgId]
             if (newMsgId != null) {
-                sqldb.execSQL(
-                    "INSERT OR REPLACE INTO attach_item(msg_id,type,content,ts) VALUES(?,?,?,?)",
+                sqldb.insertPreserving(
+                    "attach_item", "msg_id,type,content,ts",
                     arrayOf(newMsgId, r.optString("type"), r.optString("content"), r.optLong("ts")),
                 )
             }
@@ -156,14 +196,14 @@ class ImportService(private val db: InfoAgentDatabase) {
         // 3) 备忘族
         var memoCount = 0
         rows("repeat_rule").forEach { r ->
-            sqldb.execSQL(
-                "INSERT OR REPLACE INTO repeat_rule(id,memo_text,freq,weekdays,active,created_at) VALUES(?,?,?,?,?,?)",
+            sqldb.insertPreserving(
+                "repeat_rule", "id,memo_text,freq,weekdays,active,created_at",
                 arrayOf(r.optLong("id"), r.optString("memo_text"), r.optString("freq"), r.optString("weekdays"), r.optLong("active"), r.optLong("created_at")),
             )
         }
         rows("memo_item").forEach { r ->
-            sqldb.execSQL(
-                "INSERT OR REPLACE INTO memo_item(id,kind,text,sort_order,done,cycle_date,assigned_time,origin,source_app,source_conv,source_msg_id,repeat_rule_id,calendar_event_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            val inserted = sqldb.insertPreserving(
+                "memo_item", "id,kind,text,sort_order,done,cycle_date,assigned_time,origin,source_app,source_conv,source_msg_id,repeat_rule_id,calendar_event_id,created_at,updated_at",
                 arrayOf(
                     r.optLong("id"), r.optString("kind"), r.optString("text"), r.optLong("sort_order"),
                     r.optLong("done"), r.optString("cycle_date"), r.optLongOrNull("assigned_time"),
@@ -172,18 +212,18 @@ class ImportService(private val db: InfoAgentDatabase) {
                     r.optLongOrNull("calendar_event_id"), r.optLong("created_at"), r.optLong("updated_at"),
                 ),
             )
-            memoCount++
+            if (inserted) memoCount++
         }
         rows("memo_source").forEach { r ->
             val oldMsg = r.optLong("msg_id")
             val newMsg = messageIdMap[oldMsg]
             if (newMsg != null) {
-                sqldb.execSQL("INSERT OR REPLACE INTO memo_source(memo_id,msg_id) VALUES(?,?)", arrayOf(r.optLong("memo_id"), newMsg))
+                sqldb.insertPreserving("memo_source", "memo_id,msg_id", arrayOf(r.optLong("memo_id"), newMsg))
             }
         }
         rows("memo_archive").forEach { r ->
-            sqldb.execSQL(
-                "INSERT OR REPLACE INTO memo_archive(id,memo_id,archived_date,text,done,origin,source_conv) VALUES(?,?,?,?,?,?,?)",
+            sqldb.insertPreserving(
+                "memo_archive", "id,memo_id,archived_date,text,done,origin,source_conv",
                 arrayOf(r.optLong("id"), r.optLongOrNull("memo_id"), r.optString("archived_date"), r.optString("text"), r.optLong("done"), r.optStringOrNull("origin"), r.optStringOrNull("source_conv")),
             )
         }
@@ -194,8 +234,8 @@ class ImportService(private val db: InfoAgentDatabase) {
             val createdAt = r.optLong("created_at")
             val validFrom = if (r.has("valid_from")) r.optLong("valid_from", createdAt) else createdAt
             val validTo = if (r.has("valid_to")) r.optLongOrNull("valid_to") else null
-            sqldb.execSQL(
-                "INSERT OR REPLACE INTO memory_fact(id,category,subject,fact_text,confidence,evidence_count,feedback_sum,last_seen,source_refs,period_hint,valid_from,valid_to,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            sqldb.insertPreserving(
+                "memory_fact", "id,category,subject,fact_text,confidence,evidence_count,feedback_sum,last_seen,source_refs,period_hint,valid_from,valid_to,status,created_at,updated_at",
                 arrayOf(
                     r.optLong("id"), r.optString("category"), r.optStringOrNull("subject"), r.optStringOrNull("fact_text"),
                     r.optLong("confidence"), r.optLong("evidence_count"), r.optLong("feedback_sum", 0L),
@@ -207,8 +247,8 @@ class ImportService(private val db: InfoAgentDatabase) {
             )
         }
         rows("reminder").forEach { r ->
-            sqldb.execSQL(
-                "INSERT OR REPLACE INTO reminder(id,kind,memo_id,run_id,title,fire_at,fired,fired_at) VALUES(?,?,?,?,?,?,?,?)",
+            sqldb.insertPreserving(
+                "reminder", "id,kind,memo_id,run_id,title,fire_at,fired,fired_at",
                 arrayOf(
                     r.optLong("id"), r.optString("kind"), r.optLongOrNull("memo_id"), r.optLongOrNull("run_id"),
                     r.optStringOrNull("title"), r.optLong("fire_at"), r.optLong("fired"), r.optLongOrNull("fired_at"),
@@ -216,14 +256,14 @@ class ImportService(private val db: InfoAgentDatabase) {
             )
         }
         rows("streak").forEach { r ->
-            sqldb.execSQL(
-                "INSERT OR REPLACE INTO streak(date,plan_total,done_total,temp_total,done_rate,updated_at) VALUES(?,?,?,?,?,?)",
+            sqldb.insertPreserving(
+                "streak", "date,plan_total,done_total,temp_total,done_rate,updated_at",
                 arrayOf(r.optString("date"), r.optLong("plan_total"), r.optLong("done_total"), r.optLong("temp_total"), r.optDouble("done_rate"), r.optLong("updated_at")),
             )
         }
         rows("message_archive").forEach { r ->
-            sqldb.execSQL(
-                "INSERT OR REPLACE INTO message_archive(day,conv,data_blob,sha,count) VALUES(?,?,?,?,?)",
+            sqldb.insertPreserving(
+                "message_archive", "day,conv,data_blob,sha,count",
                 arrayOf(
                     r.optString("day"), r.optString("conv"),
                     r.optStringOrNull("data_blob")?.let { b ->
@@ -246,6 +286,35 @@ class ImportService(private val db: InfoAgentDatabase) {
             memosImported = memoCount,
             tablesImported = ExportService.TABLES.size,
         )
+    }
+
+    // Every table/column here comes from static import code, never from backup JSON.
+    // Match normalized values before INSERT so exact repeats are idempotent. A unique
+    // key conflict with different values aborts the surrounding Room transaction.
+    private fun SupportSQLiteDatabase.insertPreserving(
+        table: String,
+        columnCsv: String,
+        values: Array<out Any?>,
+        localOnly: Set<String> = emptySet(),
+    ): Boolean {
+        val columns = columnCsv.split(',')
+        require(columns.size == values.size)
+        val comparable = columns.withIndex().filterNot { it.value in localOnly }
+        val sql = "SELECT 1 FROM \"$table\" WHERE " + comparable.joinToString(" AND ") { "\"${it.value}\" IS ?" } + " LIMIT 1"
+        if (query(SimpleSQLiteQuery(sql, comparable.map { values[it.index] }.toTypedArray())).use { it.moveToFirst() }) return false
+
+        val identifiers = columns.joinToString(",") { "\"$it\"" }
+        val slots = columns.joinToString(",") { "?" }
+        val statementSql = "INSERT INTO \"$table\" ($identifiers) VALUES ($slots)"
+        try {
+            compileStatement(statementSql).use { statement ->
+                SimpleSQLiteQuery(statementSql, values).bindTo(statement)
+                statement.executeInsert()
+            }
+        } catch (_: SQLiteConstraintException) {
+            throw RestoreConflict(table)
+        }
+        return true
     }
 
     private fun JSONObject.optLongOrNull(key: String): Long? = if (isNull(key)) null else optLong(key)

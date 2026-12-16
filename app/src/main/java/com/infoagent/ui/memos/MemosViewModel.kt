@@ -86,6 +86,9 @@ class MemosViewModel(app: Application) : AndroidViewModel(app) {
         com.infoagent.remind.ReminderScheduler.syncMissing(getApplication())
     }
 
+    suspend fun confirmAiReminder(id: Long): Boolean =
+        com.infoagent.remind.ReminderScheduler.confirmAiReminder(getApplication(), id)
+
     suspend fun sources(item: MemoItemEntity) = repo.sourceFocus(item)
 
     fun add(kind: String, text: String, time: Long?) {
@@ -114,13 +117,12 @@ class MemosViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun delete(id: Long) = viewModelScope.launch {
-        repo.delete(id)
-        syncReminder(id)
+        val result = com.infoagent.ui.util.deleteWithFeedback(afterCommit = { syncReminder(id) }) { repo.delete(id) }
+        android.widget.Toast.makeText(getApplication<android.app.Application>(), result, android.widget.Toast.LENGTH_SHORT).show()
     }
 
-    fun moveUp(id: Long) = viewModelScope.launch { repo.move(id, -1) }
-
-    fun moveDown(id: Long) = viewModelScope.launch { repo.move(id, +1) }
+    fun move(id: Long, delta: Int, expectedNeighborId: Long) =
+        viewModelScope.launch { repo.move(id, delta, expectedNeighborId) }
 
     fun upgrade(id: Long) = viewModelScope.launch { repo.upgradeToDaily(id) }
 

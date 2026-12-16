@@ -38,6 +38,45 @@ class MemoRolloverTest {
     }
 
     @Test
+    fun reorderUsesVisibleCohortAndPersistsWithoutCrossingCategoryOrDay() = runBlocking {
+        val name = "memo-reorder-cohort.db"
+        db = InfoAgentDatabase.build(context, name)
+        val repo = MemoRepository(db)
+        suspend fun seed(kind: String, day: String, text: String, ordinal: Long, done: Long = 0) =
+            db.memoDao().insert(com.infoagent.data.db.MemoItemEntity(
+                kind = kind, text = text, sortOrder = ordinal, done = done, cycleDate = day,
+                createdAt = 1L, updatedAt = 1L,
+            ))
+
+        val dailyA = seed("DAILY", day1, "A", 7)
+        val dailyDone = seed("DAILY", day1, "完成", 7, done = 1)
+        val dailyB = seed("DAILY", day1, "B", 7)
+        val dailyC = seed("DAILY", day1, "C", 8)
+        val otherDay = seed("DAILY", day2, "隔日", 1)
+        val tempA = seed("TEMP", day1, "临时 A", 1)
+        val tempDone = seed("TEMP", day1, "临时已做", 2, done = 1)
+        val tempB = seed("TEMP", day1, "临时 B", 3)
+        val stageA = seed("STAGE", day1, "阶段 A", 1)
+        val stageDone = seed("STAGE", day1, "阶段已做", 2, done = 1)
+        val stageB = seed("STAGE", day2, "阶段 B", 3)
+
+        assertEquals(listOf(dailyA, dailyDone, dailyB, dailyC), db.memoDao().list(day1, "DAILY").map { it.id })
+        repo.move(dailyA, 1, dailyB)
+        repo.move(dailyA, 1, dailyB) // stale/double-trigger must not additionally swap C
+        repo.move(tempB, -1, tempA)
+        repo.move(stageA, 1, stageB)
+        repo.move(dailyA, 1, tempA) // reject a cross-category target
+        repo.move(otherDay, -1, dailyB) // reject a cross-day target for DAILY
+
+        db.close()
+        db = InfoAgentDatabase.build(context, name)
+        assertEquals(listOf(dailyB, dailyDone, dailyA, dailyC), db.memoDao().list(day1, "DAILY").map { it.id })
+        assertEquals(listOf(otherDay), db.memoDao().list(day2, "DAILY").map { it.id })
+        assertEquals(listOf(tempB, tempDone, tempA), db.memoDao().list(day1, "TEMP").map { it.id })
+        assertEquals(listOf(stageB, stageDone, stageA), db.memoDao().listKind("STAGE").map { it.id })
+    }
+
+    @Test
     fun `每日必做隔天顺延并重置勾选，不删除`() = runBlocking {
         db = InfoAgentDatabase.build(context, "memo-rollover.db")
         val repo = MemoRepository(db)
@@ -136,5 +175,42 @@ class MemoRolloverTest {
         dao.restore(id, 4)
         assertEquals("图书馆", dao.topActiveFacts(10).single().factText)
         assertEquals("自习室", dao.expiredFacts(10).single().factText)
+    }
+
+    @Test fun aiDeadlineRequiresExplicitConsentAndLegacyStoredReminderIsPreserved() = runBlocking {
+        val name = "memo-ai-confirmation.db"
+        db = InfoAgentDatabase.build(context, name)
+        val now = 1000L
+        val future = 2000L
+        val scheduler = com.infoagent.remind.ReminderScheduler
+        suspend fun seed(origin: String, time: Long?, done: Long = 0L) =
+            db.memoDao().insert(com.infoagent.data.db.MemoItemEntity(
+                kind = "TEMP", text = origin, sortOrder = 0, cycleDate = day1,
+                assignedTime = time, origin = origin, done = done, createdAt = 1, updatedAt = 1,
+            ))
+        val pending = seed("AI", future)
+        val legacy = seed("AI", future)
+        val manual = seed("MANUAL", future)
+        val noTime = seed("AI", null)
+        val past = seed("AI", now)
+        val done = seed("AI", future, 1)
+        val existing = db.scheduleDao().insertReminder(
+            com.infoagent.data.db.ReminderEntity(kind = "MEMO", memoId = legacy, fireAt = future),
+        )
+        assertEquals(listOf(manual), db.memoDao().missingReminders(now))
+        assertEquals(null, db.scheduleDao().reminderOfMemo(pending))
+        assertEquals(existing, db.scheduleDao().pendingReminders(now).single().id)
+        for (id in listOf(noTime, past, done, manual)) {
+            assertEquals(null, scheduler.persistAiConfirmation(db, id, now))
+        }
+        val explicitlySet = requireNotNull(scheduler.persistAiConfirmation(db, pending, now)).second
+        assertEquals("AI_CONFIRMED", db.memoDao().byId(pending)?.origin)
+        assertEquals(explicitlySet.id, scheduler.persistAiConfirmation(db, pending, now)?.second?.id)
+        db.close()
+        db = InfoAgentDatabase.build(context, name)
+        assertEquals(setOf(existing, explicitlySet.id), db.scheduleDao().pendingReminders(now).map { it.id }.toSet())
+        db.scheduleDao().deleteReminder(explicitlySet.id)
+        assertEquals(setOf(manual, pending), db.memoDao().missingReminders(now).toSet())
+        assertEquals("AI", db.memoDao().byId(legacy)?.origin)
     }
 }

@@ -142,4 +142,28 @@ class TimelineSummaryTest {
         assertEquals("新增 7 条消息", TimelineSummary.fallback(slice("OK", newCount = 7)))
         assertEquals("这次没有新的内容", TimelineSummary.fallback(slice("OK", newCount = 0)))
     }
+    @Test
+    fun leadKeepsActionWhenEarlierAdviceIsBlank() {
+        val action = "请在今天确认实训集合地点与时间，并给负责人回复。".repeat(3)
+        val input = brief(advice = listOf(Advice(who = "空行", ask = " "), Advice(who = "老师", ask = action)))
+        assertTrue(TimelineSummary.leadOf(input).startsWith("老师：请在今天确认"))
+        assertTrue(TimelineSummary.leadOf(input).length > TimelineSummary.of(input).length)
+    }
+
+    @Test
+    fun latestFailureDoesNotReplaceLastGoodLead() {
+        val good = slice("OK").copy(id = 2)
+        assertEquals(good, TimelineSummary.latestSuccessful(listOf(
+            slice("OK").copy(id = 1), good, slice("FAILED").copy(id = 3), slice("SKIPPED").copy(id = 4),
+        )))
+        assertEquals(null, TimelineSummary.latestSuccessful(listOf(slice("FAILED"))))
+    }
+
+    @Test
+    fun configMessagesAreDifferentFromSocketOrPermissionErrors() {
+        assertTrue(isModelSetupIssue("还没有配置 API（设置里填写接口地址与 Key）"))
+        assertTrue(isModelSetupIssue("API Key 无效，请到设置检查"))
+        assertFalse(isModelSetupIssue("连接超时"))
+        assertFalse(isModelSetupIssue("通知使用权未开启"))
+    }
 }

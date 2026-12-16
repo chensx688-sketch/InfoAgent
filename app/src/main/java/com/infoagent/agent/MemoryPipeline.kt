@@ -37,13 +37,14 @@ class MemoryPipeline(
     suspend fun run(): Outcome = withContext(Dispatchers.Default) {
         val config = configProvider() ?: return@withContext Outcome.Skipped("未配置 API")
         val today = dateProvider()
-        val from = DayBoundary.shift(today, -7)
         // B4：阶段事件也纳入记忆素材（跨天任务往往是长期习惯/偏好线索）
         val memos = (db.memoDao().unarchivedDailyBefore(today) +
             db.memoDao().list(today, "DAILY") +
             db.memoDao().list(today, "TEMP") +
             db.memoDao().listKind("STAGE")).distinctBy { it.id }
-        val archived = db.memoDao().archiveOf(today) + db.memoDao().archiveOf(DayBoundary.shift(today, -1))
+        val archived = (0..6).flatMap { offset ->
+            db.memoDao().archiveOf(DayBoundary.shift(today, -offset.toLong()))
+        }
         // B3：用真实的卡片级反馈（brief_feedback），不再把 useCase 名当成"反馈"喂给模型
         val feedbackLines = db.agentDao().recentBriefFeedback(20).map { f ->
             val vote = if ((f.vote ?: 0L) >= 1L) "有用" else "没用"
@@ -65,6 +66,8 @@ class MemoryPipeline(
             client.complete(config, prompt)
         } catch (e: IOException) {
             return@withContext Outcome.Failed("网络异常：${e.message?.take(80)}")
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             return@withContext Outcome.Failed("调用失败：${e.message?.take(80)}")
         }
@@ -76,8 +79,11 @@ class MemoryPipeline(
             is SafeParser.Result.Ok -> {
                 var created = 0
                 var updated = 0
+                val sentRefs = memoLines.mapTo(hashSetOf()) { it.substringBefore(' ') }
                 for (fact in parsed.value) {
-                    when (merge(fact)) {
+                    val refs = fact.refs.distinct().filter { it in sentRefs }
+                    if (refs.isEmpty()) continue
+                    when (merge(fact.copy(refs = refs))) {
                         MergeResult.CREATED -> created++
                         MergeResult.UPDATED -> updated++
                         MergeResult.SKIPPED -> Unit
@@ -94,12 +100,15 @@ class MemoryPipeline(
         val subject = normalizer.normalize(item.subject ?: item.factText)
         val now = clock()
         val key = subject.ifBlank { item.factText.take(20) }
+        // User-authored preference subjects are reserved; model output cannot claim these keys.
+        if (key.startsWith("user:", ignoreCase = true)) return MergeResult.SKIPPED
         val refs = item.refs.joinToString(",")
         val dao = db.memoryDao()
 
         // ① 同 subject 还有效的那条：要么是同一件事再被提到（累加证据），要么事情变了（旧行失效 + 新增）
         val active = if (subject.isNotBlank()) dao.activeBySubject(subject) else null
         if (active != null) {
+            if (active.sourceRefs == "user") return MergeResult.SKIPPED
             if (sameFact(active.category, active.factText.orEmpty(), item.factText)) {
                 return accumulate(active, refs, now)
             }

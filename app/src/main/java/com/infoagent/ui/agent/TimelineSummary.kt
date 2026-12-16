@@ -20,39 +20,28 @@ object TimelineSummary {
     /** 一行最多多少字（超出省略）：超过这个长度在 360dp 宽的折叠行里会被截断成两截 */
     const val MAX_CHARS = 46
 
-    fun of(brief: Brief?): String {
+    fun of(brief: Brief?): String = firstConclusion(brief, MAX_CHARS)
+
+    /** Lead has more room than a collapsed row but is still a short, actionable statement. */
+    fun leadOf(brief: Brief?): String = firstConclusion(brief, 120)
+
+    fun latestSuccessful(slices: List<BriefSliceEntity>): BriefSliceEntity? =
+        slices.lastOrNull { it.state == "OK" }
+
+    private fun firstConclusion(brief: Brief?, max: Int): String {
         if (brief == null) return ""
-        brief.advice.firstOrNull()?.let { a ->
-            val ask = a.ask.trim()
-            if (ask.isNotEmpty()) {
-                return trim(if (a.who.isBlank()) ask else "${a.who}：$ask")
-            }
-        }
-        brief.topics.firstOrNull()?.let { t ->
-            val point = t.points.firstOrNull()?.trim()
-            if (point != null && point.isNotEmpty()) {
-                return trim(if (t.name.isBlank()) point else "${t.name}：$point")
-            }
-        }
-        brief.wechatPoints.firstOrNull()?.let { p ->
-            val point = p.point.trim()
-            if (point.isNotEmpty()) {
-                return trim(if (p.conv.isBlank()) point else "${p.conv}：$point")
-            }
-        }
-        brief.recommendations.firstOrNull()?.let { r ->
-            val text = r.text.trim()
-            if (text.isNotEmpty()) return trim(text)
-        }
-        brief.plan.timeline.firstOrNull()?.let { item ->
-            val title = item.title.trim()
-            if (title.isNotEmpty()) return trim(title)
-        }
-        brief.tomorrow?.todos?.firstOrNull()?.let { t ->
-            val text = t.text.trim()
-            if (text.isNotEmpty()) return trim("明天：$text")
-        }
-        return ""
+        fun named(name: String, text: String) = if (name.isBlank()) text else "${name.trim()}：$text"
+        val prioritized = sequenceOf(
+            brief.advice.asSequence().filter { it.ask.isNotBlank() }.map { named(it.who, it.ask.trim()) },
+            brief.topics.asSequence().flatMap { t ->
+                t.points.asSequence().filter { it.isNotBlank() }.map { named(t.name, it.trim()) }
+            },
+            brief.wechatPoints.asSequence().filter { it.point.isNotBlank() }.map { named(it.conv, it.point.trim()) },
+            brief.recommendations.asSequence().map { it.text },
+            brief.plan.timeline.asSequence().map { it.title },
+            brief.tomorrow?.todos.orEmpty().asSequence().filter { it.text.isNotBlank() }.map { "明天：${it.text}" },
+        ).flatten()
+        return prioritized.firstOrNull { it.isNotBlank() }?.let { trim(it, max) }.orEmpty()
     }
 
     /** 没有 payload 时退化成状态说明，保证折叠行永远有字 */

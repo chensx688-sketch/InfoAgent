@@ -1,49 +1,83 @@
 package com.infoagent.ui.design
 
+import android.os.Build
+import android.util.Log
+import androidx.annotation.RequiresApi
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.ChatBubble
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.Matrix
+import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 
 data class DockItem(val route: String, val label: String, val icon: ImageVector)
 
 val LocalDockInset = compositionLocalOf { 0.dp }
 
-/** 只记录内容，不把浮层自身画进取样图层。 */
+/** Record the live scrolling page only, not the dock, to avoid feedback. */
 class DockBackdrop(val layer: GraphicsLayer) {
-    var origin by mutableStateOf(Offset.Zero)
+    internal var coordinates by mutableStateOf<LayoutCoordinates?>(null)
 }
 
 fun Modifier.recordBackdrop(backdrop: DockBackdrop?): Modifier {
     if (backdrop == null) return this
-    return onGloballyPositioned { backdrop.origin = it.positionInRoot() }.drawWithContent {
+    return onGloballyPositioned { backdrop.coordinates = it }.drawWithContent {
         backdrop.layer.record { this@drawWithContent.drawContent() }
         drawLayer(backdrop.layer)
     }
 }
+
+internal enum class DockOptics { Translucent, Registered, Refracted }
+
+internal fun dockOptics(sdk: Int, hasBackdrop: Boolean): DockOptics = when {
+    !hasBackdrop || sdk < 31 -> DockOptics.Translucent
+    sdk < 33 -> DockOptics.Registered
+    else -> DockOptics.Refracted
+}
+
+internal fun dockLensPosition(x: Float, width: Float, horizontalInset: Float, itemCount: Int): Float =
+    (((x - horizontalInset) / (width - 2 * horizontalInset).coerceAtLeast(1f)) * itemCount - 0.5f)
+        .coerceIn(0f, (itemCount - 1).coerceAtLeast(0).toFloat())
 
 @Composable
 fun FloatingGlassDock(
@@ -52,55 +86,248 @@ fun FloatingGlassDock(
     onSelect: (DockItem) -> Unit,
     modifier: Modifier = Modifier,
     backdrop: DockBackdrop? = null,
+    onTabPreview: (DockTabPreview?) -> Unit = {},
 ) {
+    if (items.isEmpty()) return
     val colors = MaterialTheme.colorScheme
-    var origin by remember { mutableStateOf(Offset.Zero) }
-    Box(modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 24.dp, vertical = 10.dp),
-        contentAlignment = Alignment.Center) {
-        Box(Modifier.widthIn(max = 440.dp).fillMaxWidth().onGloballyPositioned { origin = it.positionInRoot() }) {
-            // 取样层含透明区域，先铺底再模糊，避免背后的字从缝隙中直接透出。
-            Box(Modifier.matchParentSize().clip(Radius.dock)
-                .background(colors.background.copy(alpha = if (backdrop == null) 0.85f else 1f)))
-            if (backdrop != null) {
-                // 模糊只作用于导航条背后的一小块。图标和文字单独绘制，始终清晰。
-                Box(Modifier.matchParentSize().clip(Radius.dock).blur(13.dp).drawBehind {
-                    val delta = backdrop.origin - origin
-                    translate(delta.x, delta.y) { drawLayer(backdrop.layer) }
-                })
-            }
-            GlassSurface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = Radius.dock, strong = true, shadow = 10.dp, borderTopAlpha = 0.32f,
-            ) {
-                Row(Modifier.fillMaxWidth().padding(5.dp).selectableGroup()) {
-                    items.forEach { item ->
-                        val selected = currentRoute.substringBefore('?') == item.route
-                        val tint by animateColorAsState(
-                            if (selected) colors.primary else colors.onSurfaceVariant,
-                            animationSpec = Motion.color, label = "tabColor",
-                        )
-                        val fill by animateColorAsState(
-                            if (selected) colors.primary.copy(alpha = 0.13f) else Color.Transparent,
-                            animationSpec = Motion.color, label = "tabSelection",
-                        )
-                        Column(
-                            Modifier.weight(1f).clip(Radius.pill).background(fill)
-                                .selectable(selected, role = Role.Tab, onClick = { onSelect(item) })
-                                .heightIn(min = 54.dp).padding(vertical = 4.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center,
-                        ) {
-                            Icon(item.icon, contentDescription = null, tint = tint, modifier = Modifier.size(23.dp))
-                            Text(item.label, color = tint, style = MaterialTheme.typography.labelSmall,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+    val dark = colors.background.luminance() < 0.5f
+    val selected = items.indexOfFirst { currentRoute.substringBefore('?') == it.route }.coerceAtLeast(0)
+    var touch by remember { mutableStateOf<Float?>(null) }
+    val choose by rememberUpdatedState(onSelect)
+    val previewCallback by rememberUpdatedState(onTabPreview)
+    val currentSelection by rememberUpdatedState(selected)
+    val reduceMotion = rememberReduceMotion()
+    val index = touch?.roundToInt() ?: selected
+    val restingPosition by animateFloatAsState(
+        targetValue = touch ?: selected.toFloat(),
+        animationSpec = if (touch != null || reduceMotion) snap() else spring(dampingRatio = 0.65f, stiffness = 500f),
+        label = "glassLensPosition",
+    )
+    val position = (touch ?: restingPosition).coerceIn(0f, items.lastIndex.toFloat())
+    val rawPressure by animateFloatAsState(
+        targetValue = if (touch == null || reduceMotion) 0f else 1f,
+        animationSpec = if (reduceMotion) snap() else spring(dampingRatio = 0.74f, stiffness = 765f),
+        label = "glassLensPressure",
+    )
+    val pressure = rawPressure.coerceIn(0f, 1f)
+    val themeBase = colors.background
+    val optics = dockOptics(Build.VERSION.SDK_INT, backdrop != null)
+    val shellRim = remember(dark) {
+        Brush.linearGradient(listOf(
+            Color.White.copy(alpha = if (dark) 0.28f else 0.86f),
+            if (dark) Color(0x2AFFFFFF) else Color(0x1910151A),
+            if (dark) Color(0x15FFFFFF) else Color(0x2010151A),
+            Color.White.copy(alpha = if (dark) 0.24f else 0.72f),
+        ))
+    }
+    val clearShell = remember(dark) { Brush.verticalGradient(listOf(
+        Color.White.copy(alpha = if (dark) 0.055f else 0.22f),
+        Color.Transparent,
+        if (dark) Color(0x14000000) else Color(0x051A1A1A),
+    )) }
+    Box(
+        modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp, vertical = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        BoxWithConstraints(
+            Modifier.widthIn(max = 440.dp).fillMaxWidth().height(64.dp)
+                .testTag("liquid-dock")
+                .pointerInput(items, reduceMotion) {
+                    val inset = 4.dp.toPx()
+                    val cancelMargin = 8.dp.toPx()
+                    var lastPreview: DockTabPreview? = null
+                    fun publish(value: DockTabPreview?) {
+                        if (value != lastPreview) {
+                            lastPreview = value
+                            previewCallback(value)
                         }
+                    }
+                    try {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            if (!reduceMotion) touch = currentSelection.toFloat()
+                            val drag = DockDragSession(
+                                size.width.toFloat(), size.height.toFloat(), inset, items.size, currentSelection,
+                                down.position.x, down.position.y, viewConfiguration.touchSlop, cancelMargin, reduceMotion,
+                            )
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                val point = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (event.changes.size > 1 || point.isConsumed) break
+                                val frame = drag.update(point.position.x, point.position.y, point.pressed)
+                                if (frame.consume) point.consume()
+                                touch = if (reduceMotion || frame.ended) null else
+                                    frame.lens ?: currentSelection.toFloat()
+                                publish(frame.preview)
+                                frame.commit?.let { choose(items[it]) }
+                                if (frame.ended) break
+                            }
+                            touch = null
+                            publish(null)
+                        }
+                    } finally {
+                        touch = null
+                        publish(null)
+                    }
+                },
+        ) {
+            val railWidth = maxWidth
+            val segment = ((railWidth - 8.dp) / items.size).coerceAtLeast(1.dp)
+            // Grow the pixel viewport rather than scaling an already sampled bitmap.
+            // This keeps each underlying pixel registered throughout touch, expansion and release.
+            val shellWidth = railWidth * (1f + 0.04f * pressure)
+            val shellHeight = 64.dp * (1f + 0.08f * pressure)
+            val lensWidth = segment * (1f + 0.36f * pressure)
+            val lensHeight = 56.dp * (1f + 0.34f * pressure)
+            val shellPull = 4.dp * (position - items.lastIndex * 0.5f) * pressure
+            val lensLeft = 4.dp + segment * position - (lensWidth - segment) * 0.5f
+            Box(
+                Modifier.align(Alignment.Center)
+                    .offset { IntOffset(shellPull.roundToPx(), 0) }
+                    .requiredSize(shellWidth, shellHeight)
+                    .shadow(if (dark) 3.dp else 6.dp, Radius.pill, ambientColor = Color.Black.copy(alpha = 0.09f),
+                        spotColor = Color.Black.copy(alpha = 0.13f))
+                    .clip(Radius.pill)
+                    .background(themeBase.copy(alpha = if (optics == DockOptics.Translucent) 0.84f else if (dark) 0.14f else 0.17f))
+                    .background(clearShell)
+                    .border(0.65.dp, shellRim, Radius.pill)
+                    .testTag("liquid-dock-rail"),
+            )
+            Box(
+                Modifier.align(Alignment.CenterStart)
+                    .offset { IntOffset(lensLeft.roundToPx(), 0) }
+                    .requiredSize(lensWidth, lensHeight)
+                    .clip(Radius.pill)
+                    .testTag("liquid-dock-lens"),
+            ) {
+                // At rest there is no sampled overlay: the original background stays visibly sharp.
+                // Only this moving viewport is refracted; the rail and labels are separate.
+                if (pressure > 0.025f && backdrop != null && optics != DockOptics.Translucent) {
+                    RegisteredLens(Modifier.matchParentSize(), backdrop, pressure, dark, optics)
+                }
+                val fill = if (dark) Color.White.copy(alpha = 0.085f - 0.060f * pressure)
+                else Color(0xFF15171A).copy(alpha = 0.055f - 0.028f * pressure)
+                val rim = Brush.verticalGradient(
+                    0f to Color.White.copy(alpha = if (dark) 0.28f + 0.24f * pressure else 0.82f + 0.07f * pressure),
+                    0.42f to if (dark) Color.White.copy(alpha = 0.15f + 0.07f * pressure) else Color.Black.copy(alpha = 0.11f + 0.10f * pressure),
+                    0.77f to if (dark) Color.White.copy(alpha = 0.15f + 0.08f * pressure) else Color.Black.copy(alpha = 0.15f + 0.12f * pressure),
+                    1f to if (dark) Color.White.copy(alpha = 0.25f + 0.12f * pressure) else Color.Black.copy(alpha = 0.17f + 0.16f * pressure),
+                )
+                Box(Modifier.matchParentSize().background(fill).border(0.7.dp + 0.27.dp * pressure, rim, Radius.pill))
+            }
+            Row(Modifier.fillMaxSize().padding(4.dp).selectableGroup()) {
+                items.forEachIndexed { i, item ->
+                    val active = index == i
+                    val tint by animateColorAsState(
+                        if (active) colors.primary else colors.onSurface.copy(alpha = if (dark) 0.73f else 0.65f),
+                        animationSpec = if (reduceMotion) snap() else Motion.color,
+                        label = "dockTabColor",
+                    )
+                    val icon = if (!active) item.icon else when (item.route) {
+                        "today" -> Icons.Filled.Home
+                        "messages" -> Icons.Filled.ChatBubble
+                        "agent" -> Icons.Filled.AutoAwesome
+                        else -> item.icon
+                    }
+                    Column(
+                        Modifier.weight(1f).fillMaxHeight().clip(Radius.pill)
+                            .selectable(i == selected, role = Role.Tab, onClick = { choose(item) }),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(24.dp))
+                        Text(item.label, color = tint, style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
         }
     }
 }
+
+@Composable
+private fun RegisteredLens(
+    modifier: Modifier,
+    backdrop: DockBackdrop,
+    pressure: Float,
+    dark: Boolean,
+    optics: DockOptics,
+) {
+    var coordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val samplingMatrix = remember { Matrix() }
+    val background = MaterialTheme.colorScheme.background
+    val effect = if (optics == DockOptics.Refracted && Build.VERSION.SDK_INT >= 33) Modifier.dockRefraction(pressure, dark)
+    else Modifier
+    Box(
+        modifier.onGloballyPositioned { coordinates = it }
+            .then(effect)
+            .background(background)
+            .drawBehind {
+                val dest = coordinates
+                val source = backdrop.coordinates
+                if (dest != null && source != null && dest.isAttached && source.isAttached) {
+                    // Full Compose mapping, not just x/y offsets. Nav transitions can move or
+                    // transform the recorded page differently from the optical viewport.
+                    samplingMatrix.reset()
+                    dest.transformFrom(source, samplingMatrix)
+                    withTransform({ transform(samplingMatrix) }) { drawLayer(backdrop.layer) }
+                }
+            },
+    )
+}
+
+/** API 33+ real Android AGSL. A driver failure keeps the registered clear viewport and logs once. */
+@RequiresApi(33)
+@Composable
+private fun Modifier.dockRefraction(pressure: Float, dark: Boolean): Modifier {
+    val shader = remember {
+        try {
+            android.graphics.RuntimeShader(DOCK_REFRACTION_SHADER)
+        } catch (error: RuntimeException) {
+            Log.w("InfoAgentGlass", "AGSL unavailable; keeping the clear dock fallback", error)
+            null
+        }
+    } ?: return this
+    return graphicsLayer {
+        if (size.width > 0f && size.height > 0f) {
+            shader.setFloatUniform("bounds", size.width, size.height)
+            shader.setFloatUniform("strength", pressure)
+            shader.setFloatUniform("darkMode", if (dark) 1f else 0f)
+            renderEffect = android.graphics.RenderEffect.createRuntimeShaderEffect(shader, "scene").asComposeRenderEffect()
+        }
+    }
+}
+
+/** Sample geometry once; text edges bend without introducing color. The narrow rim is neutral. */
+internal const val DOCK_REFRACTION_SHADER = """
+uniform shader scene;
+uniform float2 bounds;
+uniform float strength;
+uniform float darkMode;
+half4 main(float2 p) {
+    float2 center = bounds * 0.5;
+    float radius = max(1.0, min(center.x, center.y) - 0.5);
+    float2 q = p - center;
+    float core = max(0.0, center.x - radius);
+    float2 v = q - float2(clamp(q.x, -core, core), 0.0);
+    float dist = length(v);
+    float2 n = v / max(0.5, dist);
+    float ratio = dist / radius;
+    float rim = smoothstep(0.43, 0.97, ratio);
+    float bend = radius * (0.12 * rim + 0.33 * rim * rim) * strength;
+    float2 uv = center + q * (1.0 - 0.045 * strength) - n * bend;
+    float2 lo = float2(0.5);
+    float2 hi = max(lo, bounds - lo);
+    half4 original = scene.eval(clamp(uv, lo, hi));
+    float edge = smoothstep(0.945, 0.997, ratio) * strength;
+    float topFacing = max(0.0, dot(n, float2(-0.42, -0.91)));
+    half topLight = half(edge * (0.08 + 0.11 * darkMode) * topFacing);
+    half lowerShade = half(edge * (1.0 - darkMode) * max(0.0, n.y) * 0.15);
+    half3 pixel = mix(original.rgb, half3(original.a), topLight) * (1.0 - lowerShade);
+    return half4(pixel, original.a);
+}
+"""
 
 @Composable
 fun StatusDot(color: Color, size: androidx.compose.ui.unit.Dp = 6.dp, modifier: Modifier = Modifier) {

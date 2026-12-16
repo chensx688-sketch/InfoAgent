@@ -2,6 +2,7 @@ package com.infoagent.agent
 
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.mockwebserver.MockResponse
@@ -75,5 +76,27 @@ class ModelClientTest {
         val start = System.nanoTime()
         assertNull(withTimeoutOrNull(450) { client.complete(config, input) })
         assertTrue(System.nanoTime() - start < TimeUnit.SECONDS.toNanos(2))
+    }
+
+    @Test fun scheduledClientDoesNotResendOnUncertainServerFailure() = runBlocking {
+        val scheduled = OpenAiCompatibleClient.forScheduledRequests {}
+        server.enqueue(MockResponse().setResponseCode(503).setHeader("Retry-After", "0"))
+        server.enqueue(MockResponse().setBody(valid))
+        val err = runCatching { scheduled.complete(config, input) }.exceptionOrNull()
+        assertEquals(503, (err as ApiHttpException).code)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test fun scheduledCompatibilityFallbackChecksTheClaimAgainBeforeSending() = runBlocking {
+        var checks = 0
+        val scheduled = OpenAiCompatibleClient.forScheduledRequests {
+            if (++checks > 1) throw CancellationException("schedule changed")
+        }
+        server.enqueue(MockResponse().setResponseCode(400).setBody("use max_completion_tokens instead of max_tokens"))
+        server.enqueue(MockResponse().setBody(valid))
+        val err = runCatching { scheduled.complete(config, input) }.exceptionOrNull()
+        assertTrue(err is CancellationException)
+        assertEquals(2, checks)
+        assertEquals(1, server.requestCount)
     }
 }

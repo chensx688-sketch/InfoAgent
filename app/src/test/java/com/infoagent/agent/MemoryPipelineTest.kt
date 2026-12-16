@@ -53,6 +53,27 @@ class MemoryPipelineTest {
     }
 
     @Test
+    fun extractionLeavesManualMemoryOwnershipAndTextUnchanged() = runBlocking {
+        db = InfoAgentDatabase.build(context, "mem-user-owned.db")
+        seedMemos()
+        val dao = db.memoryDao()
+        val manual = com.infoagent.data.db.MemoryFactEntity(
+            category = "HABIT", subject = "健身", factText = "每周至少健身两次",
+            confidence = 100, evidenceCount = 1, sourceRefs = "user",
+            status = "ACTIVE", createdAt = 1, updatedAt = 1,
+        )
+        val id = dao.insertFact(manual)
+        val client = FakeClient(
+            """{"facts":[{"category":"HABIT","subject":"健身","fact_text":"每周至少健身两次","refs":["memo:1"]},{"category":"HABIT","subject":"健身","fact_text":"每天健身","refs":["memo:2"]},{"category":"HABIT","subject":"user:abcdef","fact_text":"模型不能抢占手动偏好的主题","refs":["memo:2"]}]}""",
+        )
+        assertEquals(MemoryPipeline.Outcome.Nothing, pipeline(client).run())
+        assertEquals(1, client.calls)
+        val facts = dao.topActiveFacts(10)
+        assertEquals(1, facts.size)
+        assertEquals(manual.copy(id = id), facts.single())
+    }
+
+    @Test
     fun `首次提炼创建事实`() = runBlocking {
         db = InfoAgentDatabase.build(context, "mem-create.db")
         seedMemos()
@@ -187,5 +208,13 @@ class MemoryPipelineTest {
         // 恢复后重新可用
         db.memoryDao().restore(fact.id, 2_000_000_000_001L)
         assertEquals(1, db.memoryDao().topActiveFacts(10).size)
+    }
+
+    @Test fun memoryRequiresEvidenceFromThisRun() = runBlocking {
+        db = InfoAgentDatabase.build(context, "memory-no-source.db")
+        seedMemos()
+        val client = FakeClient("""{"facts":[{"category":"HABIT","subject":"开会","fact_text":"每周五开会","refs":["memo:9999"]}]}""")
+        pipeline(client).run()
+        assertEquals(0, db.memoryDao().topActiveFacts(10).size)
     }
 }

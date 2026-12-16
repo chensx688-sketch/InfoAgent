@@ -58,12 +58,20 @@ data class CaptureUiState(
     val keepAlive: Boolean = false,
     /** 上一次动作的结果，直接给用户看（不美化） */
     val message: String? = null,
+    val checked: Boolean = false,
 )
 
 class MessagesViewModel(app: Application) : AndroidViewModel(app) {
 
     private val db = InfoAgentDatabase.get(app)
     private val repo = MessageRepository(db)
+
+    val aiMessageMemos = db.memoDao().observeOpenAiMessageMemos(8)
+
+    suspend fun aiMemoOriginals(memoId: Long): List<WechatMessageEntity> =
+        db.memoDao().sourcesOfMemo(memoId).map { it.msgId }.let { ids ->
+            if (ids.isEmpty()) emptyList() else db.messageDao().byIds(ids).sortedWith(compareBy({ it.ts }, { it.id }))
+        }
 
     private val _capture = kotlinx.coroutines.flow.MutableStateFlow(CaptureUiState())
     val capture: kotlinx.coroutines.flow.StateFlow<CaptureUiState> = _capture
@@ -74,6 +82,7 @@ class MessagesViewModel(app: Application) : AndroidViewModel(app) {
         val startOfDay = com.infoagent.data.util.DayBoundary.dayRange(
             com.infoagent.data.util.DayBoundary.today(),
         )[0]
+        val current = _capture.value
         _capture.value = CaptureUiState(
             permission = NotificationAccess.isGranted(ctx),
             serviceBound = com.infoagent.capture.NotifyCaptureService.isConnected,
@@ -82,7 +91,9 @@ class MessagesViewModel(app: Application) : AndroidViewModel(app) {
             lastOutcome = prefs.getString(com.infoagent.capture.NotifyCaptureService.KEY_LAST_OUTCOME, "").orEmpty(),
             todayCount = db.messageDao().countSince(startOfDay),
             keepAlive = com.infoagent.capture.CaptureKeepAliveService.isRunning(ctx),
-            message = _capture.value.message,
+            message = current.message,
+            rebinding = current.rebinding,
+            checked = true,
         )
     }
 
@@ -140,11 +151,17 @@ class MessagesViewModel(app: Application) : AndroidViewModel(app) {
     /** 进消息页时若发现没绑上，自动尝试一次（用户什么都不用点） */
     fun ensureCaptureBound() = viewModelScope.launch {
         val ctx = getApplication<Application>()
+        refreshCaptureState()
         if (NotificationAccess.isGranted(ctx) && !com.infoagent.capture.NotifyCaptureService.isConnected) {
-            kotlinx.coroutines.delay(400)
-            com.infoagent.capture.NotifyCaptureService.requestRebind(ctx)
-            kotlinx.coroutines.delay(1_500)
-            refreshCaptureState()
+            _capture.update { it.copy(rebinding = true) }
+            try {
+                kotlinx.coroutines.delay(400)
+                com.infoagent.capture.NotifyCaptureService.requestRebind(ctx)
+                kotlinx.coroutines.delay(1_500)
+            } finally {
+                _capture.update { it.copy(rebinding = false) }
+                refreshCaptureState()
+            }
         }
     }
 
@@ -256,8 +273,8 @@ class MessagesViewModel(app: Application) : AndroidViewModel(app) {
 
     fun permissionGranted(): Boolean = NotificationAccess.isGranted(getApplication())
 
-    suspend fun search(query: String): List<WechatMessageEntity> =
-        if (query.isBlank()) emptyList() else repo.search(query.trim(), 100)
+    suspend fun search(query: String, appSource: String? = null): List<WechatMessageEntity> =
+        if (query.isBlank()) emptyList() else repo.search(query.trim(), 100, appSource)
 
     /**
      * 带上下文的搜索：每条命中补上前后各一条。
@@ -265,14 +282,14 @@ class MessagesViewModel(app: Application) : AndroidViewModel(app) {
      * 不做成一条 SQL 里 join 邻居（SQLite 窗口函数的写法在这里收益不大），
      * 100 条上限 × 2 次索引查询（`peer_id, ts` 有索引）足够快。
      */
-    suspend fun searchWithContext(query: String): List<SearchHit> {
-        val hits = search(query)
+    suspend fun searchWithContext(query: String, appSource: String? = null): List<SearchHit> {
+        val hits = search(query, appSource)
         if (hits.isEmpty()) return emptyList()
         return hits.map { hit ->
             SearchHit(
                 hit = hit,
-                before = db.messageDao().messageBefore(hit.peerId, hit.ts, hit.id),
-                after = db.messageDao().messageAfter(hit.peerId, hit.ts, hit.id),
+                before = db.messageDao().messageBefore(hit.peerId, hit.appSource, hit.source, hit.ts, hit.id),
+                after = db.messageDao().messageAfter(hit.peerId, hit.appSource, hit.source, hit.ts, hit.id),
             )
         }
     }
@@ -311,7 +328,9 @@ class MessagesViewModel(app: Application) : AndroidViewModel(app) {
         report(result)
     }
 
-    fun deleteMessage(id: Long) = viewModelScope.launch { repo.deleteMessage(id) }
+    fun deleteMessage(id: Long, report: (String) -> Unit) = viewModelScope.launch {
+        report(com.infoagent.ui.util.deleteWithFeedback { repo.deleteMessage(id) })
+    }
 
     fun importText(text: String, onResult: (String) -> Unit) = viewModelScope.launch {
         var added = 0

@@ -47,6 +47,8 @@ class ApiHttpException(val code: Int, message: String, internal val detail: Stri
  */
 class OpenAiCompatibleClient(
     private val http: OkHttpClient = SHARED_HTTP,
+    private val transportRetry: Boolean = true,
+    private val beforeRequest: suspend () -> Unit = {},
 ) : AgentClient {
 
     companion object {
@@ -59,6 +61,15 @@ class OpenAiCompatibleClient(
                 .writeTimeout(30, TimeUnit.SECONDS)
                 .build()
         }
+
+        // Automatic scheduled work must not retransmit a POST with an unknown remote outcome.
+        private val scheduledHttp by lazy {
+            SHARED_HTTP.newBuilder().retryOnConnectionFailure(false)
+                .followRedirects(false).followSslRedirects(false).build()
+        }
+
+        internal fun forScheduledRequests(beforeRequest: suspend () -> Unit): OpenAiCompatibleClient =
+            OpenAiCompatibleClient(scheduledHttp, transportRetry = false, beforeRequest = beforeRequest)
     }
 
     /** 取消交给协程取消（await 已注册 invokeOnCancellation），不再用共享的可变字段 */
@@ -78,7 +89,9 @@ class OpenAiCompatibleClient(
                 } // 流式成功直接返回
             } catch (e: IOException) {
                 // C5：已经吐字后失败不再回退非流式，否则半截流 + 完整结果会叠加
-                if (received || (e is ApiHttpException && e.code !in setOf(400, 406, 415, 422))) throw e
+                if (received || (e is ApiHttpException && e.code !in setOf(400, 406, 415, 422)) ||
+                    (!transportRetry && e !is ApiHttpException)
+                ) throw e
             }
         }
         return nonStreaming(config, messages)
@@ -115,13 +128,22 @@ class OpenAiCompatibleClient(
         return body.toString()
     }
 
-    private fun buildRequest(config: ApiConfig, body: String): Request =
-        Request.Builder()
+    private fun buildRequest(config: ApiConfig, body: String): Request {
+        val payload = body.toRequestBody("application/json".toMediaType())
+        val requestBody = if (transportRetry) payload else object : okhttp3.RequestBody() {
+            override fun contentType() = payload.contentType()
+            override fun contentLength() = payload.contentLength()
+            // Also prevent automatic OkHttp follow-ups such as an HTTP 503 with Retry-After: 0.
+            override fun isOneShot() = true
+            override fun writeTo(sink: okio.BufferedSink) = payload.writeTo(sink)
+        }
+        return Request.Builder()
             .url(endpointUrl(config))
             .addHeader("Authorization", "Bearer ${config.apiKey}")
             .addHeader("Content-Type", "application/json")
-            .post(body.toRequestBody("application/json".toMediaType()))
+            .post(requestBody)
             .build()
+    }
 
     /** 粗略估算：中文约 1.5 字/token，英文偏差可接受；只用于「端点不给 usage」时的预算兜底 */
     private fun estimateTokens(chars: Int): Long = (chars * 2L / 3).coerceAtLeast(1)
@@ -167,6 +189,7 @@ class OpenAiCompatibleClient(
 
     /** C6：只对 429/5xx/网络异常重试一次，并做 400ms 退避；401/403 之类立即失败 */
     private suspend fun executeWithRetry(config: ApiConfig, body: String): ChatResult {
+        if (!transportRetry) return executeOnce(config, body)
         var attempt = 0
         while (true) {
             try {
@@ -185,6 +208,7 @@ class OpenAiCompatibleClient(
     }
 
     private suspend fun executeOnce(config: ApiConfig, body: String): ChatResult {
+        beforeRequest()
         val call = http.newCall(buildRequest(config, body))
         return call.readResponse { r ->
             if (!r.isSuccessful) {
@@ -210,6 +234,7 @@ class OpenAiCompatibleClient(
 
     private suspend fun stream(config: ApiConfig, messages: List<ChatMessage>, onDelta: (String) -> Unit): ChatResult {
         val body = requestBody(config, messages, stream = true)
+        beforeRequest()
         val call = http.newCall(buildRequest(config, body))
         return call.readResponse { r ->
             if (!r.isSuccessful) throw ApiHttpException(r.code, "HTTP ${r.code}")

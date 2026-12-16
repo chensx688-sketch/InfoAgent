@@ -1,15 +1,10 @@
 package com.infoagent.ui.agent
 
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
+import com.infoagent.ui.design.LiquidTextButton
+import com.infoagent.ui.design.LiquidButton
+import com.infoagent.ui.design.LiquidOutlinedButton
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -19,52 +14,28 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material.icons.outlined.Block
+import androidx.compose.material.icons.filled.ArrowBack
+import com.infoagent.ui.design.WorkspaceHeader
+import com.infoagent.ui.design.WorkspaceToolbarAction
 import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.ErrorOutline
-import androidx.compose.material.icons.outlined.Psychology
-import androidx.compose.material.icons.outlined.ThumbDown
-import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -74,11 +45,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.platform.LocalLifecycleOwner
-import androidx.lifecycle.viewmodel.compose.viewModel
-import com.infoagent.agent.BriefRun
-import com.infoagent.agent.model.Brief
-import com.infoagent.agent.model.TimelineItem
-import com.infoagent.data.db.MemoryFactEntity
 import com.infoagent.ui.util.TimeFormat
 import kotlinx.coroutines.launch
 
@@ -86,32 +52,50 @@ import kotlinx.coroutines.launch
 fun SettingsScreen(
     section: String? = null,
     vm: SettingsViewModel,
+    onBack: (() -> Unit)? = null,
 ) {
     val draft by vm.draft.collectAsState()
     val toast by vm.toast.collectAsState()
     val loading by vm.loading.collectAsState()
-    if (loading) {
-        com.infoagent.ui.design.AppSkeleton(lines = 6, label = "正在读取设置…", modifier = androidx.compose.ui.Modifier.padding(16.dp))
-        return
+    Column(Modifier.fillMaxSize()) {
+        WorkspaceHeader(
+            title = when (section) {
+                "model" -> "模型"
+                "capture" -> "消息采集"
+                "brief" -> "定时简报"
+                "enrich" -> "天气与搜索"
+                "data" -> "备份与回收站"
+                "cloud" -> "检查更新"
+                "about" -> "关于"
+                else -> "设置"
+            },
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+        ) {
+            onBack?.let { back ->
+                WorkspaceToolbarAction("返回", onClick = back) {
+                    Icon(Icons.Filled.ArrowBack, contentDescription = null)
+                }
+            }
+        }
+        if (loading) {
+            com.infoagent.ui.design.AppSkeleton(lines = 6, label = "正在读取设置…", modifier = Modifier.padding(16.dp))
+        } else if (section !in setOf("model", "capture", "brief", "enrich", "data", "cloud", "about")) {
+            com.infoagent.ui.design.WorkspaceMessage(
+                title = "没有这个设置分区",
+                body = "请返回设置首页选择分组。",
+                modifier = Modifier.padding(horizontal = 16.dp),
+            )
+        } else {
+            SettingsTab(
+                section = section,
+                draft = draft,
+                toast = toast,
+                onUpdate = vm::updateDraft,
+                onSave = vm::saveSettings,
+                onToastClear = vm::clearToast,
+            )
+        }
     }
-    // P1-3：section 缺失只显示空态，不 fallback 成全部区块
-    if (section == null) {
-        com.infoagent.ui.design.AppEmptyState(
-            icon = null,
-            title = "未选择分区",
-            description = "请从设置首页进入具体分组",
-            modifier = androidx.compose.ui.Modifier.fillMaxSize(),
-        )
-        return
-    }
-    SettingsTab(
-        section = section,
-        draft = draft,
-        toast = toast,
-        onUpdate = vm::updateDraft,
-        onSave = vm::saveSettings,
-        onToastClear = vm::clearToast,
-    )
 }
 
 @Composable
@@ -176,6 +160,8 @@ private fun SettingsTab(
                     throw e
                 } catch (_: com.infoagent.data.export.ImportService.TooLarge) {
                     "备份超过 12 MB，暂不支持导入"
+                } catch (e: com.infoagent.data.export.ImportService.RestoreConflict) {
+                    e.message
                 } catch (e: com.infoagent.data.export.ImportService.UnsupportedSchema) {
                     e.message
                 } catch (_: Exception) {
@@ -257,11 +243,11 @@ private fun SettingsTab(
             modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
         )
         Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Button(onClick = {
+            LiquidButton(onClick = {
                 onUpdate(baseUrl, model, endpoint, temperature.toDouble(), maxTokens.toIntOrNull() ?: 0)
                 onSave(apiKey)
             }) { Text("保存设置") }
-            TextButton(onClick = {
+            LiquidTextButton(onClick = {
                 if (!checking) {
                     checkJob = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
                         try {
@@ -289,13 +275,14 @@ private fun SettingsTab(
                     Spacer(Modifier.width(6.dp))
                     Text(it, style = MaterialTheme.typography.bodySmall)
                     Spacer(Modifier.width(8.dp))
-                    TextButton(onClick = onToastClear) { Text("知道了") }
+                    LiquidTextButton(onClick = onToastClear) { Text("知道了") }
                 }
             }
         }
 
-        Spacer(Modifier.height(20.dp))
-        EnrichSettingsSection(context)
+        }
+        if (show("enrich")) {
+            EnrichSettingsSection(context)
         }
         if (show("cloud")) {
             CloudSettingsSection(context)
@@ -323,7 +310,7 @@ private fun SettingsTab(
             )
             Spacer(Modifier.width(8.dp))
             if (!granted) {
-                TextButton(onClick = { com.infoagent.capture.NotificationAccess.openSettings(context) }) { Text("去开启") }
+                LiquidTextButton(onClick = { com.infoagent.capture.NotificationAccess.openSettings(context) }) { Text("去开启") }
             }
         }
         Spacer(Modifier.height(16.dp))
@@ -352,7 +339,7 @@ private fun SettingsTab(
             Text(if (islandOn) "已开启岛装饰（澎湃可能显示为浮窗）" else "未开启：只发普通通知", style = MaterialTheme.typography.bodySmall)
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = {
+            LiquidTextButton(onClick = {
                 scope.launch {
                     // 装饰一条真实通知再发：验证「只 +1 条」且岛能力生效
                     val db = com.infoagent.data.db.InfoAgentDatabase.get(context.applicationContext)
@@ -383,9 +370,10 @@ private fun SettingsTab(
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        val morningTime = remember { androidx.compose.runtime.mutableStateOf(com.infoagent.remind.BriefingPrefs.time(context, "MORNING").text()) }
-        val afternoonTime = remember { androidx.compose.runtime.mutableStateOf(com.infoagent.remind.BriefingPrefs.time(context, "AFTERNOON").text()) }
-        val eveningTime = remember { androidx.compose.runtime.mutableStateOf(com.infoagent.remind.BriefingPrefs.time(context, "EVENING").text()) }
+        val savedBriefingTimes = remember { com.infoagent.remind.BriefingPrefs.times(context) }
+        val morningTime = remember { androidx.compose.runtime.mutableStateOf(savedBriefingTimes.morning.text()) }
+        val afternoonTime = remember { androidx.compose.runtime.mutableStateOf(savedBriefingTimes.afternoon.text()) }
+        val eveningTime = remember { androidx.compose.runtime.mutableStateOf(savedBriefingTimes.evening.text()) }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
             com.infoagent.ui.util.TimeField(
                 label = "上午",
@@ -406,25 +394,21 @@ private fun SettingsTab(
                 modifier = Modifier.weight(1f),
             )
         }
-        TextButton(onClick = {
-            val ok = listOf(
-                "MORNING" to morningTime.value,
-                "AFTERNOON" to afternoonTime.value,
-                "EVENING" to eveningTime.value,
-            ).all { (_, t) -> com.infoagent.remind.BriefingPrefs.parse(t) != null }
-            if (!ok) {
-                android.widget.Toast.makeText(context, "时间格式应为 HH:mm", android.widget.Toast.LENGTH_SHORT).show()
-            } else {
-                com.infoagent.remind.BriefingPrefs.setTime(context, "MORNING", morningTime.value)
-                com.infoagent.remind.BriefingPrefs.setTime(context, "AFTERNOON", afternoonTime.value)
-                com.infoagent.remind.BriefingPrefs.setTime(context, "EVENING", eveningTime.value)
-                // A2：时点先后 + 窗口长度校验（不合法则回滚提示，不重排）
-                val invalid = com.infoagent.remind.BriefingPrefs.validate(context)
+        LiquidTextButton(onClick = {
+            val morning = morningTime.value
+            val afternoon = afternoonTime.value
+            val evening = eveningTime.value
+            scope.launch {
+                val invalid = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    com.infoagent.remind.BriefingPrefs.saveTimes(context, morning, afternoon, evening)
+                }
                 if (invalid != null) {
-                    android.widget.Toast.makeText(context, invalid, android.widget.Toast.LENGTH_LONG).show()
+                    val duration = if (invalid == "时间格式应为 HH:mm") android.widget.Toast.LENGTH_SHORT
+                        else android.widget.Toast.LENGTH_LONG
+                    android.widget.Toast.makeText(context, invalid, duration).show()
                 } else {
                     com.infoagent.remind.BriefingScheduler.scheduleAll(context)
-                    android.widget.Toast.makeText(context, "已保存，定时已重排", android.widget.Toast.LENGTH_SHORT).show()
+                    android.widget.Toast.makeText(context, "已保存简报时间", android.widget.Toast.LENGTH_SHORT).show()
                 }
             }
         }) { Text("保存并重排") }
@@ -468,7 +452,7 @@ private fun SettingsTab(
                 modifier = Modifier.weight(1f),
             )
             if (!exactOk) {
-                TextButton(onClick = {
+                LiquidTextButton(onClick = {
                     runCatching {
                         context.startActivity(
                             android.content.Intent(
@@ -485,17 +469,17 @@ private fun SettingsTab(
         if (show("data")) {
         Spacer(Modifier.height(16.dp))
         Text(
-            "导入是「合并」：同 dedup_key 的消息会跳过，本地已有数据不会被清空。",
+            "导入会跳过重复数据。若备份与本地记录冲突，会停止导入并保留本地数据。",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.height(4.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(
+            LiquidOutlinedButton(
                 onClick = { exportLauncher.launch("infoagent-backup.json") },
                 modifier = Modifier.weight(1f),
             ) { Text("导出备份") }
-            OutlinedButton(
+            LiquidOutlinedButton(
                 onClick = { importLauncher.launch(arrayOf("application/json", "text/plain")) },
                 modifier = Modifier.weight(1f),
             ) { Text("导入恢复") }
@@ -508,7 +492,7 @@ private fun SettingsTab(
         )
         ioMessage?.let {
             Text(it, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 4.dp))
-            TextButton(onClick = { ioMessage = null }) { Text("知道了") }
+            LiquidTextButton(onClick = { ioMessage = null }) { Text("知道了") }
         }
 
         Spacer(Modifier.height(20.dp))
@@ -557,21 +541,25 @@ private fun SettingsTab(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     } else {
-                        TextButton(onClick = {
+                        LiquidTextButton(onClick = {
                             scope.launch {
                                 val pipeline = com.infoagent.agent.AutoMemoPipeline(
                                     autoMemoDb,
                                     com.infoagent.agent.OpenAiCompatibleClient(),
                                     { null },
                                 )
-                                if (pipeline.retryDead(batch.jobId)) {
-                                    com.infoagent.agent.AutoMemoWorker.retryNow(context)
-                                    deadBatches = runCatching {
-                                        com.infoagent.agent.AutoMemoPipeline.deadBatchesOf(autoMemoDb)
-                                    }.getOrDefault(emptyList())
-                                    ioMessage = "已重试该批次，整理完成后会出现在临时事件里"
-                                } else {
-                                    ioMessage = "该批次缺少起点信息，无法重试"
+                                when (pipeline.retryDead(batch.jobId)) {
+                                    com.infoagent.agent.AutoMemoPipeline.DeadRetry.QUEUED -> {
+                                        com.infoagent.agent.AutoMemoWorker.retryNow(context)
+                                        deadBatches = runCatching {
+                                            com.infoagent.agent.AutoMemoPipeline.deadBatchesOf(autoMemoDb)
+                                        }.getOrDefault(emptyList())
+                                        ioMessage = "已加入重试队列，整理完成后会出现在临时事件里"
+                                    }
+                                    com.infoagent.agent.AutoMemoPipeline.DeadRetry.BUSY ->
+                                        ioMessage = "正在整理另一批消息，稍后再试这一批"
+                                    com.infoagent.agent.AutoMemoPipeline.DeadRetry.UNAVAILABLE ->
+                                        ioMessage = "这批记录已变化或缺少起点，无法重试"
                                 }
                             }
                         }) { Text("重试这一批") }
@@ -597,7 +585,7 @@ private fun SettingsTab(
                 recycleItems = db.memoryDao().recycleList(System.currentTimeMillis(), 50)
             }
         }
-        TextButton(onClick = { recycleOpen = true }) {
+        LiquidTextButton(onClick = { recycleOpen = true }) {
             Text(if (recycleItems.isEmpty()) "打开回收站" else "打开回收站（${recycleItems.size} 条）")
         }
         if (recycleOpen) {
@@ -622,7 +610,7 @@ private fun SettingsTab(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.weight(1f),
                                     )
-                                    TextButton(onClick = {
+                                    LiquidTextButton(onClick = {
                                         scope.launch {
                                             com.infoagent.data.export.RecycleController(db).restore(item.id)
                                             com.infoagent.remind.ReminderScheduler.syncMissing(context.applicationContext)
@@ -635,7 +623,7 @@ private fun SettingsTab(
                     }
                 },
                 confirmButton = {
-                    TextButton(onClick = {
+                    LiquidTextButton(onClick = {
                         scope.launch {
                             db.memoryDao().clearRecycle()
                             recycleItems = emptyList()
@@ -643,7 +631,7 @@ private fun SettingsTab(
                         }
                     }) { Text("清空") }
                 },
-                dismissButton = { TextButton(onClick = { recycleOpen = false }) { Text("关闭") } },
+                dismissButton = { LiquidTextButton(onClick = { recycleOpen = false }) { Text("关闭") } },
             )
         }
         }
@@ -657,7 +645,7 @@ private fun SettingsTab(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         var privacyOpen by remember { mutableStateOf(false) }
-        TextButton(onClick = { privacyOpen = true }) { Text("隐私说明") }
+        LiquidTextButton(onClick = { privacyOpen = true }) { Text("隐私说明") }
         if (privacyOpen) {
             AlertDialog(
                 onDismissRequest = { privacyOpen = false },
@@ -672,7 +660,7 @@ private fun SettingsTab(
                         style = MaterialTheme.typography.bodySmall,
                     )
                 },
-                confirmButton = { TextButton(onClick = { privacyOpen = false }) { Text("知道了") } },
+                confirmButton = { LiquidTextButton(onClick = { privacyOpen = false }) { Text("知道了") } },
             )
         }
         }
@@ -687,12 +675,3 @@ private fun SettingsTab(
  * 小区群、家长群、广告群一天几百条，会把真正重要的事淹掉。
  * 关掉之后 NotificationListenerService 直接丢弃该会话的通知（不入库、不进 prompt、不花钱）。
  */
-
-
-
-
-
-
-
-
-

@@ -67,6 +67,62 @@ class SlicePipelineTest {
         dateProvider = { "2026-11-04" },
     )
 
+    @Test
+    fun historicalCatchUpDefersFutureRowsWithoutLosingOutOfOrderIds() = runBlocking {
+        db = InfoAgentDatabase.build(context, "slice-historical-bound.db")
+        val expected = now
+        now = expected - 3_600_000L
+        seed()
+        val client = FakeClient(payload)
+        val pipe = pipeline(client)
+        assertEquals("OK", pipe.generateSlice("MANUAL", force = true).state)
+
+        val repo = MessageRepository(db)
+        suspend fun ingest(text: String, ts: Long) {
+            repo.ingest(IncomingMessage("wechat", "王总", "王总", "王总", "IN", "text", text, ts))
+        }
+        val eligible = "历史片段：九点开会"
+        val future = "次日片段：下午开会"
+        val late = "补到的旧通知：上午开会"
+        ingest(eligible, expected - 10_000L)
+        ingest(future, expected + 86_400_000L)
+        ingest(late, expected - 7_200_000L)
+        now = expected
+
+        val historical = pipe.generateSlice("MORNING", force = true, historicalUpperBoundTs = expected)
+        assertEquals("OK", historical.state)
+        assertTrue(eligible in client.lastUserPrompt)
+        assertTrue(future !in client.lastUserPrompt)
+        assertTrue(late !in client.lastUserPrompt)
+
+        now = expected + 86_400_000L
+        assertEquals("OK", pipe.generateSlice("MANUAL", force = true).state)
+        assertTrue(future in client.lastUserPrompt)
+        assertTrue(late in client.lastUserPrompt)
+    }
+
+    @Test
+    fun historicalContentDateDoesNotUsePastDaysRequestBudget() = runBlocking {
+        db = InfoAgentDatabase.build(context, "slice-historical-budget.db")
+        val today = "2026-11-04"
+        val yesterday = "2026-11-03"
+        val expected = com.infoagent.data.util.DayBoundary.dayRange(yesterday)[0] + 10 * 3_600_000L
+        MessageRepository(db).ingest(IncomingMessage(
+            "wechat", "合成会话", "合成会话", "同学", "IN", "text", "记得交测量手簿", expected - 1000L,
+        ))
+        val dao = db.agentDao()
+        dao.ensureBudget(today, BudgetGuard.USE_BRIEF)
+        repeat(3) { dao.addBudgetUsage(today, BudgetGuard.USE_BRIEF, 0, 0, 0.0) }
+        val client = FakeClient(payload)
+        val run = pipeline(client).generateSlice("MORNING", force = true,
+            historicalUpperBoundTs = expected, scheduledBizDate = yesterday)
+        assertEquals("SKIPPED", run.state)
+        assertEquals(0, client.calls)
+        assertEquals(yesterday, db.briefSliceDao().byId(run.sliceId)?.bizDate)
+        assertEquals(3L, dao.budgetOf(today, BudgetGuard.USE_BRIEF)?.count)
+        assertEquals(null, dao.budgetOf(yesterday, BudgetGuard.USE_BRIEF))
+    }
+
     private suspend fun seed() {
         MessageRepository(db).ingest(
             IncomingMessage("wechat", "王总", "王总", "王总", "IN", "text", "三点开会", now - 600_000L),
@@ -77,6 +133,45 @@ class SlicePipelineTest {
         MessageRepository(db).ingest(
             IncomingMessage("wechat", "李总", "李总", "李总", "IN", "text", "报价单已发你", now - 60_000L),
         )
+    }
+
+    @Test
+    fun importedLegacySliceDoesNotHideNewMessagesFromTheNextBrief() = runBlocking {
+        val from = now - 3_600_000L
+        val oldEnding = now - 600_000L
+        val initial = IncomingMessage(
+            "wechat", "跨日值班", "跨日值班", "实训小组", "IN", "text",
+            "旧的待办原话，不应重复进入", from + 30_000L,
+        )
+        val source = InfoAgentDatabase.build(context, "slice-legacy-src.db")
+        val backup = try {
+            val old = MessageRepository(source).ingest(initial) as com.infoagent.data.repo.IngestResult.Created
+            source.briefSliceDao().insert(
+                com.infoagent.data.db.BriefSliceEntity(
+                    bizDate = "2026-11-04", seq = 1, trigger = "MORNING", state = "OK",
+                    fromTs = from, toTs = oldEnding, createdAt = oldEnding,
+                    payloadJson = payload, coveredMaxId = old.id,
+                ),
+            )
+            com.infoagent.data.export.ExportService(source).export()
+        } finally {
+            source.close()
+        }
+        db = InfoAgentDatabase.build(context, "slice-legacy-dst.db")
+        com.infoagent.data.export.ImportService(db).restore(backup)
+        assertEquals(0L, db.briefSliceDao().maxCoveredId("2026-11-04"))
+        val fresh = "新的原话：实训改到四楼"
+        val added = MessageRepository(db).ingest(initial.copy(content = fresh, ts = oldEnding + 30_000L))
+            as com.infoagent.data.repo.IngestResult.Created
+        val client = FakeClient(payload)
+        val next = pipeline(client).generateSlice("MANUAL")
+        assertEquals("OK", next.state)
+        assertEquals(2, next.seq)
+        assertEquals(oldEnding, next.fromTs)
+        assertEquals(1, next.newCount)
+        assertTrue(fresh in client.lastUserPrompt)
+        assertTrue(initial.content !in client.lastUserPrompt)
+        assertEquals(added.id, db.briefSliceDao().maxCoveredId("2026-11-04"))
     }
 
     @Test
@@ -371,5 +466,103 @@ class SlicePipelineTest {
         val run = p.generateSlice("MANUAL", force = true)
         assertEquals("FAILED", run.state)
         assertTrue("要把模型原话回显：" + run.error, run.error.orEmpty().contains("好的，我来帮你整理"))
+    }
+
+    @Test fun priorityConversationIsSurfacedByTodayAndScheduledBriefing() = runBlocking {
+        db = InfoAgentDatabase.build(context, "priority-brief.db")
+        val dao = db.messageDao()
+        val repo = MessageRepository(db)
+        val ordinary = "项目资料已同步到文件夹"
+        repo.ingest(IncomingMessage("wechat", "priority-peer", "优先同学", "同学", "IN", "text", ordinary, now - 5000))
+        repo.ingest(IncomingMessage("wechat", "control-peer", "普通同学", "同学", "IN", "text", "蓝色文件夹里有照片", now - 6000))
+        dao.setConversationPriority("priority-peer", 1L)
+        val rows = dao.messagesBetween(now - 60_000, now + 1000)
+        val peers = listOfNotNull(dao.conversation("priority-peer"), dao.conversation("control-peer"))
+        val receipts = com.infoagent.data.repo.TodayAgenda.classify(rows, peers)
+        assertEquals(com.infoagent.capture.Attention.Kind.IMPORTANT, receipts.single { it.message.content == ordinary }.kind)
+        assertEquals(com.infoagent.capture.Attention.Kind.NORMAL, receipts.single { it.message.peerId == "control-peer" }.kind)
+        val client = FakeClient(payload)
+        pipeline(client).generateSlice("MORNING")
+        assertEquals("Priority conversations without FOCUS still reach the scheduled brief", 1, client.calls)
+        assertTrue(ordinary in client.lastUserPrompt)
+        assertTrue("蓝色文件夹里有照片" !in client.lastUserPrompt)
+    }
+
+    @Test fun scheduledBriefHonorsFocusPriorityIgnoreMuteAndGroupRules() = runBlocking {
+        db = InfoAgentDatabase.build(context, "brief-rule-precedence.db")
+        val dao = db.messageDao()
+        val repo = MessageRepository(db)
+        suspend fun add(peer: String, text: String, group: Boolean = false) {
+            repo.ingest(IncomingMessage("wechat", peer, peer, "测试同学", "IN", "text", text, now - 5000, isGroup = group))
+        }
+        suspend fun rule(peer: String, action: String) {
+            dao.insertWatchRule(com.infoagent.data.db.WatchRuleEntity(ruleType = "PEER", value = peer, action = action, createdAt = now))
+        }
+        add("priority", "蓝色文件在桌上")
+        add("focused", "绿色文件在桌上")
+        add("ignored", "紫色文件在桌上")
+        add("muted", "黄色文件在桌上")
+        add("group", "有人能帮我看一下吗", group = true)
+        add("priority-group", "群里新加了一个文件夹", group = true)
+        for (peer in listOf("priority", "ignored", "muted", "priority-group")) dao.setConversationPriority(peer, 1L)
+        for (peer in listOf("focused", "muted", "ignored")) rule(peer, "FOCUS")
+        rule("ignored", "IGNORE")
+        dao.setConversationMuted("muted", 1L)
+        val client = FakeClient(payload)
+        pipeline(client).generateSlice("MORNING")
+        assertEquals(1, client.calls)
+        val prompt = client.lastUserPrompt
+        assertTrue("蓝色文件在桌上" in prompt)
+        assertTrue("绿色文件在桌上" in prompt)
+        assertTrue("群里新加了一个文件夹" in prompt)
+        for (excluded in listOf("紫色文件在桌上", "黄色文件在桌上", "有人能帮我看一下吗")) {
+            assertTrue("Unexpected scheduled brief material: $excluded", excluded !in prompt)
+        }
+    }
+
+    @Test
+    fun filteredNotificationsDoNotStartAutomaticBrief() = runBlocking {
+        db = InfoAgentDatabase.build(context, "slice-muted-noise.db")
+        val client = FakeClient(payload)
+        for (text in listOf("收到", "扫码领券", "哈哈哈", "这部电影还挺好看的")) {
+            MessageRepository(db).ingest(IncomingMessage("wechat", "群", "群", "人", "IN", "text", text, now - 5000))
+        }
+        assertEquals("SKIPPED", pipeline(client).generateSlice("MORNING").state)
+        assertEquals(0, client.calls)
+        seed()
+        val next = pipeline(client).generateSlice("MANUAL")
+        assertEquals("OK", next.state)
+        assertEquals(1, next.newCount.toInt())
+        assertTrue("三点开会" in client.lastUserPrompt)
+        assertTrue("扫码领券" !in client.lastUserPrompt)
+    }
+
+    @Test
+    fun invalidEvidenceRemovedFromSavedBriefAndUi() = runBlocking {
+        db = InfoAgentDatabase.build(context, "slice-invalid-refs.db")
+        seed()
+        val client = FakeClient(payload.replace("\"15:00\"", "\"15:00\",\"refs\":[999999]"))
+        val result = pipeline(client).generateSlice("MORNING")
+        assertTrue(result.brief?.wechatPoints?.isEmpty() == true)
+        val saved = db.briefSliceDao().byId(result.sliceId)?.payloadJson.orEmpty()
+        assertTrue(saved.isNotBlank() && "999999" !in saved && "下午三点开会" !in saved)
+    }
+
+    @Test fun preferenceReachesPromptUntilDisabled() = runBlocking {
+        db = InfoAgentDatabase.build(context, "slice-preference.db")
+        val dao = db.memoryDao()
+        val pref = "实训消息优先标明场地"
+        val id = dao.insertFact(com.infoagent.data.db.MemoryFactEntity(
+            category = "PREFERENCE", subject = "user:sample", factText = pref, confidence = 100,
+            evidenceCount = 1, sourceRefs = "user", status = "ACTIVE", createdAt = now, updatedAt = now,
+        ))
+        val client = FakeClient(payload)
+        seed()
+        assertEquals("OK", pipeline(client).generateSlice("MANUAL").state)
+        assertTrue(pref in client.lastUserPrompt)
+        dao.dismissFact(id, now)
+        seed2()
+        assertEquals("OK", pipeline(client).generateSlice("MANUAL").state)
+        assertTrue(pref !in client.lastUserPrompt)
     }
 }

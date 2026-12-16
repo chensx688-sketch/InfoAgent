@@ -9,29 +9,29 @@ import androidx.compose.ui.graphics.Color
 import com.infoagent.ui.design.InfoTypography
 
 // 蓝色表示可操作内容，红色保留给错误和破坏性操作。
-val Ink950 = Color(0xFF0E1117)
-val Ink900 = Color(0xFF141820)
-val Ink850 = Color(0xFF1B2029) // 卡片底
-val Ink800 = Color(0xFF222834)
-val Ink750 = Color(0xFF2B313C) // 悬浮层
-val Ink700 = Color(0xFF343C48) // 最高层（弹层/输入框）
-val OnDark = Color(0xFFF7F9FC)          // 主文字：接近纯白，深色底上才叫"看得清"
-val OnVariantDark = Color(0xFFB7C1CF)
+val Ink950 = Color(0xFF050505)
+val Ink900 = Color(0xFF101010)
+val Ink850 = Color(0xFF1B1B1B) // 卡片底
+val Ink800 = Color(0xFF232323)
+val Ink750 = Color(0xFF2C2C2C) // 悬浮层
+val Ink700 = Color(0xFF363636) // 最高层（弹层/输入框）
+val OnDark = Color(0xFFF5F5F7)          // 主文字：接近纯白，深色底上才叫"看得清"
+val OnVariantDark = Color(0xFFB1B1B8)
 val OutlineDark = Color(0x1FFFFFFF)
-val DividerDark = Color(0x12FFFFFF)
+val DividerDark = Color(0x22FFFFFF)
 
 // ── 浅色（保留可用，同样走「磨砂纸」而不是刺眼纯白）──────────
-val SurfaceLight = Color(0xFFF2F4F8)
+val SurfaceLight = Color(0xFFF5F5F7)
 val CardLight = Color(0xFFFFFFFF)
 val CardHighLight = Color(0xFFEFF2F8)
-val OnLight = Color(0xFF141820)
+val OnLight = Color(0xFF101010)
 val OnVariantLight = Color(0xFF515C6C)
 val OutlineLight = Color(0x14000000)
 val DividerLight = Color(0x0F000000)
 
 // ── 状态色（低饱和，只在需要被看见的地方用）──────────────────
 
-val PrimaryDark = Color(0xFF70BCFF)
+val PrimaryDark = Color(0xFF52A4FF)
 val PrimaryLight = Color(0xFF005BBF)
 /** 警告：柔和橙红（coral），顶部采集告警只用它 */
 val WarnAmber = Color(0xFFFF9E7A)

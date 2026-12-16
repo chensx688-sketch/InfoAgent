@@ -65,6 +65,65 @@ class NotificationChannelTest {
     }
 
     @Test
+    fun capturedMessageBecomesOneSourcedTodayTaskWithAnUndoableReminder() = runBlocking {
+        val db = InfoAgentDatabase.get(context)
+        val messages = db.messageDao()
+        val memos = db.memoDao()
+        val schedules = db.scheduleDao()
+        val inbox = com.infoagent.data.repo.MessageRepository(db)
+        val tasks = com.infoagent.data.repo.MemoRepository(db)
+        val now = System.currentTimeMillis()
+        val day = com.infoagent.data.util.DayBoundary.dayOf(now)
+        val range = com.infoagent.data.util.DayBoundary.dayRange(day)
+        val content = "今天要交测量报告"
+        val raw = com.infoagent.capture.RawNotification(
+            com.infoagent.capture.NotificationParser.WECHAT,
+            "实训同学", content, null, "test-tag", "msg", now,
+        )
+        val parsed = (com.infoagent.capture.NotificationParser.parse(raw) as com.infoagent.capture.ParseOutcome.Messages)
+            .messages.single()
+        val id = (inbox.ingest(parsed) as com.infoagent.data.repo.IngestResult.Created).id
+        assertEquals(com.infoagent.data.repo.IngestResult.Duplicate(id), inbox.ingest(parsed))
+
+        val rows = messages.messagesBetween(range[0], range[1])
+        assertEquals(listOf(id), rows.map { it.id })
+        val receipts = com.infoagent.data.repo.TodayAgenda.classify(rows, listOfNotNull(messages.conversation(parsed.peerId)))
+        assertEquals(com.infoagent.capture.Attention.Kind.IMPORTANT, receipts.single().kind)
+        val note = com.infoagent.data.repo.TodayAgenda.rank(receipts, emptyList(), now).single()
+            as com.infoagent.data.repo.AgendaItem.Note
+        val origin = com.infoagent.data.repo.RefFocusBuilder.load(messages, listOf(note.receipt.message.id))
+        val focused = origin.rows.single { it.focused }.msg
+        assertEquals(id, focused.id)
+        assertEquals(content, focused.content)
+        assertEquals("wechat", focused.appSource)
+
+        val memoId = requireNotNull(tasks.addFromMessage(focused.id, day))
+        assertEquals(memoId, tasks.addFromMessage(focused.id, day))
+        val memo = requireNotNull(memos.byId(memoId))
+        val agendaTask = com.infoagent.data.repo.TodayAgenda.rank(receipts, listOf(memo), now).single()
+            as com.infoagent.data.repo.AgendaItem.Task
+        assertEquals(id, agendaTask.memo.sourceMsgId)
+        assertEquals(id, tasks.sourceFocus(memo).rows.single { it.focused }.msg.id)
+
+        // Manual conversion intentionally sets no time; the user edits the memo to add one.
+        assertNull(schedules.reminderOfMemo(memoId))
+        val due = now + 600_000L
+        tasks.updateText(memoId, content, due)
+        ReminderScheduler.sync(context, memoId)
+        val originalReminder = requireNotNull(schedules.reminderOfMemo(memoId))
+        assertEquals(due, originalReminder.fireAt)
+        tasks.toggleDone(memoId, true)
+        ReminderScheduler.sync(context, memoId)
+        assertNull(schedules.reminderOfMemo(memoId))
+        assertTrue(com.infoagent.data.repo.TodayAgenda.rank(receipts, listOf(requireNotNull(memos.byId(memoId))), now).isEmpty())
+        tasks.toggleDone(memoId, false)
+        ReminderScheduler.sync(context, memoId)
+        val restored = requireNotNull(schedules.reminderOfMemo(memoId))
+        assertNotEquals(originalReminder.id, restored.id)
+        assertEquals(due, restored.fireAt)
+    }
+
+    @Test
     fun reminderTracksMemoLifecycle() = runBlocking {
         val db = InfoAgentDatabase.get(context)
         val repo = com.infoagent.data.repo.MemoRepository(db)

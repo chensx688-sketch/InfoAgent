@@ -1,5 +1,8 @@
 package com.infoagent.ui.messages
 
+import com.infoagent.ui.design.LiquidTextButton
+import com.infoagent.ui.design.LiquidIconButton
+import com.infoagent.ui.design.LiquidFilterChip
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.EnterTransition
@@ -45,16 +48,13 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -103,7 +103,8 @@ import androidx.compose.runtime.derivedStateOf
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
-fun MessagesScreen(vm: MessagesViewModel = viewModel()) {
+fun MessagesScreen(vm: MessagesViewModel = viewModel(), onOpenAiMemos: (() -> Unit)? = null) {
+    val paneActive = com.infoagent.ui.nav.LocalWorkspacePaneActive.current
     val reduceMotion = com.infoagent.ui.design.rememberReduceMotion()
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -111,20 +112,30 @@ fun MessagesScreen(vm: MessagesViewModel = viewModel()) {
     val capture by vm.capture.collectAsState()
     val convPoints by vm.convPoints.collectAsState()
     val focusPeers by vm.focusPeers.collectAsState()
+    val aiMemos by vm.aiMessageMemos.collectAsState(initial = emptyList())
+    var aiExpanded by rememberSaveable { mutableStateOf(false) }
+    var aiMemoId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var original by remember { mutableStateOf<WechatMessageEntity?>(null) }
 
     // 一次性动作：只在进页面时做，别跟着轮询反复跑
-    androidx.compose.runtime.LaunchedEffect(Unit) {
+    androidx.compose.runtime.LaunchedEffect(paneActive) {
+        if (!paneActive) return@LaunchedEffect
         vm.refreshBriefPoints()
         vm.ensureCaptureBound()
     }
     // 采集状态每 5 秒对齐一次；只在 RESUMED 时轮询，退到后台就停（原来会一直在后台查库）
-    PollWhileResumed(intervalMs = 5_000L) { vm.refreshCaptureState() }
+    if (paneActive) PollWhileResumed(intervalMs = 5_000L) { vm.refreshCaptureState() }
 
     var selectedPeer by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedAnchor by rememberSaveable { mutableStateOf<Long?>(null) }
     // 切 Tab 再回来要保住搜索态（配合 MainActivity 的 SaveableStateHolder）
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     var searchResults by remember { mutableStateOf<List<SearchHit>>(emptyList()) }
+    var finishedQuery by remember { mutableStateOf<String?>(null) }
+    var failedQuery by remember { mutableStateOf<String?>(null) }
+    var retrySearch by remember { mutableStateOf(0) }
+    var searchSource by rememberSaveable { mutableStateOf(QuerySource.All.name) }
     // 会话列表的快速筛选：关注 / 群聊 就是简报里最常翻的两类，省得在百来个会话里找
     var filter by rememberSaveable { mutableStateOf(ConvFilter.All.name) }
     var importOpen by remember { mutableStateOf(false) }
@@ -136,26 +147,92 @@ fun MessagesScreen(vm: MessagesViewModel = viewModel()) {
             toast = null
         }
     }
-    androidx.compose.runtime.LaunchedEffect(searchOpen, query) {
+    androidx.compose.runtime.LaunchedEffect(searchOpen, query, searchSource, paneActive, retrySearch) {
+        if (!paneActive) return@LaunchedEffect
+        val searchKey = "$searchSource:$query"
         searchResults = emptyList()
+        finishedQuery = null
+        failedQuery = null
         if (searchOpen && query.isNotBlank()) {
             kotlinx.coroutines.delay(230)
             try {
-                searchResults = vm.searchWithContext(query)
+                searchResults = vm.searchWithContext(query, QuerySource.valueOf(searchSource).app)
+                finishedQuery = searchKey
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (_: Exception) {
-                toast = "搜索失败，请重试"
+                failedQuery = searchKey
             }
         }
     }
 
     val selectedName = conversations.firstOrNull { it.peerId == selectedPeer }?.name ?: selectedPeer.orEmpty()
 
+    aiMemoId?.let { id ->
+        AiMessageOriginals(vm, id, onDismiss = { aiMemoId = null }, onOpen = {
+            aiMemoId = null
+            original = it
+        })
+    }
+    original?.let { message ->
+        OriginalMessageDialog(
+            message,
+            onDismiss = { original = null },
+            onOpenConversation = {
+                original = null
+                selectedAnchor = message.id
+                selectedPeer = message.peerId
+            },
+            onCopy = { clipboard.setText(AnnotatedString(message.content)); toast = "已复制" },
+        )
+    }
+
     val dock = com.infoagent.ui.design.LocalDockInset.current
     val overlay = selectedPeer == null && !searchOpen && conversations.isNotEmpty()
     Column(Modifier.fillMaxSize().padding(bottom = if (overlay) 0.dp else dock)) {
-        if (selectedPeer == null && !searchOpen && conversations.isNotEmpty()) CaptureStatusCard(
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = when {
+                    selectedPeer != null -> selectedName
+                    searchOpen -> "搜索消息"
+                    else -> "消息"
+                },
+                style = MaterialTheme.typography.headlineMedium,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (searchOpen && selectedPeer == null) LiquidIconButton(onClick = {
+                searchOpen = !searchOpen
+                if (!searchOpen) {
+                    query = ""
+                    searchResults = emptyList()
+                }
+            }) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "退出搜索") }
+            if (selectedPeer == null) LiquidIconButton(onClick = { importOpen = true }) {
+                Icon(Icons.Outlined.ContentPaste, contentDescription = "手动导入")
+            }
+        }
+
+
+        if (!searchOpen && selectedPeer == null) {
+            LiquidTextButton(onClick = { searchOpen = true }, modifier = Modifier.padding(horizontal = 16.dp)) {
+                Icon(Icons.Outlined.Search, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text("搜索聊天原话")
+            }
+            if (aiMemos.isNotEmpty()) AiInbox(
+                memos = aiMemos,
+                expanded = aiExpanded,
+                onToggle = { aiExpanded = !aiExpanded },
+                onOpenAiMemos = onOpenAiMemos,
+                onOriginals = { aiMemoId = it },
+            )
+        }
+        if (selectedPeer == null && !searchOpen && capture.checked) CaptureStatusCard(
             permission = capture.permission,
             connected = capture.serviceBound,
             rebinding = capture.rebinding,
@@ -168,34 +245,6 @@ fun MessagesScreen(vm: MessagesViewModel = viewModel()) {
             onStartCapture = { vm.startBackgroundCapture() },
             onStopKeepAlive = { vm.stopBackgroundCapture() },
         )
-
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = when {
-                    selectedPeer != null -> selectedName
-                    searchOpen -> "搜索消息"
-                    conversations.isEmpty() -> "收件箱"
-                    else -> "${conversations.size} 个会话"
-                },
-                style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.weight(1f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (conversations.isNotEmpty()) IconButton(onClick = {
-                searchOpen = !searchOpen
-                if (!searchOpen) {
-                    query = ""
-                    searchResults = emptyList()
-                }
-            }) { Icon(Icons.Outlined.Search, contentDescription = "搜索") }
-            IconButton(onClick = { importOpen = true }) {
-                Icon(Icons.Outlined.ContentPaste, contentDescription = "手动导入")
-            }
-        }
 
         AnimatedVisibility(
             // 搜索框开着时先让搜索占用视线，筛选条等关掉再出来
@@ -215,23 +264,9 @@ fun MessagesScreen(vm: MessagesViewModel = viewModel()) {
                         ConvFilter.Focus -> conversations.count { it.peerId in focusPeers }
                         ConvFilter.Group -> conversations.count { it.isGroup }
                     }
-                    FilterChip(
+                    LiquidFilterChip(
                         selected = current == item,
                         onClick = { filter = item.name },
-                        shape = RoundedCornerShape(10.dp),
-                        // 1.77 是纯黑/白 + 磨砂风格：chip 不描边，用主题色垫底区分选中
-                        colors = FilterChipDefaults.filterChipColors(
-                            containerColor = Color.Transparent,
-                            labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                            selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
-                            selectedLabelColor = MaterialTheme.colorScheme.primary,
-                        ),
-                        border = FilterChipDefaults.filterChipBorder(
-                            enabled = true,
-                            selected = current == item,
-                            borderColor = MaterialTheme.colorScheme.outline,
-                            selectedBorderColor = Color.Transparent,
-                        ),
                         label = {
                             Text(
                                 "${item.label} $n",
@@ -244,7 +279,7 @@ fun MessagesScreen(vm: MessagesViewModel = viewModel()) {
         }
 
         AnimatedVisibility(
-            visible = searchOpen,
+            visible = searchOpen && selectedPeer == null,
             enter = fadeIn(if (reduceMotion) Motion.snap() else Motion.enter) +
                 if (reduceMotion) {
                     EnterTransition.None
@@ -258,15 +293,26 @@ fun MessagesScreen(vm: MessagesViewModel = viewModel()) {
                     slideOutVertically(Motion.exitOffset) { -it / 6 }
                 },
         ) {
-            OutlinedTextField(
-                value = query,
-                onValueChange = { q ->
-                    query = q
-                },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
-                singleLine = true,
-                placeholder = { Text("搜索消息内容（支持中文）") },
-            )
+            Column {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { q ->
+                        query = q
+                    },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                    singleLine = true,
+                    placeholder = { Text("关键词、原话") },
+                )
+                Row(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    QuerySource.entries.forEach { source ->
+                        LiquidFilterChip(
+                            selected = searchSource == source.name,
+                            onClick = { searchSource = source.name },
+                            label = { Text(source.label) },
+                        )
+                    }
+                }
+            }
         }
 
         toast?.let {
@@ -280,8 +326,11 @@ fun MessagesScreen(vm: MessagesViewModel = viewModel()) {
         }
 
         // 系统返回键：详情/搜索先回列表，不再直接退出 App
-        BackHandler(enabled = selectedPeer != null || searchOpen) {
-            if (searchOpen) {
+        BackHandler(enabled = paneActive && (selectedPeer != null || searchOpen)) {
+            if (selectedPeer != null) {
+                selectedPeer = null
+                selectedAnchor = null
+            } else if (searchOpen) {
                 searchOpen = false
                 query = ""
                 searchResults = emptyList()
@@ -291,30 +340,35 @@ fun MessagesScreen(vm: MessagesViewModel = viewModel()) {
         }
 
         when {
-            searchOpen && query.isNotBlank() -> SearchResults(
-                results = searchResults,
-                query = query,
-                onOpen = { m ->
-                    selectedPeer = m.peerId
-                    searchOpen = false
-                    query = ""
-                    searchResults = emptyList()
-                },
-            )
+            selectedPeer == null && searchOpen && query.isNotBlank() -> when {
+                failedQuery == "$searchSource:$query" -> Column(Modifier.padding(20.dp)) {
+                    Text("搜索失败，未能读取消息")
+                    LiquidTextButton(onClick = { failedQuery = null; retrySearch++ }) { Text("重试搜索") }
+                }
+                finishedQuery != "$searchSource:$query" -> Text("正在搜索…", Modifier.padding(20.dp))
+                else -> SearchResults(
+                    results = searchResults,
+                    query = query,
+                    sourceFiltered = searchSource != QuerySource.All.name,
+                    onOpen = { original = it },
+                )
+            }
+            selectedPeer == null && searchOpen -> Text("输入关键词查找原话", Modifier.padding(20.dp))
             selectedPeer != null -> MessageDetail(
                 vm = vm,
                 peerId = selectedPeer!!,
                 peerName = selectedName,
                 point = convPoints[selectedPeer!!],
                 isGroup = conversations.firstOrNull { it.peerId == selectedPeer }?.isGroup == true,
-                onBack = { selectedPeer = null },
+                onBack = { selectedPeer = null; selectedAnchor = null },
+                anchorMessageId = selectedAnchor,
                 onToast = { toast = it },
                 onCopy = { clipboard.setText(AnnotatedString(it)) },
                 onFlag = { m, flag -> vm.setFlag(m, flag) },
                 onTodo = { m -> vm.turnIntoTodo(m) { toast = it } },
             )
             conversations.isEmpty() -> EmptyConversations(
-                granted = capture.permission,
+                capture = capture,
                 onEnableCapture = { com.infoagent.capture.NotificationAccess.openSettings(context) },
                 onImport = { importOpen = true },
             )
@@ -375,7 +429,7 @@ fun MessagesScreen(vm: MessagesViewModel = viewModel()) {
         }
     }
 
-    if (importOpen) {
+    if (paneActive && importOpen) {
         ImportDialog(
             onDismiss = { importOpen = false },
             onImport = { text ->
@@ -427,16 +481,17 @@ private fun CaptureStatusCard(
     var details by rememberSaveable { mutableStateOf(false) }
 
     val tone = when {
-        message != null -> com.infoagent.ui.theme.AlertRed
+        rebinding -> MaterialTheme.colorScheme.primary
         connected -> com.infoagent.ui.theme.SuccessGreen
         else -> com.infoagent.ui.theme.AlertRed
     }
     val title = when {
-        message != null -> "采集出了点问题"
+        rebinding -> "正在连接通知监听"
         connected -> "采集正常"
         else -> "监听已断开"
     }
     val subtitle = when {
+        rebinding -> null
         message != null -> message
         connected -> null
         else -> "后台监听被系统回收了，点「立即重连」通常能恢复。"
@@ -501,7 +556,7 @@ private fun CaptureStatusCard(
                 )
                 Spacer(Modifier.weight(1f))
                 if (normal) {
-                    IconButton(onClick = { details = false }, modifier = Modifier.size(22.dp)) {
+                    LiquidIconButton(onClick = { details = false }, modifier = Modifier.size(22.dp)) {
                         Icon(
                             Icons.Outlined.ExpandLess,
                             contentDescription = "收起",
@@ -529,7 +584,7 @@ private fun CaptureStatusCard(
 }
 @Composable
 private fun EmptyConversations(
-    granted: Boolean,
+    capture: CaptureUiState,
     onEnableCapture: () -> Unit,
     onImport: () -> Unit,
 ) {
@@ -538,19 +593,25 @@ private fun EmptyConversations(
         Column(Modifier.widthIn(max = 360.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             com.infoagent.ui.design.InboxMark()
             Spacer(Modifier.height(26.dp))
-            Text(if (granted) "等待新消息" else "收好重要的消息",
+            Text(when {
+                !capture.checked -> "查看收件箱"
+                !capture.permission -> "还没有收录消息"
+                capture.rebinding -> "正在连接通知监听"
+                !capture.serviceBound -> "暂无消息，监听未连接"
+                else -> "等待新消息"
+            },
                 style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)
             Spacer(Modifier.height(10.dp))
             Text(
-                if (granted) "微信和 QQ 的新通知会出现在这里。你也可以粘贴已有的聊天记录。"
+                if (capture.permission) "连接后，微信和 QQ 的新通知会出现在这里。也可以直接粘贴聊天记录。"
                 else "开启通知使用权，收集微信和 QQ 的新消息。也可以先粘贴一段聊天记录。",
                 style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(28.dp))
-            if (!granted) {
+            if (capture.checked && !capture.permission) {
                 com.infoagent.ui.design.PrimaryPill("开启通知使用权", onClick = onEnableCapture)
-                TextButton(onClick = onImport) { Text("粘贴导入") }
+                LiquidTextButton(onClick = onImport) { Text("粘贴导入") }
             } else {
                 com.infoagent.ui.design.PrimaryPill("粘贴导入", onClick = onImport)
             }
@@ -584,7 +645,7 @@ private fun FilterEmpty(label: String, onReset: () -> Unit) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 6.dp),
             )
-            TextButton(onClick = onReset, modifier = Modifier.padding(top = 4.dp)) { Text("查看全部") }
+            LiquidTextButton(onClick = onReset, modifier = Modifier.padding(top = 4.dp)) { Text("查看全部") }
         }
     }
 }
@@ -744,7 +805,7 @@ private fun ConversationRow(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun SearchResults(results: List<SearchHit>, query: String, onOpen: (WechatMessageEntity) -> Unit) {
+private fun SearchResults(results: List<SearchHit>, query: String, sourceFiltered: Boolean, onOpen: (WechatMessageEntity) -> Unit) {
     if (results.isEmpty()) {
         Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -755,9 +816,9 @@ private fun SearchResults(results: List<SearchHit>, query: String, onOpen: (Wech
                     modifier = Modifier.size(28.dp),
                 )
                 Spacer(Modifier.height(8.dp))
-                Text("没有匹配的消息", style = MaterialTheme.typography.bodyMedium)
+                Text(if (sourceFiltered) "当前来源没有匹配的结果" else "没有匹配的消息", style = MaterialTheme.typography.bodyMedium)
                 Text(
-                    "试试更短的关键词，中文按两字一组检索",
+                    if (sourceFiltered) "可切换来源，或换个关键词" else "换个关键词再试试",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -865,8 +926,8 @@ private fun ImportDialog(onDismiss: () -> Unit, onImport: (String) -> Unit) {
                 )
             }
         },
-        confirmButton = { TextButton(onClick = { onImport(text) }) { Text("导入") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+        confirmButton = { LiquidTextButton(onClick = { onImport(text) }) { Text("导入") } },
+        dismissButton = { LiquidTextButton(onClick = onDismiss) { Text("取消") } },
     )
 }
 

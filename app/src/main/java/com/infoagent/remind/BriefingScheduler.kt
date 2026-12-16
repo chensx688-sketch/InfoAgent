@@ -1,23 +1,29 @@
 package com.infoagent.remind
 
 import android.content.Context
+import android.util.Log
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.workDataOf
+import com.infoagent.data.db.InfoAgentDatabase
 import java.time.Duration
-import java.time.LocalTime
+import java.time.Instant
+import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
-/**
- * 三段简报定时（§10）：10:00 / 13:30 / 22:00（可调）。
- * 用 PeriodicWorkRequest + initialDelay 对齐下一个触发点；unique name 幂等 UPDATE。
- */
+/** Periodic work wakes the registry. Only an exact, persisted ticket can run a brief. */
 object BriefingScheduler {
-
     data class Slot(val window: String, val hour: Int, val minute: Int, val label: String)
 
     val SLOTS = listOf(
@@ -25,71 +31,101 @@ object BriefingScheduler {
         Slot("AFTERNOON", 13, 30, "下午"),
         Slot("EVENING", 22, 0, "晚间"),
     )
+    private const val RECOVERY_GRACE_MS = 60_000L
+    private val coordinator = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scheduleLock = Mutex()
 
-    /** 下一次触发时间（纯函数，便于测试） */
-    fun nextTrigger(now: ZonedDateTime, hour: Int, minute: Int): ZonedDateTime {
-        var next = now.with(LocalTime.of(hour, minute)).withSecond(0).withNano(0)
-        if (!next.isAfter(now)) next = next.plusDays(1)
-        return next
+    internal fun snapshot(context: Context): BriefDurablePlanStore.Snapshot {
+        val prefs = BriefingPrefs.snapshot(context)
+        return BriefDurablePlanStore.Snapshot(prefs.revision, ZoneId.systemDefault(), prefs.slots)
     }
 
-    fun scheduleAll(context: Context, now: ZonedDateTime = ZonedDateTime.now()) {
-        runCatching {
-            // N2：时点/时区指纹没变就用 UPDATE，避免「进程被定时拉起 → onCreate 重排 → 取消马上要跑的任务」
-            val slots = BriefingPrefs.slots(context)
-            val fingerprint = slots.joinToString("|") { "${it.window}:${it.hour}:${it.minute}" } +
-                "@" + java.util.TimeZone.getDefault().id
-            val prefs = context.getSharedPreferences("brief_schedule", Context.MODE_PRIVATE)
-            val changed = prefs.getString("fingerprint", null) != fingerprint
-            val policy = if (changed) ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE else ExistingPeriodicWorkPolicy.UPDATE
+    /** Next clock occurrence, not 24 hours from now (DST gaps shift by the local transition). */
+    fun nextTrigger(now: ZonedDateTime, hour: Int, minute: Int): ZonedDateTime {
+        val day = now.toLocalDate()
+        val current = day.atTime(hour, minute).atZone(now.zone)
+        return if (current.isAfter(now)) current else day.plusDays(1).atTime(hour, minute).atZone(now.zone)
+    }
 
-            slots.forEach { slot ->
-                val delay = Duration.between(now, nextTrigger(now, slot.hour, slot.minute)).toMillis()
-                val request = PeriodicWorkRequestBuilder<BriefingWorker>(1, TimeUnit.DAYS)
-                    .setInitialDelay(delay, TimeUnit.MILLISECONDS)
-                    .setInputData(workDataOf("window" to slot.window))
-                    .build()
-                WorkManager.getInstance(context).enqueueUniquePeriodicWork(
-                    "briefing_${slot.window}",
-                    policy,
-                    request,
-                )
-            }
-            if (changed) prefs.edit().putString("fingerprint", fingerprint).apply()
+    internal data class Dispatch(
+        val id: Long, val window: String, val ticket: String, val delayMs: Long, val recovery: Boolean,
+    ) {
+        // Recover promptly even if the ordinary request is delayed; Room arbitrates receipt.
+        val uniqueName: String
+            get() = "brief_" + (if (recovery) "recover" else "slot") + "_" + id + "_" +
+                ticket.substringAfterLast(':')
+    }
+
+    /** Startup, boot, and periodic ticks use the same persist-before-enqueue path. */
+    internal suspend fun dispatchDurable(
+        db: InfoAgentDatabase, now: () -> Long, snapshot: () -> BriefDurablePlanStore.Snapshot,
+        enqueue: suspend (Dispatch) -> Unit,
+    ) {
+        for (row in BriefDurablePlanStore.reconcile(db, now, snapshot)) {
+            val ticket = row.reason ?: continue
+            val window = row.kind?.removePrefix("BRIEF_") ?: continue
+            val instant = now()
+            val recovery = row.expectedAt <= instant
+            val whenToRun = row.expectedAt + if (recovery) RECOVERY_GRACE_MS else 0L
+            enqueue(Dispatch(row.id, window, ticket, (whenToRun - instant).coerceAtLeast(0L), recovery))
         }
     }
 
-    /**
-     * P1-3：补跑错过的时段（关机/被冻结导致 PENDING 过期）。
-     * Application 启动与开机广播各扫一次；每种过期档期只补一次（unique name KEEP）。
-     */
-    fun catchUp(context: Context) {
-        kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
-            runCatching {
-                val db = com.infoagent.data.db.InfoAgentDatabase.get(context)
-                val now = System.currentTimeMillis()
-                // P2-3：只补最近 24 小时内的档期，两周前的 PENDING 不再拉起
-                val lowerBound = now - 24 * 60 * 60 * 1000L
-                db.scheduleDao().pendingOverdue(now - 60_000)
-                    .filter { it.expectedAt >= lowerBound }
-                    .forEach { row ->
-                    val window = row.kind?.removePrefix("BRIEF_")
-                        ?.takeIf { it in setOf("MORNING", "AFTERNOON", "EVENING") } ?: "MANUAL"
-                    val req = androidx.work.OneTimeWorkRequestBuilder<BriefingWorker>()
-                        .setInputData(
-                            workDataOf(
-                                "window" to window,
-                                "catchup" to true,
-                            ),
-                        )
-                        .build()
-                    WorkManager.getInstance(context).enqueueUniqueWork(
-                        "brief_catchup_${row.id}",
-                        androidx.work.ExistingWorkPolicy.KEEP,
-                        req,
-                    )
+    fun scheduleAll(context: Context) = wake(context, ensurePeriodic = true)
+
+    internal fun wake(context: Context, ensurePeriodic: Boolean = false) {
+        val app = context.applicationContext
+        coordinator.launch {
+            scheduleLock.withLock {
+                val manager = try {
+                    WorkManager.getInstance(app)
+                } catch (e: Exception) {
+                    Log.w("BriefingScheduler", "WorkManager 不可用", e)
+                    return@withLock
+                }
+                if (ensurePeriodic) try {
+                    installTicks(app, manager)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w("BriefingScheduler", "恢复简报周期检查失败", e)
+                }
+                try {
+                    dispatchDurable(InfoAgentDatabase.get(app), System::currentTimeMillis, { snapshot(app) }) { plan ->
+                        val request = OneTimeWorkRequestBuilder<BriefingWorker>()
+                            .setInitialDelay(plan.delayMs, TimeUnit.MILLISECONDS)
+                            .setInputData(workDataOf(
+                                "window" to plan.window, "catchup" to plan.recovery,
+                                BriefingWorker.SCHEDULED_ID to plan.id, BriefingWorker.PLAN_TICKET to plan.ticket,
+                            )).build()
+                        manager.enqueueUniqueWork(plan.uniqueName, ExistingWorkPolicy.KEEP, request)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // The Room plans persist even if WorkManager submission failed.
+                    Log.w("BriefingScheduler", "恢复简报档期失败", e)
                 }
             }
         }
+    }
+
+    private fun installTicks(context: Context, manager: WorkManager) {
+        val snapshot = snapshot(context)
+        val now = Instant.ofEpochMilli(System.currentTimeMillis()).atZone(snapshot.zone)
+        val fingerprint = snapshot.slots.joinToString("|") { it.window + ":" + it.hour + ":" + it.minute } +
+            "@" + snapshot.zone.id
+        val prefs = context.getSharedPreferences("brief_schedule", Context.MODE_PRIVATE)
+        val changed = prefs.getString("fingerprint", null) != fingerprint
+        val policy = if (changed) ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE else ExistingPeriodicWorkPolicy.UPDATE
+        snapshot.slots.forEach { slot ->
+            val delay = Duration.between(now, nextTrigger(now, slot.hour, slot.minute)).toMillis()
+            val request = PeriodicWorkRequestBuilder<BriefingWorker>(1, TimeUnit.DAYS)
+                .setInitialDelay(delay, TimeUnit.MILLISECONDS)
+                .setInputData(workDataOf("window" to slot.window))
+                .build()
+            manager.enqueueUniquePeriodicWork("briefing_" + slot.window, policy, request)
+        }
+        if (changed) prefs.edit().putString("fingerprint", fingerprint).apply()
     }
 }

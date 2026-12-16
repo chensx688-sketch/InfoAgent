@@ -79,45 +79,50 @@ class MemoRepository(private val db: InfoAgentDatabase) {
         dao.setDone(id, if (done) 1 else 0, System.currentTimeMillis())
 
     /** 删除备忘：先入回收站（B1），再物理删除 */
-    suspend fun delete(id: Long) = db.withTransaction {
-        val item = dao.byId(id) ?: return@withTransaction
-        runCatching {
-            com.infoagent.data.export.RecycleController(db).softDelete(
-                "memo_item",
-                org.json.JSONObject()
-                    .put("id", item.id)
-                    .put("kind", item.kind)
-                    .put("text", item.text)
-                    .put("sort_order", item.sortOrder)
-                    .put("done", item.done)
-                    .put("cycle_date", item.cycleDate)
-                    .put("assigned_time", item.assignedTime)
-                    .put("origin", item.origin)
-                    .put("source_app", item.sourceApp)
-                    .put("source_conv", item.sourceConv)
-                    .put("source_msg_id", item.sourceMsgId)
-                    .put("repeat_rule_id", item.repeatRuleId)
-                    .put("calendar_event_id", item.calendarEventId)
-                    .put("created_at", item.createdAt)
-                    .put("updated_at", item.updatedAt),
-            )
-        }
+    suspend fun delete(id: Long): Boolean = db.withTransaction {
+        val item = dao.byId(id) ?: return@withTransaction false
+        com.infoagent.data.export.RecycleController(db).softDelete(
+            "memo_item",
+            org.json.JSONObject()
+                .put("id", item.id)
+                .put("kind", item.kind)
+                .put("text", item.text)
+                .put("sort_order", item.sortOrder)
+                .put("done", item.done)
+                .put("cycle_date", item.cycleDate)
+                .put("assigned_time", item.assignedTime)
+                .put("origin", item.origin)
+                .put("source_app", item.sourceApp)
+                .put("source_conv", item.sourceConv)
+                .put("source_msg_id", item.sourceMsgId)
+                .put("repeat_rule_id", item.repeatRuleId)
+                .put("calendar_event_id", item.calendarEventId)
+                .put("created_at", item.createdAt)
+                .put("updated_at", item.updatedAt),
+        )
         dao.delete(id)
+        true
     }
 
-    /** 同 kind 内上/下移：事务内整体重排 sort_order */
-    suspend fun move(id: Long, delta: Int = -1) = db.withTransaction {
+    /** Match the visible completion cohort. A gesture can only swap the neighbor it observed. */
+    suspend fun move(id: Long, delta: Int, expectedNeighborId: Long) = db.withTransaction {
+        if (delta != -1 && delta != 1) return@withTransaction
         val item = dao.byId(id) ?: return@withTransaction
         val siblings = (if (item.kind == "STAGE") dao.listKind(item.kind) else dao.list(item.cycleDate, item.kind))
-            .sortedBy { it.sortOrder }.toMutableList()
-        val index = siblings.indexOfFirst { it.id == id }
-        if (index < 0) return@withTransaction
-        val target = (index + delta).coerceIn(0, siblings.size - 1)
-        if (target == index) return@withTransaction
-        val moved = siblings.removeAt(index)
-        siblings.add(target, moved)
+            .toMutableList()
+        val visibleSlots = siblings.indices.filter { (siblings[it].done == 1L) == (item.done == 1L) }
+        val visibleIndex = visibleSlots.indexOfFirst { siblings[it].id == id }
+        if (visibleIndex < 0) return@withTransaction
+        val from = visibleSlots[visibleIndex]
+        val to = visibleSlots.getOrNull(visibleIndex + delta) ?: return@withTransaction
+        if (siblings[to].id != expectedNeighborId) return@withTransaction
+        siblings[from] = siblings[to]
+        siblings[to] = item
         val now = System.currentTimeMillis()
-        siblings.forEachIndexed { i, it -> dao.setSortOrder(it.id, i + 1L, now) }
+        siblings.forEachIndexed { i, row ->
+            val order = i + 1L
+            if (row.sortOrder != order) dao.setSortOrder(row.id, order, now)
+        }
     }
 
     /** 临时事件升级为每日必做（追加到当日 DAILY 末尾） */

@@ -40,6 +40,7 @@ object ImportParser {
                     content = content,
                     ts = baseTs - (lines.size - step) * 1000L, // 保持行序
                     notificationKey = "",
+                    source = "paste",
                 ),
             )
             step++

@@ -3,7 +3,6 @@ package com.infoagent.agent
 import android.database.sqlite.SQLiteException
 import androidx.room.withTransaction
 import com.infoagent.agent.model.AutoMemoItem
-import com.infoagent.capture.NoiseFilter
 import com.infoagent.data.db.AgentTraceEntity
 import com.infoagent.data.db.AutoMemoJobEntity
 import com.infoagent.data.db.InfoAgentDatabase
@@ -39,6 +38,8 @@ class AutoMemoPipeline(
         data class Created(val count: Int, val memoIds: List<Long>) : Outcome
         data object Nothing : Outcome
         data object Busy : Outcome
+        /** Transient provider throttling. It does not consume the batch's dead-letter attempts. */
+        data object RateLimited : Outcome
         data class Skipped(val reason: String) : Outcome
         data class Failed(val reason: String) : Outcome
     }
@@ -121,7 +122,7 @@ class AutoMemoPipeline(
         val existingJob = db.agentDao().jobByHash(batchHash)
         if (existingJob?.state == "DONE") {
             db.agentDao().advanceAutoMemoProgress(batchMaxId)
-            return@withContext Outcome.Skipped("该批次已处理")
+            return@withContext Outcome.Nothing
         }
         val previousAttempts = existingJob?.resultJson?.let {
             runCatching { JSONObject(it).optInt("attempts", 0) }.getOrDefault(0)
@@ -169,11 +170,11 @@ class AutoMemoPipeline(
         } catch (e: CancellationException) {
             throw e
         } catch (e: ApiHttpException) {
-            // 认证失败和限流与消息内容无关。等下一次触发再试，避免后台反复消耗重试次数。
+            // 限流由 Worker 限次退避；认证失败停止，等待用户修正设置。两者都不消耗批次失败次数。
             if (e.code == 401 || e.code == 403 || e.code == 429) {
                 val payload = JSONObject().put("reason", "http_${e.code}").put("attempts", previousAttempts)
                 db.agentDao().updateJob(jobId, "FAILED", payload.toString(), clock())
-                return@withContext Outcome.Skipped(if (e.code == 429) "接口限流，稍后再试" else "请检查 API 凭证和权限")
+                return@withContext if (e.code == 429) Outcome.RateLimited else Outcome.Skipped("请检查 API 凭证和权限")
             }
             return@withContext fail("接口异常：HTTP ${e.code}", "http_${e.code}")
         } catch (e: IOException) {
@@ -264,21 +265,24 @@ class AutoMemoPipeline(
             .sortedByDescending { it.updatedAt }
             .take(limit)
 
-    /**
-     * 重试一批死信：游标退回到批次起点，并清零连续失败次数。
-     * 返回 false 表示该批次缺少起点信息（旧版记录），只能等新消息触发。
-     */
-    suspend fun retryDead(jobId: Long): Boolean = db.withTransaction {
-        val job = db.agentDao().jobById(jobId) ?: return@withTransaction false
-        val payload = runCatching { JSONObject(job.resultJson.orEmpty()) }.getOrNull()
-            ?: return@withTransaction false
-        if (!payload.optBoolean("dead")) return@withTransaction false
-        val from = payload.optLong("fromMsgId", -1L)
-        if (from < 0) return@withTransaction false
-        db.agentDao().rewindAutoMemoProgress(from)
-        db.agentDao().resetJobForRetry(jobId, clock())
-        true
-    }
+    enum class DeadRetry { QUEUED, BUSY, UNAVAILABLE }
+
+    /** Reset persisted retry state only under the same lease as selecting/committing a batch. */
+    suspend fun retryDead(jobId: Long): DeadRetry =
+        AgentLockGuard.withLock(db, "automemo-retry-" + UUID.randomUUID(), AgentLockGuard.AUTOMEMO) {
+            db.withTransaction {
+                val job = db.agentDao().jobById(jobId) ?: return@withTransaction DeadRetry.UNAVAILABLE
+                val payload = runCatching { JSONObject(job.resultJson.orEmpty()) }.getOrNull()
+                    ?: return@withTransaction DeadRetry.UNAVAILABLE
+                if (!payload.optBoolean("dead")) return@withTransaction DeadRetry.UNAVAILABLE
+                val from = payload.optLong("fromMsgId", -1L)
+                if (from < 0) return@withTransaction DeadRetry.UNAVAILABLE
+                db.agentDao().rewindAutoMemoProgress(from)
+                db.agentDao().resetJobForRetry(jobId, clock())
+                DeadRetry.QUEUED
+            }
+        } ?: DeadRetry.BUSY
+
     private suspend fun pendingBatch(limit: Int): Batch? {
         val start = db.agentDao().autoMemoProgress() ?: 0L
         var cursor = start
@@ -292,7 +296,7 @@ class AutoMemoPipeline(
         while (cursor < end) {
             val page = db.messageDao().autoMemoCandidates(cursor, end, sinceTs, PAGE_SIZE)
             for (message in page) {
-                if (NoiseFilter.isNoise(message.peerName, message.content)) continue
+                if (!com.infoagent.capture.Attention.canSummarize(message)) continue
                 candidates.add(message)
                 // 到达上限后不能跳到页尾，余下的有效消息还未发送。
                 if (candidates.size == limit) return Batch(candidates, message.id, start)
@@ -312,7 +316,18 @@ class AutoMemoPipeline(
         if (items.isEmpty()) return InsertResult(emptyList(), 0)
         val today = dateProvider()
         val todayStart = DayBoundary.dayRange(today)[0]
-        val byId = messages.associateBy { it.id }
+        val sentIds = messages.mapTo(mutableSetOf()) { it.id }
+        val live = db.messageDao().byIds(sentIds.toList()).associateBy { it.id }
+        val muted = messages.map { it.peerId }.distinct().filter {
+            db.messageDao().conversation(it)?.muted == 1L
+        }.toSet()
+        val byId = messages.filter { sent ->
+            val current = live[sent.id]
+            current != null && current.recalled == 0L && sent.peerId !in muted &&
+                current.peerId == sent.peerId && current.appSource == sent.appSource &&
+                current.content == sent.content && current.ts == sent.ts &&
+                com.infoagent.capture.Attention.canSummarize(current)
+        }.associateBy { it.id }
         val temp = db.memoDao().list(today, "TEMP")
         val existingTitles = (db.memoDao().list(today, "DAILY") + temp.filter { it.done == 0L })
             .mapTo(mutableSetOf()) { normalize(it.text) }
@@ -328,19 +343,27 @@ class AutoMemoPipeline(
                 dropped++
                 continue
             }
-            val sources = item.sourceMsgIds.distinct().mapNotNull { byId[it] }
-            val sourceMsg = sources.firstOrNull()
+            val cited = item.sourceMsgIds.distinct().filter { it in sentIds }
+            val sources = cited.mapNotNull { byId[it] }
+            if (sources.size != cited.size) continue
+            val sourceMsg = sources.firstOrNull() ?: continue
+            val evidence = if (due == null || sources.any {
+                AutoMemoDueEvidence.isUncertain(it.content.take(160))
+            }) emptySet() else sources.flatMap {
+                AutoMemoDueEvidence.instants(it.content.take(160), it.ts, DayBoundary.zone)
+            }.toSet()
+            val groundedDue = due?.takeIf { evidence.singleOrNull() == it }
             val memoId = db.memoDao().insert(
                 MemoItemEntity(
                     kind = "TEMP",
                     text = item.title,
                     sortOrder = order++,
                     cycleDate = today,
-                    assignedTime = due,
+                    assignedTime = groundedDue,
                     origin = "AI",
-                    sourceApp = sourceMsg?.appSource,
-                    sourceConv = sourceMsg?.peerName,
-                    sourceMsgId = sourceMsg?.id,
+                    sourceApp = sourceMsg.appSource,
+                    sourceConv = sourceMsg.peerName,
+                    sourceMsgId = sourceMsg.id,
                     createdAt = clock(),
                     updatedAt = clock(),
                 ),

@@ -1,5 +1,9 @@
 package com.infoagent.ui.messages
 
+import com.infoagent.ui.design.liquidAction
+
+import com.infoagent.ui.design.LiquidTextButton
+import com.infoagent.ui.design.LiquidIconButton
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.EnterTransition
@@ -43,13 +47,11 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -108,6 +110,7 @@ internal fun MessageDetail(
     onCopy: (String) -> Unit,
     onFlag: (WechatMessageEntity, Long) -> Unit = { _, _ -> },
     onTodo: (WechatMessageEntity) -> Unit = {},
+    anchorMessageId: Long? = null,
 ) {
     val reduceMotion = com.infoagent.ui.design.rememberReduceMotion()
     val messages by remember(peerId) { vm.messages(peerId) }.collectAsState(initial = emptyList())
@@ -150,6 +153,15 @@ internal fun MessageDetail(
     val rowIndexOf = remember(rows) {
         rows.mapIndexedNotNull { index, row -> (row as? ChatRow.Msg)?.let { it.message.id to index } }.toMap()
     }
+    val anchoredRow = anchorMessageId?.let(rowIndexOf::get)
+    var anchorHandled by remember(peerId, anchorMessageId) { mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(anchorMessageId, anchoredRow) {
+        if (anchoredRow != null && !anchorHandled) {
+            // Exact source ID, never jump to a matching surname or repeated text.
+            listState.scrollToItem(anchoredRow)
+            anchorHandled = true
+        }
+    }
     // 命中：按时间升序排，跳转时「下一条」符合直觉
     val hits = remember(displayMessages, localQuery) {
         val q = localQuery.trim()
@@ -172,7 +184,7 @@ internal fun MessageDetail(
             Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = onBack) {
+            LiquidIconButton(onClick = onBack) {
                 Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回")
             }
             Box(
@@ -194,7 +206,7 @@ internal fun MessageDetail(
                     maxLines = 1,
                 )
             }
-            IconButton(onClick = {
+            LiquidIconButton(onClick = {
                 searchOpen = !searchOpen
                 if (!searchOpen) {
                     localQuery = ""
@@ -256,12 +268,12 @@ internal fun MessageDetail(
                     },
                 )
                 // 命中之间来回跳：向上 = 更早
-                IconButton(enabled = hits.isNotEmpty(), onClick = {
+                LiquidIconButton(enabled = hits.isNotEmpty(), onClick = {
                     cursor = if (hits.isEmpty()) 0 else (cursor - 1 + hits.size) % hits.size
                 }) {
                     Icon(Icons.Outlined.KeyboardArrowUp, contentDescription = "上一条命中", modifier = Modifier.size(20.dp))
                 }
-                IconButton(enabled = hits.isNotEmpty(), onClick = {
+                LiquidIconButton(enabled = hits.isNotEmpty(), onClick = {
                     cursor = if (hits.isEmpty()) 0 else (cursor + 1) % hits.size
                 }) {
                     Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = "下一条命中", modifier = Modifier.size(20.dp))
@@ -351,7 +363,7 @@ internal fun MessageDetail(
                                 onTodo(row.message)
                             },
                             onCopy = { onCopy(row.message.content); onToast("已复制") },
-                            onDelete = { vm.deleteMessage(row.message.id); onToast("已删除（回收站可恢复）") },
+                            onDelete = { vm.deleteMessage(row.message.id, onToast) },
                             onFlag = { m, flag ->
                                 onFlag(m, flag)
                                 onToast(
@@ -368,7 +380,7 @@ internal fun MessageDetail(
                 // 分页加载更早的消息（反向列表里放在末尾 = 视觉最上方）
                 if (messages.size >= vm.pageSize(peerId) && vm.pageSize(peerId) < MessagesViewModel.MAX_PAGE_SIZE) {
                     item {
-                        TextButton(onClick = { vm.loadMore(peerId) }, modifier = Modifier.fillMaxWidth()) {
+                        LiquidTextButton(onClick = { vm.loadMore(peerId) }, modifier = Modifier.fillMaxWidth()) {
                             Text("加载更早的消息")
                         }
                     }
@@ -581,14 +593,14 @@ private fun MessageBubble(
                                     menu = false
                                     onFlag(message, 1L)
                                 }
-                                ReactionPill("✅ 待办", active = false) {
-                                    menu = false
-                                    onTodo(message)
-                                }
                                 ReactionPill("📌 稍后看", active = message.flagged == 2L) {
                                     menu = false
                                     onFlag(message, 2L)
                                 }
+                            }
+                            SheetAction("手动加一条待办", Icons.AutoMirrored.Outlined.List) {
+                                menu = false
+                                onTodo(message)
                             }
                             SheetAction("转为备忘", Icons.AutoMirrored.Outlined.List) {
                                 menu = false
@@ -632,18 +644,13 @@ private fun highlighted(content: String, query: String): androidx.compose.ui.tex
 /** 快捷反应药丸：选中态用主题色垫底，一眼看出「这句已经标过了」 */
 @Composable
 private fun ReactionPill(label: String, active: Boolean, onClick: () -> Unit) {
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.primary.copy(alpha = if (active) 0.20f else 0.07f),
-        modifier = Modifier.clickable(onClick = onClick),
-    ) {
+    com.infoagent.ui.design.LiquidFilterChip(selected = active, onClick = onClick, label = {
         Text(
             label,
             style = MaterialTheme.typography.labelMedium,
             color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
         )
-    }
+    })
 }
 
 /** 底部动作面板的一行：图标 + 文案 + 整行可点 */
@@ -658,8 +665,9 @@ private fun SheetAction(
     Row(
         Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 20.dp, vertical = 14.dp),
+            .padding(horizontal = 12.dp, vertical = 3.dp)
+            .liquidAction(onClick)
+            .padding(horizontal = 16.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))

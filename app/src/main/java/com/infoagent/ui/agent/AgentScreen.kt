@@ -1,65 +1,22 @@
 package com.infoagent.ui.agent
 
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
+import com.infoagent.ui.design.liquidFinish
 import androidx.compose.foundation.background
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material.icons.outlined.Block
-import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.ErrorOutline
-import androidx.compose.material.icons.outlined.Psychology
-import androidx.compose.material.icons.outlined.ThumbDown
-import androidx.compose.material.icons.outlined.ThumbUp
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
-import androidx.compose.material3.Slider
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -72,15 +29,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.infoagent.agent.BriefRun
-import com.infoagent.agent.model.Brief
-import com.infoagent.agent.model.TimelineItem
-import com.infoagent.data.db.MemoryFactEntity
-import com.infoagent.ui.util.TimeFormat
-import kotlinx.coroutines.launch
 
 /** Agent 页（FR-07/08）：简报 / 记忆 / 设置 */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -130,13 +80,18 @@ fun AgentScreen(
                 .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f))
                 .padding(4.dp).selectableGroup(),
         ) {
-            listOf("每日简报", "长期记忆").forEachIndexed { i, label ->
+            listOf("简报", "记忆").forEachIndexed { i, label ->
                 val active = tab == i
+                val source = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+                val tint by androidx.compose.animation.animateColorAsState(
+                    if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else Color.Transparent,
+                    label = "segmentTint",
+                )
                 Box(
                     Modifier.weight(1f).clip(com.infoagent.ui.design.Radius.pill)
-                        .background(if (active) MaterialTheme.colorScheme.surfaceContainerLow else Color.Transparent)
-                        .selectable(active, role = androidx.compose.ui.semantics.Role.Tab, onClick = { tab = i })
-                        .heightIn(min = 44.dp),
+                        .liquidFinish(source, tint)
+                        .selectable(active, interactionSource = source, indication = null, role = androidx.compose.ui.semantics.Role.Tab, onClick = { tab = i })
+                        .heightIn(min = 48.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(label, style = MaterialTheme.typography.labelLarge,
@@ -145,7 +100,8 @@ fun AgentScreen(
                 }
             }
         }
-        when (tab) {
+        androidx.compose.animation.AnimatedContent(targetState = tab, label = "briefMemory") { selected ->
+        when (selected) {
             0 -> TimelineTab(
                 vm = vm,
                 initialSliceId = pendingSlice,
@@ -157,12 +113,12 @@ fun AgentScreen(
                 message = memoryMessage,
                 onDismiss = vm::dismissFact,
                 onEdit = vm::editFact,
+                onRemember = vm::rememberPreference,
                 onClearMessage = vm::clearMemoryMessage,
             )
+        }
         }
     }
 }
 
 /** 设置独立成页（从抽屉直接进入），不再挂在 Agent 的第三个 Tab 下 */
-
-

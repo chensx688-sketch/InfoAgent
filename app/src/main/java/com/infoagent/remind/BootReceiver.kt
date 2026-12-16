@@ -19,7 +19,6 @@ class BootReceiver : BroadcastReceiver() {
             try {
                 NotificationChannels.ensure(app)
                 BriefingScheduler.scheduleAll(app)
-                BriefingScheduler.catchUp(app) // P1-3：开机补跑错过的时段
                 ReminderScheduler.rescheduleAll(app)
                 CaptureWatchdogWorker.schedulePeriodic(app)
                 com.infoagent.agent.MemoryWorker.schedule(app)

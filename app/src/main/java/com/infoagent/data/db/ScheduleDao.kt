@@ -14,11 +14,32 @@ interface ScheduleDao {
     @Query("SELECT * FROM scheduled_run WHERE kind = :kind AND state = 'PENDING' AND expected_at <= :now ORDER BY expected_at DESC LIMIT 1")
     suspend fun latestUnfired(kind: String, now: Long = System.currentTimeMillis()): ScheduledRunEntity?
 
+    @Query("SELECT * FROM scheduled_run WHERE id = :id LIMIT 1")
+    suspend fun scheduledRun(id: Long): ScheduledRunEntity?
+
+    @Query("SELECT * FROM scheduled_run WHERE kind = :kind AND expected_at = :expectedAt ORDER BY id DESC LIMIT 1")
+    suspend fun scheduledAt(kind: String, expectedAt: Long): ScheduledRunEntity?
+
+    @Query("SELECT * FROM scheduled_run WHERE kind = :kind AND state = 'PENDING' AND reason = :marker ORDER BY id DESC LIMIT 1")
+    suspend fun scheduledRetry(kind: String, marker: String): ScheduledRunEntity?
+
     @Query("SELECT * FROM scheduled_run WHERE state = 'PENDING' AND expected_at <= :now")
     suspend fun pendingOverdue(now: Long): List<ScheduledRunEntity>
 
     @Query("UPDATE scheduled_run SET state = :state, fired_at = :firedAt, reason = :reason, run_id = :runId, updated_at = :now WHERE id = :id")
     suspend fun updateRun(id: Long, state: String, firedAt: Long?, reason: String?, runId: Long?, now: Long)
+
+    @Query("SELECT * FROM scheduled_run WHERE kind = :kind AND expected_at = :expectedAt ORDER BY id")
+    suspend fun exactBriefSlotRows(kind: String, expectedAt: Long): List<ScheduledRunEntity>
+
+    @Query("SELECT * FROM scheduled_run WHERE state = 'PLANNED_BRIEF' AND kind IN ('BRIEF_MORNING','BRIEF_AFTERNOON','BRIEF_EVENING') ORDER BY expected_at, id")
+    suspend fun durableBriefPlans(): List<ScheduledRunEntity>
+
+    @Query("UPDATE scheduled_run SET state = :state, reason = :reason, fired_at = :firedAt, run_id = :runId, updated_at = :now WHERE id = :id AND state = :previousState AND reason = :previousReason")
+    suspend fun transitionBriefPlan(
+        id: Long, previousState: String, previousReason: String,
+        state: String, reason: String?, firedAt: Long?, runId: Long?, now: Long,
+    ): Int
 
     // ---- reminder ----
     @Insert

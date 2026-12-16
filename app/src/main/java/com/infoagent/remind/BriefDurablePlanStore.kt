@@ -1,0 +1,166 @@
+package com.infoagent.remind
+
+import androidx.room.withTransaction
+import com.infoagent.data.db.InfoAgentDatabase
+import com.infoagent.data.db.ScheduledRunEntity
+import java.security.MessageDigest
+import java.time.Instant
+import java.time.ZoneId
+
+/** Room-only registry. It cannot enqueue WorkManager or invoke a model. */
+internal object BriefDurablePlanStore {
+    const val PLANNED = "PLANNED_BRIEF"
+    private const val RETIRED = "RETIRED_BRIEF_PLAN"
+    private const val EXPIRED = "EXPIRED_BRIEF_PLAN"
+    const val RETRY = "PENDING_BRIEF_RETRY"
+    private const val RUNNING = "RUNNING_BRIEF"
+    private const val RECOVERY_MS = 24 * 60 * 60 * 1000L
+    private val windows = setOf("MORNING", "AFTERNOON", "EVENING")
+
+    data class Snapshot(val revision: String, val zone: ZoneId, val slots: List<BriefingScheduler.Slot>)
+    data class Claim(
+        val row: ScheduledRunEntity, val snapshot: Snapshot,
+        internal val attemptToken: String, internal val retryToken: String,
+    )
+
+    /**
+     * Read config and time after entering Room. Register only future slots and return current-generation
+     * unclaimed plans (including recoverable due rows). Legacy/owned rows are not offered as recovery.
+     */
+    suspend fun reconcile(
+        db: InfoAgentDatabase,
+        nowProvider: () -> Long,
+        snapshotProvider: () -> Snapshot,
+    ): List<ScheduledRunEntity> = db.withTransaction {
+        val now = nowProvider()
+        val snapshot = snapshotProvider().let { it.copy(slots = it.slots.toList()) }
+        val tokenPrefix = planPrefix(snapshot)
+        val dao = db.scheduleDao()
+        val existing = dao.durableBriefPlans()
+        existing.forEach { row ->
+            val reason = row.reason ?: return@forEach // ambiguous legacy row is not adopted
+            val nextState = when {
+                !isRecent(row.expectedAt, now) -> EXPIRED
+                !reason.startsWith(tokenPrefix) -> RETIRED
+                else -> return@forEach
+            }
+            dao.transitionBriefPlan(row.id, PLANNED, reason, nextState, reason, null, null, now)
+        }
+        val localNow = Instant.ofEpochMilli(now).atZone(snapshot.zone)
+        for (slot in snapshot.slots) {
+            val future = BriefingScheduler.nextTrigger(localNow, slot.hour, slot.minute).toInstant().toEpochMilli()
+            val kind = "BRIEF_${slot.window}"
+            val same = dao.exactBriefSlotRows(kind, future)
+            if (same.isEmpty()) {
+                dao.insertScheduledRun(ScheduledRunEntity(
+                    kind = kind, expectedAt = future, state = PLANNED, reason = newTicket(tokenPrefix), updatedAt = now,
+                ))
+            } else if (same.size == 1) {
+                // A proven never-claimed row may be reused for this same absolute future slot.
+                val row = same.single()
+                if (row.state == RETIRED && row.reason?.startsWith("plan:") == true) {
+                    dao.transitionBriefPlan(row.id, RETIRED, row.reason, PLANNED, newTicket(tokenPrefix), null, null, now)
+                }
+            }
+            // Terminal, owned, unknown or duplicated legacy slots are never replaced.
+        }
+        dao.durableBriefPlans().filter {
+            it.reason?.startsWith(tokenPrefix) == true && it.kind?.removePrefix("BRIEF_") in snapshot.slots.map { slot -> slot.window } &&
+                isRecent(it.expectedAt, now)
+        }.filter { row ->
+            dao.exactBriefSlotRows(requireNotNull(row.kind), row.expectedAt).singleOrNull()?.id == row.id
+        }
+    }
+
+    /** A later ticket waits for another already-due same-day slot that nobody has run yet. */
+    class EarlierPlanPending : Exception()
+
+    /** A future, stale-generation, ambiguous, wrong-window, or differently owned slot is a no-op. */
+    suspend fun claim(
+        db: InfoAgentDatabase,
+        id: Long,
+        window: String,
+        planTicket: String,
+        ownWorkMarker: String,
+        nowProvider: () -> Long,
+        snapshotProvider: () -> Snapshot,
+        deferForEarlier: Boolean = false,
+    ): Claim? = db.withTransaction {
+        val now = nowProvider()
+        val snapshot = snapshotProvider().let { it.copy(slots = it.slots.toList()) }
+        if (window !in windows || snapshot.slots.none { it.window == window }) return@withTransaction null
+        val dao = db.scheduleDao()
+        val row = dao.scheduledRun(id) ?: return@withTransaction null
+        val kind = "BRIEF_$window"
+        if (row.kind != kind || row.expectedAt > now || !isRecent(row.expectedAt, now)) return@withTransaction null
+        if (dao.exactBriefSlotRows(kind, row.expectedAt).singleOrNull()?.id != row.id) return@withTransaction null
+        val prefix = planPrefix(snapshot)
+        if (!planTicket.startsWith(prefix)) return@withTransaction null
+        val nonce = planTicket.removePrefix(prefix)
+        if (runCatching { java.util.UUID.fromString(nonce).toString() }.getOrNull() != nonce) return@withTransaction null
+        val owner = ownerToken(planTicket, ownWorkMarker)
+        val previous = when {
+            row.state == PLANNED && row.reason == planTicket -> planTicket
+            row.state == RETRY && row.reason == owner -> owner
+            else -> return@withTransaction null // Includes uncertain RUNNING under the same UUID.
+        }
+        if (deferForEarlier && row.state == PLANNED) {
+            val dayStart = Instant.ofEpochMilli(row.expectedAt).atZone(snapshot.zone).toLocalDate()
+                .atStartOfDay(snapshot.zone).toInstant().toEpochMilli()
+            for (earlier in dao.durableBriefPlans()) {
+                if (earlier.expectedAt >= maxOf(dayStart, now - RECOVERY_MS) &&
+                    earlier.expectedAt < row.expectedAt && earlier.reason?.startsWith(prefix) == true &&
+                    dao.exactBriefSlotRows(requireNotNull(earlier.kind), earlier.expectedAt).singleOrNull()?.id == earlier.id
+                ) throw EarlierPlanPending()
+            }
+        }
+        val attempt = "$owner:${java.util.UUID.randomUUID()}"
+        val changed = dao.transitionBriefPlan(row.id, row.state, previous, RUNNING, attempt, null, row.runId, now)
+        if (changed == 1) dao.scheduledRun(row.id)?.let { Claim(it, snapshot, attempt, owner) } else null
+    }
+
+    /** Check live configuration and persisted ownership immediately before external processing. */
+    suspend fun isCurrent(
+        db: InfoAgentDatabase,
+        claim: Claim,
+        snapshotProvider: () -> Snapshot,
+    ): Boolean = db.withTransaction {
+        if (planPrefix(snapshotProvider()) != planPrefix(claim.snapshot)) return@withTransaction false
+        val row = db.scheduleDao().scheduledRun(claim.row.id) ?: return@withTransaction false
+        row.state == RUNNING && row.reason == claim.attemptToken
+    }
+
+    /** Only active ownership may explicitly schedule retry or write terminal outcome. */
+    suspend fun updateClaim(
+        db: InfoAgentDatabase, claim: Claim,
+        state: String, sliceId: Long?, terminalReason: String?,
+        nowProvider: () -> Long, snapshotProvider: () -> Snapshot,
+    ): Boolean = db.withTransaction {
+        require(state in setOf(RETRY, "FIRED", "DEGRADED", "MISSED"))
+        val now = nowProvider()
+        if (planPrefix(snapshotProvider()) != planPrefix(claim.snapshot)) return@withTransaction false
+        val row = db.scheduleDao().scheduledRun(claim.row.id) ?: return@withTransaction false
+        if (row.kind != claim.row.kind || row.expectedAt != claim.row.expectedAt) return@withTransaction false
+        db.scheduleDao().transitionBriefPlan(row.id, RUNNING, claim.attemptToken, state,
+            if (state == RETRY) claim.retryToken else terminalReason,
+            if (state == RETRY) null else now, sliceId ?: row.runId, now) == 1
+    }
+
+    private fun isRecent(expectedAt: Long, now: Long) = expectedAt >= now - RECOVERY_MS
+
+    private fun ownerToken(plan: String, marker: String): String {
+        require(marker.matches(Regex("[A-Za-z0-9._-]{1,120}")))
+        return "claimed:${plan.removePrefix("plan:")}:$marker"
+    }
+
+    private fun newTicket(prefix: String): String = prefix + java.util.UUID.randomUUID()
+
+    private fun planPrefix(snapshot: Snapshot): String {
+        require(snapshot.revision.matches(Regex("[A-Za-z0-9._-]{1,120}")))
+        require(snapshot.slots.map { it.window }.distinct().size == snapshot.slots.size)
+        require(snapshot.slots.all { it.window in windows && it.hour in 0..23 && it.minute in 0..59 })
+        val keys = snapshot.slots.sortedBy { it.window }.joinToString("|") { "${it.window}:${it.hour}:${it.minute}" }
+        val bytes = "${snapshot.revision}|${snapshot.zone.id}|$keys".toByteArray(Charsets.UTF_8)
+        return "plan:" + MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) } + ":"
+    }
+}

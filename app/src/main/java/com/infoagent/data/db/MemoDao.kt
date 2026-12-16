@@ -38,17 +38,17 @@ interface MemoDao {
     @Query("SELECT * FROM memo_item WHERE kind = 'TEMP' AND cycle_date < :cutoff ORDER BY cycle_date ASC")
     suspend fun staleTempBefore(cutoff: String): List<MemoItemEntity>
 
-    @Query("SELECT * FROM memo_item WHERE cycle_date = :date AND kind = :kind ORDER BY sort_order ASC")
+    @Query("SELECT * FROM memo_item WHERE cycle_date = :date AND kind = :kind ORDER BY sort_order ASC, id ASC")
     fun observe(date: String, kind: String): Flow<List<MemoItemEntity>>
 
-    @Query("SELECT * FROM memo_item WHERE cycle_date = :date AND kind = :kind ORDER BY sort_order ASC")
+    @Query("SELECT * FROM memo_item WHERE cycle_date = :date AND kind = :kind ORDER BY sort_order ASC, id ASC")
     suspend fun list(date: String, kind: String): List<MemoItemEntity>
 
     /** 阶段事件：跟随每日必做展示但不参与日清（按 kind 查全部，不看 cycle_date） */
-    @Query("SELECT * FROM memo_item WHERE kind = :kind ORDER BY sort_order ASC")
+    @Query("SELECT * FROM memo_item WHERE kind = :kind ORDER BY sort_order ASC, id ASC")
     fun observeKind(kind: String): Flow<List<MemoItemEntity>>
 
-    @Query("SELECT * FROM memo_item WHERE kind = :kind ORDER BY sort_order ASC")
+    @Query("SELECT * FROM memo_item WHERE kind = :kind ORDER BY sort_order ASC, id ASC")
     suspend fun listKind(kind: String): List<MemoItemEntity>
 
     @Query("SELECT * FROM memo_item WHERE kind = 'DAILY' AND cycle_date < :today ORDER BY cycle_date ASC")
@@ -60,20 +60,33 @@ interface MemoDao {
 
     @Query(
         "SELECT id FROM memo_item m WHERE done = 0 AND assigned_time > :now " +
-            "AND NOT EXISTS (SELECT 1 FROM reminder r WHERE r.memo_id = m.id AND r.fired = 0 " +
+            "AND m.origin != 'AI' AND NOT EXISTS (SELECT 1 FROM reminder r WHERE r.memo_id = m.id AND r.fired = 0 " +
             "AND r.fire_at = m.assigned_time)",
     )
     suspend fun missingReminders(now: Long): List<Long>
 
-    /** 清理历史遗留：临时事件里早于今天的提醒时间一律抹掉，保留事项本身。 */
+    @Query("UPDATE memo_item SET origin = 'AI_CONFIRMED', updated_at = :now " +
+        "WHERE id = :id AND origin = 'AI' AND done = 0 AND assigned_time = :fireAt AND assigned_time > :now")
+    suspend fun confirmAiReminder(id: Long, fireAt: Long, now: Long): Int
+
+
+
     @Query(
-        "UPDATE memo_item SET assigned_time = NULL, updated_at = :now " +
-            "WHERE kind = 'TEMP' AND done = 0 AND assigned_time IS NOT NULL AND assigned_time < :todayStart",
+        "SELECT * FROM memo_item WHERE (kind = 'DAILY' " +
+            "OR (kind = 'TEMP' AND cycle_date = :today AND assigned_time IS NULL) " +
+            "OR (assigned_time IS NOT NULL AND assigned_time < :tomorrow)) ORDER BY sort_order, id",
     )
-    suspend fun clearPastTempTimes(todayStart: Long, now: Long): Int
+    fun agenda(today: String, tomorrow: Long): kotlinx.coroutines.flow.Flow<List<MemoItemEntity>>
 
     @Query("SELECT * FROM memo_item WHERE kind = 'DAILY' AND cycle_date < :today AND done = 0")
     suspend fun unarchivedDailyBefore(today: String): List<MemoItemEntity>
+
+    @Query(
+        "SELECT * FROM memo_item WHERE origin IN ('AI', 'AI_CONFIRMED') AND done = 0 " +
+            "AND EXISTS (SELECT 1 FROM memo_source WHERE memo_id = memo_item.id) " +
+            "ORDER BY created_at DESC, id DESC LIMIT :limit",
+    )
+    fun observeOpenAiMessageMemos(limit: Int): Flow<List<MemoItemEntity>>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSource(source: MemoSourceEntity)

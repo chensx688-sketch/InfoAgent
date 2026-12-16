@@ -4,143 +4,203 @@ import android.content.Context
 import androidx.core.app.NotificationManagerCompat
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
+import com.infoagent.agent.AgentClient
+import com.infoagent.agent.ApiConfig
+import com.infoagent.agent.ApiHttpException
 import com.infoagent.agent.AutoMemoPipeline
 import com.infoagent.agent.BriefingPipeline
+import com.infoagent.agent.ChatMessage
+import com.infoagent.agent.ChatResult
 import com.infoagent.agent.OpenAiCompatibleClient
 import com.infoagent.agent.Prompts
 import com.infoagent.data.db.InfoAgentDatabase
 import com.infoagent.data.settings.SettingsRepository
+import com.infoagent.data.util.AgentLockGuard
 import com.infoagent.island.NotificationFactory
+import java.time.Instant
+import java.time.ZoneId
+import java.time.ZonedDateTime
 import kotlinx.coroutines.CancellationException
 
-/**
- * 定时简报 Worker（§10）：先跑自动整理，再生成简报并推送；
- * 触发偏差 > ±15 分钟标 DEGRADED（显示「补发·原定 HH:mm」）。
- */
+/** Exact scheduled brief requests run only after the durable Room claim. */
 class BriefingWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
-
     companion object {
         const val DEGRADED_THRESHOLD_MS = 15 * 60_000L
+        internal const val SCHEDULED_ID = "scheduled_id"
+        internal const val PLAN_TICKET = "plan_ticket"
+        internal const val MAX_ATTEMPTS = 3
+        internal const val RECOVERY_AGE_MS = 24 * 60 * 60_000L
+
+        internal fun shouldRetry(state: String, permanent: Boolean, attempt: Int, ambiguous: Boolean = false): Boolean =
+            state == "FAILED" && !permanent && !ambiguous && attempt + 1 < MAX_ATTEMPTS
+
+        /** Shared by the real worker and deterministic Room/fake-model entry tests. */
+        internal suspend fun <T> executeTicket(
+            db: InfoAgentDatabase, scheduledId: Long, window: String, ticket: String, workId: String,
+            now: () -> Long, snapshot: () -> BriefDurablePlanStore.Snapshot,
+            run: suspend (BriefDurablePlanStore.Claim) -> T,
+        ): T? {
+            val claim = BriefDurablePlanStore.claim(db, scheduledId, window, ticket, workId, now, snapshot,
+                deferForEarlier = true) ?: return null
+            if (!BriefDurablePlanStore.isCurrent(db, claim, snapshot)) return null
+            return run(claim)
+        }
+
+        internal fun autoPrepare(catchUp: Boolean, attempt: Int, expectedAt: Long, now: Long): Boolean =
+            !catchUp && attempt == 0 && now - expectedAt in 0L..DEGRADED_THRESHOLD_MS
     }
 
     override suspend fun doWork(): Result {
         val window = inputData.getString("window") ?: return Result.success()
-        // P2-2：补跑只补简报，跳过自动整理（省 token）
         val catchUp = inputData.getBoolean("catchup", false)
-        NotificationChannels.ensure(applicationContext)
+        val exactId = inputData.getLong(SCHEDULED_ID, 0L).takeIf { it > 0 }
+        val ticket = inputData.getString(PLAN_TICKET)
+        if (exactId == null) {
+            // Existing periodic work is a registry wake, never a historical ticket.
+            if (!catchUp && BriefingScheduler.SLOTS.any { it.window == window }) BriefingScheduler.wake(applicationContext)
+            return Result.success()
+        }
+        // Legacy recovery requests do not carry a ticket. Never infer their original slot.
+        if (ticket == null) return Result.success()
         val db = InfoAgentDatabase.get(applicationContext)
-        val settings = SettingsRepository(applicationContext)
-        val client = OpenAiCompatibleClient()
+        val clock = System::currentTimeMillis
+        val snapshot = { BriefingScheduler.snapshot(applicationContext) }
+        val row = db.scheduleDao().scheduledRun(exactId) ?: return Result.success()
+        val now = clock()
+        if (now - row.expectedAt > RECOVERY_AGE_MS) return Result.success()
+        // A wall-clock adjustment can cause Android to start a ticket before its scheduled time.
+        if (row.expectedAt > now) return if (runAttemptCount + 1 < MAX_ATTEMPTS) Result.retry() else Result.success()
 
-        val scheduled = db.scheduleDao().latestUnfired("BRIEF_$window")
-        // A8：expectedAt 取「该窗口的计划时点」，而不是 now —— 否则补发标记永远不会出现
-        val slot = BriefingPrefs.slots(applicationContext).firstOrNull { it.window == window }
-        val expectedAt = slot?.let { expectedSlotMs(it) } ?: (scheduled?.expectedAt ?: System.currentTimeMillis())
-        val recordId = scheduled?.id ?: db.scheduleDao().insertScheduledRun(
-            com.infoagent.data.db.ScheduledRunEntity(
-                kind = "BRIEF_$window",
-                expectedAt = expectedAt,
-                state = "PENDING",
-                updatedAt = System.currentTimeMillis(),
-            ),
-        )
+        // Maintain following slots even when this request turns out stale or another worker wins.
+        BriefingScheduler.wake(applicationContext)
+        val owner = "brief-" + java.util.UUID.randomUUID()
+        return AgentLockGuard.withLock(db, owner, AgentLockGuard.BRIEF) {
+            try {
+                executeTicket(db, exactId, window, ticket, id.toString(), clock, snapshot) { claim ->
+                    runSlot(db, window, claim, catchUp, clock, snapshot)
+                } ?: Result.success()
+            } catch (_: ObsoleteBriefTicket) {
+                // Another settings/zone snapshot has superseded this attempt before the model call.
+                Result.success()
+            } catch (_: BriefDurablePlanStore.EarlierPlanPending) {
+                Result.retry()
+            }
+        } ?: Result.retry()
+    }
+
+    private suspend fun runSlot(
+        db: InfoAgentDatabase, window: String, claim: BriefDurablePlanStore.Claim, catchUp: Boolean,
+        clock: () -> Long, snapshot: () -> BriefDurablePlanStore.Snapshot,
+    ): Result {
+        val record = claim.row
+        val zone = claim.snapshot.zone
+        val expectedAt = record.expectedAt
+        val bizDate = Instant.ofEpochMilli(expectedAt).atZone(zone).toLocalDate().toString()
+        suspend fun finish(state: String, slice: Long?, reason: String?): Boolean =
+            BriefDurablePlanStore.updateClaim(db, claim, state, slice, reason, clock, snapshot)
+
+        val existingRetry = record.runId?.let { db.briefSliceDao().byId(it) }
+        val retryOf = existingRetry?.takeIf {
+            it.state == "FAILED" && it.bizDate == bizDate && it.trigger == window && it.toTs <= expectedAt
+        }?.id
+        if (record.runId != null && retryOf == null) {
+            finish("MISSED", null, "原简报片段不匹配，未自动重发")
+            return Result.success()
+        }
+        NotificationChannels.ensure(applicationContext)
+        val settings = SettingsRepository(applicationContext)
+        val current: suspend () -> Boolean = { BriefDurablePlanStore.isCurrent(db, claim, snapshot) }
+        val transport = OpenAiCompatibleClient.forScheduledRequests {
+            if (!current()) throw ObsoleteBriefTicket()
+        }
+        val client = GuardedScheduledBriefClient(transport, current)
+        val slots = claim.snapshot.slots.associateBy { it.window }
+        fun endMin(window: String) = slots.getValue(window).let { it.hour * 60 + it.minute }
         val pipeline = BriefingPipeline(
-            db = db,
-            client = client,
-            configProvider = { settings.config() },
+            db = db, client = client, configProvider = { settings.config() },
+            // Content day/cutoff is planned; actual budget remains on the application's real current day.
             boundsProvider = {
-                val slots = BriefingPrefs.slots(applicationContext)
-                com.infoagent.agent.BriefingPipeline.WindowBounds(
-                    morningEnd = slots.first { it.window == "MORNING" }.let { it.hour * 60 + it.minute },
-                    afternoonEnd = slots.first { it.window == "AFTERNOON" }.let { it.hour * 60 + it.minute },
-                    eveningEnd = slots.first { it.window == "EVENING" }.let { it.hour * 60 + it.minute },
+                BriefingPipeline.WindowBounds(
+                    morningEnd = endMin("MORNING"), afternoonEnd = endMin("AFTERNOON"), eveningEnd = endMin("EVENING"),
                 )
             },
         ).withEnricher(com.infoagent.enrich.ContextEnricher.forApp(db, applicationContext))
-        // 简报按 BRIEF 互斥。自动整理在内部另取 AUTOMEMO，已有整理任务时继续生成简报。
-        val owner = "brief-" + java.util.UUID.randomUUID()
-        val run = com.infoagent.data.util.AgentLockGuard.withLock(db, owner, com.infoagent.data.util.AgentLockGuard.BRIEF) {
-            if (!catchUp) {
-                try {
-                    val autoOutcome = AutoMemoPipeline(db, client, { settings.config() }).run()
-                    if (autoOutcome is AutoMemoPipeline.Outcome.Created) {
-                        val createdIds = autoOutcome.memoIds.toSet()
-                        db.memoDao().list(com.infoagent.data.util.DayBoundary.today(), "TEMP")
-                            .filter { it.id in createdIds && it.assignedTime != null }
-                            .forEach { m ->
-                                ReminderScheduler.schedule(applicationContext, m.id, m.text, m.assignedTime!!)
-                            }
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    // 整理或提醒失败不阻塞本次简报。
-                }
+        if (autoPrepare(catchUp, runAttemptCount, expectedAt, clock())) {
+            try {
+                AutoMemoPipeline(db, client, { settings.config() }).run()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Existing behavior: arranging reminders cannot block a scheduled brief.
             }
-            pipeline.generateSlice(window)
-        } ?: return Result.retry()
-        val now = System.currentTimeMillis()
+        }
+        if (!BriefDurablePlanStore.isCurrent(db, claim, snapshot)) return Result.success()
+        val run = pipeline.generateSlice(
+            window, retryOf = retryOf, scheduledBizDate = bizDate, historicalUpperBoundTs = expectedAt,
+        )
 
         val brief = run.brief
         if (run.state == "OK" && brief != null) {
-            val late = (now - expectedAt) > DEGRADED_THRESHOLD_MS
-            val headline = Prompts.briefHeadline(brief)
-            val body = Prompts.briefToPlainText(brief)
-            val factory = NotificationFactory(applicationContext, db.scheduleDao())
-            val windowLabel = when (window) {
-                "MORNING" -> "上午简报"
-                "AFTERNOON" -> "下午简报"
-                "EVENING" -> "晚间简报"
-                else -> "手动简报"
+            val late = (clock() - expectedAt) > DEGRADED_THRESHOLD_MS
+            if (!finish(if (late) "DEGRADED" else "FIRED", run.sliceId, null)) return Result.success()
+            // Persist completion before any notification effect. Do not re-request after an unknown crash.
+            try {
+                if (NotificationManagerCompat.from(applicationContext).areNotificationsEnabled()) {
+                    val headline = Prompts.briefHeadline(brief)
+                    val factory = NotificationFactory(applicationContext, db.scheduleDao())
+                    val (notificationId, builder) = factory.buildBriefing(
+                        sliceId = run.sliceId, bizDate = bizDate,
+                        headline = if (late) "补发·原定 " + clockText(expectedAt, zone) + "｜" + headline else headline,
+                        body = Prompts.briefToPlainText(brief), stale = false,
+                    )
+                    val windowLabel = claim.snapshot.slots.first { it.window == window }.label + "简报"
+                    com.infoagent.island.IslandRouter.decorate(applicationContext, builder,
+                        com.infoagent.island.IslandPayload(
+                            key = "brief-" + run.sliceId, title = "☀ " + windowLabel, content = headline,
+                            deepLink = com.infoagent.island.IslandIntents.openApp(applicationContext, "agent"),
+                        ))
+                    NotificationManagerCompat.from(applicationContext).notify(notificationId, builder.build())
+                }
+            } catch (e: SecurityException) {
+                android.util.Log.w("BriefingWorker", "Notification permission changed", e)
             }
-            if (NotificationManagerCompat.from(applicationContext).areNotificationsEnabled()) {
-                // 一条通知：装饰后直接发，不再另发岛通知
-                val (id, builder) = factory.buildBriefing(
-                    sliceId = run.sliceId,
-                    bizDate = com.infoagent.data.util.DayBoundary.today(),
-                    headline = if (late) "补发·原定 ${clockText(expectedAt)}｜$headline" else headline,
-                    body = body,
-                    stale = false,
-                )
-                com.infoagent.island.IslandRouter.decorate(
-                    applicationContext,
-                    builder,
-                    com.infoagent.island.IslandPayload(
-                        key = "brief-${run.sliceId}",
-                        title = "☀ $windowLabel",
-                        content = headline,
-                        deepLink = com.infoagent.island.IslandIntents.openApp(applicationContext, "agent"),
-                    ),
-                )
-                NotificationManagerCompat.from(applicationContext).notify(id, builder.build())
-            }
-            scheduled?.let {
-                db.scheduleDao().updateRun(it.id, if (late) "DEGRADED" else "FIRED", now, null, run.sliceId, now)
-            } ?: db.scheduleDao().updateRun(
-                recordId,
-                if (late) "DEGRADED" else "FIRED",
-                now,
-                null,
-                run.sliceId,
-                now,
-            )
             return Result.success()
         }
 
-        db.scheduleDao().updateRun(recordId, "MISSED", now, run.error, null, now)
-        // 状态机：FAILED 退避重试（WorkManager 次数由调度控制）；SKIPPED 为终态
-        return if (run.state == "FAILED") Result.retry() else Result.success()
+        if (run.sliceId > 0 && shouldRetry(run.state, run.permanent, runAttemptCount, client.ambiguousOutcome)) {
+            if (finish(BriefDurablePlanStore.RETRY, run.sliceId, null)) return Result.retry()
+        }
+        finish("MISSED", run.sliceId.takeIf { it > 0 }, run.error)
+        return Result.success()
     }
 
-    /** 该窗口当天的计划时点（本地时区） */
-    private fun expectedSlotMs(slot: BriefingScheduler.Slot): Long {
-        val today = com.infoagent.data.util.DayBoundary.today()
-        val startOfDay = com.infoagent.data.util.DayBoundary.dayRange(today)[0]
-        return startOfDay + slot.hour * 3_600_000L + slot.minute * 60_000L
-    }
-
-    private fun clockText(ts: Long): String =
-        java.time.Instant.ofEpochMilli(ts).atZone(java.time.ZoneId.systemDefault())
-            .toLocalTime().toString().take(5)
+    private fun clockText(ts: Long, zone: ZoneId): String =
+        ZonedDateTime.ofInstant(Instant.ofEpochMilli(ts), zone).toLocalTime().toString().take(5)
 }
 
+internal class ObsoleteBriefTicket : CancellationException("scheduled brief no longer current")
+
+/** Gate every model entry, including enrichment and truncation retry. Network failures can be ambiguous. */
+internal class GuardedScheduledBriefClient(
+    private val delegate: AgentClient,
+    private val current: suspend () -> Boolean,
+) : AgentClient {
+    @Volatile var ambiguousOutcome = false
+        private set
+
+    override suspend fun complete(config: ApiConfig, messages: List<ChatMessage>, onDelta: ((String) -> Unit)?): ChatResult {
+        if (!current()) throw ObsoleteBriefTicket()
+        return try {
+            delegate.complete(config, messages, onDelta)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (e !is ApiHttpException || e.code !in setOf(400, 401, 403, 404, 406, 415, 422, 429)) {
+                ambiguousOutcome = true
+            }
+            throw e
+        }
+    }
+
+    override fun cancel() = delegate.cancel()
+}

@@ -1,13 +1,10 @@
 package com.infoagent.ui.agent
 
+import com.infoagent.ui.design.LiquidTextButton
+import com.infoagent.ui.design.LiquidButton
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -21,26 +18,23 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowForward
-import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
-import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -48,7 +42,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -59,8 +52,12 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import com.infoagent.agent.model.Brief
+import com.infoagent.ui.design.WorkspaceHeader
+import com.infoagent.ui.design.WorkspaceLeadCard
+import com.infoagent.ui.design.WorkspaceMessage
+import com.infoagent.ui.design.WorkspaceSectionHeading
+import com.infoagent.ui.design.WorkspaceToolbarAction
 import com.infoagent.ui.design.Motion
-import com.infoagent.ui.design.pressScale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -107,166 +104,180 @@ fun TimelineTab(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    // 切 Tab 再回来要记住展开在哪一条（配合 MainActivity 的 SaveableStateHolder）
-    var expandedId by rememberSaveable { mutableStateOf<Long?>(null) }
-    // P3-8①：默认展开只做一次，用户手动收起后不再被列表刷新弹回
-    var autoExpanded by rememberSaveable(date) { mutableStateOf(false) }
-    LaunchedEffect(slices, date) {
-        if (!autoExpanded && slices.isNotEmpty()) {
-            expandedId = slices.lastOrNull { it.state == "OK" }?.id ?: slices.lastOrNull()?.id
-            autoExpanded = true
-        }
-    }
-    // P0：深链目标变化时也要响应（页面已打开时点通知不能丢）
+    val daySlices = remember(date, slices) { slices.filter { it.bizDate == date } }
+    val isToday = date == com.infoagent.data.util.DayBoundary.today()
+    val lead = TimelineSummary.latestSuccessful(daySlices)
+    var expandedId by rememberSaveable(date) { mutableStateOf<Long?>(null) }
     var pendingTarget by remember { mutableStateOf<Long?>(null) }
     LaunchedEffect(initialSliceId) {
         if (initialSliceId != null) pendingTarget = initialSliceId
     }
-    LaunchedEffect(slices, pendingTarget) {
+    LaunchedEffect(daySlices, pendingTarget) {
         val target = pendingTarget ?: return@LaunchedEffect
-        val index = slices.indexOfFirst { it.id == target }
+        val index = daySlices.indexOfFirst { it.id == target }
         if (index >= 0) {
             expandedId = target
-            listState.animateScrollToItem(index + if (generating) 1 else 0)
+            // The heading and state are constant rows, regardless of loading or failures.
+            listState.animateScrollToItem(index + 2)
             pendingTarget = null
         }
     }
 
-    Box(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize()) {
-            DateHeader(
-                date = date,
-                summary = summaryOf(slices),
-                onPrev = { vm.shiftDate(-1) },
-                onNext = { vm.shiftDate(1) },
-                nextAuto = if (date == com.infoagent.data.util.DayBoundary.today()) {
-                    "下次自动：${nextAutoText(context)}"
-                } else {
-                    null
-                },
-            )
-            Text(
-                "今日剩余 手动 ${usage.manualRemaining} 次 / 自动 ${usage.briefRemaining} 次"
-                    + " · 今日成本 ≈ ${"%.4f".format(usage.todayCost)}",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
-            )
-            error?.let {
-                com.infoagent.ui.design.AppErrorBar(
-                    message = it,
-                    actionLabel = if ("API" in it || "凭证" in it) "设置模型" else "知道了",
-                    onAction = {
-                        vm.dismissSliceError()
-                        if ("API" in it || "凭证" in it) onOpenSettings()
-                    },
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-                )
-            }
-
-            // 数据新鲜度：简报「没跟上最新消息」时，先让用户知道卡在哪一环
-            freshness?.let { f ->
-                FreshnessStrip(
-                    freshness = f,
-                    onGrant = { com.infoagent.capture.NotificationAccess.openSettings(context) },
-                    onReconnect = { com.infoagent.capture.NotifyCaptureService.requestRebind(context) },
-                )
-            }
-
-            if (slices.isEmpty() && !generating) {
-                val autoSlots = remember(context) {
-                    runCatching {
-                        com.infoagent.remind.BriefingPrefs.slots(context).joinToString(" / ") {
-                            "%02d:%02d".format(it.hour, it.minute)
-                        }
-                    }.getOrDefault("")
+    LazyColumn(
+        state = listState,
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            start = 16.dp, end = 16.dp, top = 8.dp,
+            bottom = com.infoagent.ui.design.LocalDockInset.current + 16.dp,
+        ),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        item("brief-overview") {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                val dayLabel = when (date) {
+                    com.infoagent.data.util.DayBoundary.today() -> "今天"
+                    java.time.LocalDate.parse(com.infoagent.data.util.DayBoundary.today()).minusDays(1).toString() -> "昨天"
+                    else -> null
                 }
-                EmptyDay(
-                    isToday = date == com.infoagent.data.util.DayBoundary.today(),
-                    autoTimes = autoSlots,
-                    onAppend = vm::appendSlice,
-                )
-            } else {
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier.weight(1f),
-                    // 底部留出悬浮条的高度，最后一条不会被挡
-                    contentPadding = PaddingValues(start = 12.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                WorkspaceHeader(
+                    title = "每日简报",
+                    eyebrow = listOfNotNull(dayLabel, date).joinToString(" · "),
                 ) {
-                    if (generating) {
-                        item("generating") {
-                            Row(Modifier.fillMaxWidth()) {
-                                TimelineRail(first = true, last = false, nodeColor = MaterialTheme.colorScheme.primary, filled = true)
-                                Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
-                                    Text(
-                                        "正在生成本次增量…",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                    com.infoagent.ui.design.AppSkeleton(lines = 2)
-                                }
-                            }
+                    WorkspaceToolbarAction("前一天", onClick = { vm.shiftDate(-1) }) {
+                        Icon(Icons.Filled.ArrowBack, contentDescription = null)
+                    }
+                    WorkspaceToolbarAction("后一天", onClick = { vm.shiftDate(1) }, enabled = !isToday) {
+                        Icon(Icons.Filled.ArrowForward, contentDescription = null)
+                    }
+                }
+                lead?.let { entry ->
+                    key(entry.id, entry.payloadJson) {
+                        var conclusion by remember { mutableStateOf<String?>(null) }
+                        LaunchedEffect(entry.id, entry.payloadJson) {
+                            conclusion = withContext(Dispatchers.Default) { TimelineSummary.leadOf(vm.briefOf(entry)) }
+                        }
+                        WorkspaceLeadCard {
+                            WorkspaceSectionHeading("先看这条", detail = "${clock(entry.toTs)} 的简报")
+                            Text(
+                                conclusion?.ifBlank { TimelineSummary.fallback(entry) } ?: "正在读取结论…",
+                                style = MaterialTheme.typography.bodyLarge,
+                            )
+                            LiquidTextButton(onClick = {
+                                pendingTarget = entry.id
+                                vm.markRead(entry.id)
+                            }) { Text("展开依据与原话") }
                         }
                     }
-                    itemsIndexed(slices, key = { _, slice -> slice.id }) { index, slice ->
-                        val expanded = expandedId == slice.id
-                        // P1-3：JSON 解析放到 Default 线程并按内容缓存，重组/滚动不再重复解析。
-                        // 这里用 remember + LaunchedEffect 而不是 produceState：后者在「折叠置空、
-                        // 展开再解析」的写法上会被 lint 判为 ProduceStateDoesNotAssignValue（误报），
-                        // 两者语义一致，选不会被误判的那个。
-                        val briefState = remember(slice.id, slice.payloadJson, expanded) {
-                            mutableStateOf<Brief?>(null)
-                        }
-                        LaunchedEffect(slice.id, slice.payloadJson, expanded) {
-                            briefState.value = if (expanded) {
-                                withContext(Dispatchers.Default) { vm.briefOf(slice) }
-                            } else {
-                                null
-                            }
-                        }
-                        val brief = briefState.value
-                        // 折叠行的一句话：同样在后台算，首帧先显示状态兜底文案
-                        val summary by produceState(
-                            initialValue = TimelineSummary.fallback(slice),
-                            slice.id, slice.payloadJson, slice.state, slice.newCount,
-                        ) {
-                            value = withContext(Dispatchers.Default) { vm.sliceSummary(slice) }
-                        }
-                        SliceRow(
-                            slice = slice,
-                            expanded = expanded,
-                            brief = brief,
-                            summary = summary,
-                            first = index == 0 && !generating,
-                            last = index == slices.lastIndex,
-                            metrics = metrics,
-                            nowMinutes = nowMinutes,
-                            onVote = { voteIndex, refs, up -> vm.voteRecommendation(voteIndex, refs, up, slice.id) },
-                            onToggle = {
-                                expandedId = if (expandedId == slice.id) null else slice.id
-                                if (expandedId == slice.id) vm.markRead(slice.id)
-                            },
-                            onRetry = { vm.retrySlice(slice.id) },
-                            onOpenRefs = onOpenRefs,
+                }
+                if (isToday) {
+                    LiquidButton(onClick = vm::appendSlice, enabled = !generating) {
+                        Text(if (generating) "正在生成…" else if (lead == null) "生成简报" else "补一份简报")
+                    }
+                }
+            }
+        }
+        item("timeline-heading-and-state") {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val shownError = error
+                if (shownError != null) {
+                    val modelError = isModelSetupIssue(shownError)
+                    WorkspaceMessage(
+                        title = if (modelError) "需要检查模型配置" else "未生成本次简报",
+                        body = shownError,
+                        actionLabel = if (modelError) "设置模型" else "知道了",
+                        onAction = {
+                            vm.dismissSliceError()
+                            if (modelError) onOpenSettings()
+                        },
+                    )
+                }
+                freshness?.let { f ->
+                    if (isToday && (!f.listenerOn || !f.connected || daySlices.isEmpty())) {
+                        FreshnessStrip(
+                            freshness = f,
+                            onGrant = { com.infoagent.capture.NotificationAccess.openSettings(context) },
+                            onReconnect = { com.infoagent.capture.NotifyCaptureService.requestRebind(context) },
                         )
                     }
                 }
+                WorkspaceSectionHeading("当天时间线", detail = summaryOf(daySlices).ifBlank { null })
+                when {
+                    generating -> com.infoagent.ui.design.AppSkeleton(lines = 2, label = "正在生成本次简报…")
+                    daySlices.isEmpty() && shownError == null -> WorkspaceMessage(
+                        title = if (isToday) "今天还没有简报" else "这一天没有简报",
+                        body = if (isToday && freshness?.listenerOn == true && freshness?.connected == true) {
+                            "生成后，重要结论和原话入口会出现在这里。"
+                        } else if (isToday && freshness == null) {
+                            "正在检查消息采集状态。"
+                        } else if (isToday) {
+                            "上方可查看消息采集状态，也可以生成简报。"
+                        } else "可用上方箭头查看其他日期。",
+                    )
+                }
             }
         }
-
-        // 生成入口固定在底部（空态时不显示，空态自己带按钮）
-        if (slices.isNotEmpty() && date == com.infoagent.data.util.DayBoundary.today()) {
-            AppendBar(
-                count = slices.size,
-                lastText = slices.lastOrNull()?.let { clock(it.toTs) }.orEmpty(),
-                generating = generating,
-                onAppend = vm::appendSlice,
-                modifier = Modifier.align(Alignment.BottomCenter),
+        itemsIndexed(daySlices, key = { _, slice -> slice.id }) { index, slice ->
+            val expanded = expandedId == slice.id
+            val detail by key(slice.id, slice.payloadJson, slice.state, expanded) {
+                produceState<SliceDetail?>(null) {
+                    value = if (expanded && slice.state == "OK") {
+                        SliceDetail(withContext(Dispatchers.Default) { vm.briefOf(slice) })
+                    } else null
+                }
+            }
+            val summary by produceState(
+                TimelineSummary.fallback(slice), slice.id, slice.payloadJson, slice.state, slice.newCount,
+            ) {
+                value = if (slice.state == "OK") {
+                    withContext(Dispatchers.Default) { vm.sliceSummary(slice) }
+                } else TimelineSummary.fallback(slice)
+            }
+            SliceRow(
+                slice = slice,
+                expanded = expanded,
+                brief = detail?.brief,
+                loadingDetails = detail == null,
+                summary = summary,
+                first = index == 0,
+                last = index == daySlices.lastIndex,
+                metrics = metrics,
+                nowMinutes = nowMinutes,
+                onVote = { voteIndex, refs, up -> vm.voteRecommendation(voteIndex, refs, up, slice.id) },
+                onToggle = {
+                    expandedId = if (expanded) null else slice.id
+                    if (!expanded) vm.markRead(slice.id)
+                },
+                onRetry = { vm.retrySlice(slice.id) },
+                retryEnabled = !generating,
+                onOpenSettings = onOpenSettings,
+                onOpenRefs = onOpenRefs,
             )
+        }
+        if (isToday) {
+            item("usage") {
+                var showUsage by rememberSaveable { mutableStateOf(false) }
+                Column {
+                    LiquidTextButton(onClick = { showUsage = !showUsage }) {
+                        Text(if (showUsage) "收起用量与安排" else "查看用量与安排")
+                    }
+                    if (showUsage) {
+                        Text("手动剩 ${usage.manualRemaining} 次 · 自动剩 ${usage.briefRemaining} 次")
+                        Text("估算成本 ${"%.4f".format(usage.todayCost)} · 下次自动：${nextAutoText(context)}")
+                    }
+                }
+            }
         }
     }
 }
+
+internal fun isModelSetupIssue(message: String): Boolean {
+    val normalized = message.lowercase()
+    return "凭证" in message || "api key" in normalized || "apikey" in normalized ||
+        "模型未配置" in message || "未配置模型" in message ||
+        ("配置" in message && "api" in normalized)
+}
+
+private data class SliceDetail(val brief: Brief?)
 
 /** 时间轴竖线 + 节点：一条轴串起当天的片段，比一排孤立的圆点更能表达「增量」 */
 @Composable
@@ -293,6 +304,7 @@ private fun SliceRow(
     slice: com.infoagent.data.db.BriefSliceEntity,
     expanded: Boolean,
     brief: Brief?,
+    loadingDetails: Boolean,
     summary: String,
     first: Boolean,
     last: Boolean,
@@ -301,6 +313,8 @@ private fun SliceRow(
     onVote: (Int, List<Long>, Boolean) -> Unit,
     onToggle: () -> Unit,
     onRetry: () -> Unit,
+    retryEnabled: Boolean,
+    onOpenSettings: () -> Unit,
     onOpenRefs: ((List<Long>) -> Unit)? = null,
 ) {
     val failed = slice.state == "FAILED"
@@ -319,22 +333,18 @@ private fun SliceRow(
         label = "chevron",
     )
 
-    val cardShape = com.infoagent.ui.design.Radius.card
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(vertical = 5.dp)
-            .clip(cardShape)
-            .background(MaterialTheme.colorScheme.surfaceContainerLow)
-            .clickable(onClick = onToggle),
+            .padding(bottom = 2.dp),
     ) {
         TimelineRail(first = first, last = last, nodeColor = nodeColor, filled = unread || failed)
         Column(
             Modifier
                 .weight(1f)
-                .padding(top = 14.dp, bottom = 14.dp, end = 8.dp),
+                .padding(top = 2.dp, bottom = 4.dp, end = 4.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(onClick = onToggle).padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     clock(slice.toTs),
                     style = MaterialTheme.typography.labelLarge,
@@ -345,7 +355,7 @@ private fun SliceRow(
                     summary,
                     style = MaterialTheme.typography.bodyMedium,
                     color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
@@ -372,13 +382,15 @@ private fun SliceRow(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 2.dp, bottom = 6.dp),
                 )
-                if (failed) {
+                if (failed || (skipped && slice.error != null)) {
                     Text(
                         slice.error ?: "生成失败",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
+                        color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    TextButton(onClick = onRetry, modifier = Modifier.padding(start = 0.dp)) { Text("重试") }
+                    if (slice.error?.let(::isModelSetupIssue) == true) {
+                        LiquidTextButton(onClick = onOpenSettings) { Text("设置模型") }
+                    }
                 }
                 if (ok && brief != null) {
                     // 新版可视化：树状图（谁在说）→ 时间带（什么时候）→ 曲线图（节奏）→ 行动
@@ -390,145 +402,23 @@ private fun SliceRow(
                         onOpenRefs = onOpenRefs,
                     )
                 }
-                if (ok && brief == null) {
+                if (ok && loadingDetails) com.infoagent.ui.design.AppSkeleton(lines = 2, label = "正在读取简报…")
+                if (ok && !loadingDetails && brief == null) {
                     Text(
                         "这一条的内容解析失败，可重试或查看通知里的纯文本。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error,
                     )
                     // P3-8④：解析失败但 state=OK 时也要能重试
-                    TextButton(onClick = onRetry, modifier = Modifier.padding(start = 0.dp)) { Text("重试") }
+                    LiquidTextButton(onClick = onRetry, enabled = retryEnabled) { Text("重试") }
                 }
             }
+            if (failed) {
+                LiquidTextButton(onClick = onRetry, enabled = retryEnabled) { Text("重试这段") }
+            }
+            if (!last) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         }
     }
-}
-
-/** 底部固定生成入口：不再藏在列表最后一行 */
-@Composable
-private fun AppendBar(
-    count: Int,
-    lastText: String,
-    generating: Boolean,
-    onAppend: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val interaction = remember { MutableInteractionSource() }
-    Surface(
-        modifier = modifier
-            .padding(horizontal = 24.dp, vertical = 8.dp)
-            .fillMaxWidth()
-            .pressScale(interaction)
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                enabled = !generating,
-                onClick = onAppend,
-            ),
-        shape = com.infoagent.ui.design.Radius.pill,
-        color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.96f),
-        shadowElevation = 4.dp,
-    ) {
-        Row(
-            Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                Icons.Outlined.AutoAwesome,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp),
-                tint = MaterialTheme.colorScheme.primary,
-            )
-            Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    if (generating) "正在生成…" else "现在补一份",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    "今日 $count 条片段" + if (lastText.isNotBlank()) " · 最近 $lastText" else "",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            if (!generating) {
-                Box(
-                    Modifier
-                        .size(22.dp)
-                        .background(MaterialTheme.colorScheme.primary, CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        Icons.Filled.ArrowForward,
-                        contentDescription = null,
-                        modifier = Modifier.size(14.dp),
-                        tint = MaterialTheme.colorScheme.onPrimary,
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun DateHeader(
-    date: String,
-    summary: String,
-    onPrev: () -> Unit,
-    onNext: () -> Unit,
-    nextAuto: String?,
-) {
-    val today = com.infoagent.data.util.DayBoundary.today()
-    val label = when (date) {
-        today -> "今天"
-        java.time.LocalDate.parse(today).minusDays(1).toString() -> "昨天"
-        else -> date
-    }
-    Row(
-        Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        IconButton(onClick = onPrev) { Icon(Icons.Filled.ArrowBack, contentDescription = "前一天") }
-        Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(
-                "$label · ${date.substring(5).replace("-", "月")}日",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-            )
-            if (summary.isNotBlank()) {
-                Text(summary, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            nextAuto?.let {
-                Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-        IconButton(
-            onClick = onNext,
-            enabled = date < today,
-        ) { Icon(Icons.Filled.ArrowForward, contentDescription = "后一天") }
-    }
-}
-
-@Composable
-private fun EmptyDay(isToday: Boolean, autoTimes: String, onAppend: () -> Unit) {
-    com.infoagent.ui.design.AppEmptyState(
-        icon = Icons.Outlined.AutoAwesome,
-        title = if (isToday) "今天还没有简报" else "这一天没有记录",
-        description = if (isToday) "自动生成时间  " + autoTimes.ifBlank { "未设置" } else "",
-        modifier = Modifier.fillMaxSize(),
-        action = if (isToday) {
-            {
-                Button(onClick = onAppend) {
-                    Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("生成简报")
-                }
-            }
-        } else {
-            null
-        },
-    )
 }
 
 private fun summaryOf(slices: List<com.infoagent.data.db.BriefSliceEntity>): String {
@@ -582,7 +472,7 @@ private fun FreshnessStrip(
             MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
         },
         shape = RoundedCornerShape(12.dp),
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+        modifier = Modifier.fillMaxWidth(),
     ) {
         Row(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -599,13 +489,10 @@ private fun FreshnessStrip(
                 )
             }
             if (!freshness.listenerOn) {
-                TextButton(onClick = onGrant) { Text("去开启", style = MaterialTheme.typography.labelSmall) }
+                LiquidTextButton(onClick = onGrant) { Text("去开启", style = MaterialTheme.typography.labelSmall) }
             } else if (!freshness.connected) {
-                TextButton(onClick = onReconnect) { Text("重新连接", style = MaterialTheme.typography.labelSmall) }
+                LiquidTextButton(onClick = onReconnect) { Text("重新连接", style = MaterialTheme.typography.labelSmall) }
             }
         }
     }
 }
-
-
-
