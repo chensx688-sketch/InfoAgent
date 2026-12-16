@@ -1,6 +1,7 @@
 package com.infoagent.data.repo
 
 import com.infoagent.capture.Attention
+import com.infoagent.capture.NotificationRelevance
 import com.infoagent.data.db.ConversationEntity
 import com.infoagent.data.db.MemoItemEntity
 import com.infoagent.data.db.WechatMessageEntity
@@ -9,6 +10,7 @@ data class Receipt(
     val message: WechatMessageEntity,
     val kind: Attention.Kind,
     val hiddenFromAgenda: Boolean = false,
+    val focused: Boolean = false,
 )
 
 sealed class AgendaItem(val key: String, val order: Int, val time: Long) {
@@ -39,10 +41,27 @@ object TodayAgenda {
             val peer = peers[msg.peerId]
             if (peer?.muted == 1L) return@mapNotNull null
             val hidden = msg.peerId in ignored
-            Receipt(
-                msg, Attention.classify(msg, peer?.isGroup == 1L, !hidden && (msg.peerId in focus || peer?.priority == 1L)),
-                hiddenFromAgenda = hidden,
-            )
+            val group = peer?.let { it.isGroup == 1L } ?: true
+            // Legacy descriptions retain their local log labels, not their authority to surface.
+            val historyKind = Attention.classify(msg, group = group)
+            val kind = when {
+                historyKind == Attention.Kind.INACTIVE || historyKind == Attention.Kind.HIDDEN -> historyKind
+                // A deliberate star is a local user action; it doesn't authorize model input.
+                msg.flagged != 0L -> Attention.Kind.IMPORTANT
+                else -> when (NotificationRelevance.evaluate(msg, group)) {
+                    NotificationRelevance.Kind.DIRECT_ASK,
+                    NotificationRelevance.Kind.GROUP_ADDRESS_ASK -> Attention.Kind.REPLY
+                    NotificationRelevance.Kind.DIRECT_UPDATE,
+                    NotificationRelevance.Kind.GROUP_ADDRESS_UPDATE,
+                    NotificationRelevance.Kind.GROUP_NOTICE -> Attention.Kind.IMPORTANT
+                    NotificationRelevance.Kind.LOCAL_ONLY -> when (historyKind) {
+                        Attention.Kind.AD, Attention.Kind.QUIET -> historyKind
+                        else -> Attention.Kind.NORMAL
+                    }
+                }
+            }
+            Receipt(msg, kind, hiddenFromAgenda = hidden,
+                focused = !hidden && (msg.peerId in focus || peer?.priority == 1L))
         }
     }
 
@@ -54,6 +73,8 @@ object TodayAgenda {
                 receipt.kind in setOf(Attention.Kind.REPLY, Attention.Kind.IMPORTANT)
         }.map { AgendaItem.Note(it) }
         return (tasks.map { AgendaItem.Task(it, now) } + notes)
-            .sortedWith(compareBy<AgendaItem> { it.order }.thenBy { it.time })
+            .sortedWith(compareBy<AgendaItem> { it.order }
+                .thenByDescending { it is AgendaItem.Note && it.receipt.focused }
+                .thenBy { it.time })
     }
 }
