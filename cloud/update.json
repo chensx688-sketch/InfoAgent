@@ -1,15 +1,15 @@
 {
-  "versionCode": 61,
-  "versionName": "1.10.10",
-  "apkUrl": "https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.10/app-release.apk",
+  "versionCode": 62,
+  "versionName": "1.10.11",
+  "apkUrl": "https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.11/app-release.apk",
   "apkUrls": [
-    "https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.10/app-release.apk",
-    "https://ghfast.top/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.10/app-release.apk",
-    "https://gh-proxy.com/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.10/app-release.apk",
-    "https://ghproxy.net/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.10/app-release.apk"
+    "https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.11/app-release.apk",
+    "https://ghfast.top/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.11/app-release.apk",
+    "https://gh-proxy.com/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.11/app-release.apk",
+    "https://ghproxy.net/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.11/app-release.apk"
   ],
-  "sha256": "0d38007f81ede75951bbb953e6275c4fb3289452c5f9f09ac6941860302623d1",
-  "notes": "今日保留跨天待办并直达详情，增加稍后看；消息转备忘先编辑，简报当日待办可操作。改进模型设置、提醒状态与备份校验，修复切页细缝。整屏偶发闪屏和滚动掉帧仍待定位，暂未适配小米超级岛。",
+  "sha256": "fbfef16868dac5c54e13f454ee140ca576e07e88c20ba65d862a8c412e3c07e5",
+  "notes": "十轮合并版，桌面名称 for you、更新图标。改进消息采集和整理隐私、今日备忘和重复计划、提醒状态、简报补跑与原文查阅、分任务模型和更新校验。整屏闪白、滚动掉帧、后台准点与小米超级岛不在本次真机验收内。",
   "minSdk": 26,
   "keyChange": false
 }
