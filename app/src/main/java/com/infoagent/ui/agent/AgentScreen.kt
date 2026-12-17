@@ -27,13 +27,12 @@ object AgentTabs {
 @Composable
 fun AgentScreen(
     onOpenSettings: () -> Unit = {},
+    onOpenSearch: (() -> Unit)? = null,
     initialSliceId: Long? = null,
     initialDate: String? = null,
     vm: AgentViewModel = viewModel(),
+    onOwnHeader: (Boolean) -> Unit = {},
 ) {
-    val facts by vm.facts.collectAsState()
-    val memoryMessage by vm.memoryMessage.collectAsState()
-
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var pendingSlice by remember { mutableStateOf<Long?>(null) }
     // B3：路由参数深链；已在前台时参数变化也会再次触发
@@ -44,6 +43,7 @@ fun AgentScreen(
         pendingSlice = id
     }
     val refFocus by vm.refFocus.collectAsState()
+    SideEffect { onOwnHeader(refFocus != null) }
     val tabRequest by AgentTabs.request.collectAsState()
     androidx.compose.runtime.LaunchedEffect(tabRequest) {
         tabRequest?.let {
@@ -73,18 +73,25 @@ fun AgentScreen(
                     initialSliceId = pendingSlice,
                     onOpenRefs = vm::openRefs,
                     onOpenSettings = onOpenSettings,
+                    onOpenSearch = onOpenSearch,
                 )
-                1 -> MemoryTab(
-                    facts = facts,
-                    message = memoryMessage,
-                    onDismiss = vm::dismissFact,
-                    onEdit = vm::editFact,
-                    onRemember = vm::rememberPreference,
-                    onClearMessage = vm::clearMemoryMessage,
-                )
+                1 -> MemoryManager(vm)
             }
         }
     }
+}
+
+@Composable
+internal fun MemoryManager(vm: AgentViewModel = viewModel(), showTitle: Boolean = true) {
+    val facts by vm.facts.collectAsState()
+    val memoryMessage by vm.memoryMessage.collectAsState()
+    MemoryTab(
+        facts = facts, message = memoryMessage,
+        onDismiss = vm::dismissFact, onDelete = vm::deleteFact,
+        onEdit = vm::editFact, onRemember = vm::rememberPreference,
+        onClearMessage = vm::clearMemoryMessage,
+        onExpire = vm::expireFact, onRestore = vm::restoreFact, onFeedback = vm::feedbackFact, showTitle = showTitle,
+    )
 }
 
 private val briefSections = listOf("brief", "memory")

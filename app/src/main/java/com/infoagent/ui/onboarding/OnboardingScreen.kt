@@ -89,7 +89,8 @@ fun OnboardingScreen(onDone: () -> Unit) {
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Spacer(Modifier.height(Space.lg))
-            Text("信息小agent", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Medium)
+            Text(androidx.compose.ui.res.stringResource(com.infoagent.R.string.app_name),
+                style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Medium)
             Spacer(Modifier.height(Space.xs))
             Text(
                 "第 ${step + 1} / 4 步",
@@ -221,7 +222,7 @@ private fun StepPermission(granted: Boolean, onOpen: () -> Unit) {
             Text("开启通知读取权限", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
             Spacer(Modifier.height(Space.sm))
             Text(
-                "1. 点下面按钮，在系统列表里找到「信息小agent」并打开开关。\n2. 记得在微信「设置 → 新消息通知」里打开「通知显示消息详情」，否则小助理只能看到「收到一条消息」。",
+                "1. 点下面按钮，在系统列表里找到「${androidx.compose.ui.res.stringResource(com.infoagent.R.string.app_name)}」并打开开关。\n2. 记得在微信「设置 → 新消息通知」里打开「通知显示消息详情」，否则小助理只能看到「收到一条消息」。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

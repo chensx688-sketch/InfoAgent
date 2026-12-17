@@ -45,7 +45,10 @@ abstract class TodayDensityFixture {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
     protected fun exercise(dark: Boolean) {
-        val db = InfoAgentDatabase.get(compose.activity.applicationContext)
+        val context = compose.activity.applicationContext
+        InfoAgentDatabase.resetSingletonForTest()
+        context.deleteDatabase("info_agent.db")
+        val db = InfoAgentDatabase.get(context)
         val day = DayBoundary.today()
         val now = System.currentTimeMillis()
         val important = "实训地点改到二号楼 302，记得带尺子。"

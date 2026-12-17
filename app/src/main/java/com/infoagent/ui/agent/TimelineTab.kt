@@ -25,10 +25,11 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.ArrowForward
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -57,10 +58,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import com.infoagent.agent.model.Brief
-import com.infoagent.ui.design.WorkspaceHeader
 import com.infoagent.ui.design.WorkspaceMessage
 import com.infoagent.ui.design.WorkspaceSectionHeading
-import com.infoagent.ui.design.WorkspaceToolbarAction
 import com.infoagent.ui.design.Motion
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
@@ -77,6 +76,7 @@ fun TimelineTab(
     vm: AgentViewModel,
     initialSliceId: Long? = null,
     onOpenSettings: () -> Unit = {},
+    onOpenSearch: (() -> Unit)? = null,
     onOpenRefs: ((List<Long>) -> Unit)? = null,
 ) {
     val date by vm.selectedDate.collectAsState()
@@ -118,6 +118,37 @@ fun TimelineTab(
     val currentMemos by memoFlow.collectAsState(initial = null)
     var memoFeedback by remember(date) { mutableStateOf<String?>(null) }
     val memoActionScope = androidx.compose.runtime.rememberCoroutineScope()
+    var suggestionDraft by remember(date) { mutableStateOf<BriefSuggestionDraft?>(null) }
+    var suggestionBusy by remember(date) { mutableStateOf(false) }
+    var suggestionError by remember(date) { mutableStateOf<String?>(null) }
+    suggestionDraft?.let { draft ->
+        com.infoagent.ui.memos.MemoEditorDialog(
+            title = "转为待办", text = draft.text, time = "", showTime = false,
+            busy = suggestionBusy, feedback = suggestionError,
+            saveNote = "只保存你编辑的内容，不关联消息、不设置提醒。",
+            onDismiss = { if (!suggestionBusy) suggestionDraft = null },
+            onConfirm = { text, _ ->
+                if (!suggestionBusy) {
+                    suggestionBusy = true
+                    suggestionError = null
+                    memoActionScope.launch {
+                        try {
+                            if (vm.saveSuggestionMemo(draft, text) != null) {
+                                suggestionDraft = null
+                                memoFeedback = "已添加待办"
+                            } else suggestionError = "简报建议已变化，未保存。请关闭后重新打开。"
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            suggestionError = "没有保存，原稿还在，可以重试。"
+                        } finally {
+                            suggestionBusy = false
+                        }
+                    }
+                }
+            },
+        )
+    }
     val lead = TimelineSummary.latestSuccessful(daySlices)
     var expandedId by rememberSaveable(date) { mutableStateOf<Long?>(null) }
     var pendingTarget by remember { mutableStateOf<Long?>(null) }
@@ -148,17 +179,15 @@ fun TimelineTab(
     ) {
         item("brief-overview") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                WorkspaceHeader(title = "每日简报")
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Text(date, modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    WorkspaceToolbarAction("前一天", onClick = { vm.shiftDate(-1) }, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
-                        Icon(Icons.Filled.ArrowBack, contentDescription = null)
-                    }
-                    WorkspaceToolbarAction("后一天", onClick = { vm.shiftDate(1) }, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp), enabled = !isToday) {
-                        Icon(Icons.Filled.ArrowForward, contentDescription = null)
-                    }
+                BriefDateAndAction(
+                    date, isToday, generating,
+                    onPrevious = { vm.shiftDate(-1) },
+                    onNext = { vm.shiftDate(1) },
+                    onToday = { vm.setDate(com.infoagent.data.util.DayBoundary.today()) },
+                    onOrganize = vm::appendSlice,
+                )
+                onOpenSearch?.let { open ->
+                    LiquidTextButton(onClick = open) { Text("联网查一下") }
                 }
                 lead?.let { entry ->
                     key(entry.id, entry.payloadJson) {
@@ -178,11 +207,6 @@ fun TimelineTab(
                         }
                     }
                 }
-                if (isToday && lead == null) {
-                    LiquidButton(modifier = Modifier.sizeIn(minHeight = 48.dp), onClick = vm::appendSlice, enabled = !generating) {
-                        Text(if (generating) "正在生成…" else "生成简报")
-                    }
-                }
             }
         }
         item("timeline-heading-and-state") {
@@ -191,7 +215,13 @@ fun TimelineTab(
                 if (shownError != null) {
                     val modelError = isModelSetupIssue(shownError)
                     WorkspaceMessage(
-                        title = if (modelError) "需要检查模型配置" else "未生成本次简报",
+                        title = when {
+                            modelError -> "需要检查模型配置"
+                            com.infoagent.remind.isNoBriefContentReason(shownError) -> "没有新的内容可整理"
+                            "额度已用完" in shownError -> "今天的整理额度已用完"
+                            "请求过于频繁" in shownError -> "服务暂时限流"
+                            else -> "未生成本次简报"
+                        },
                         body = shownError,
                         actionLabel = if (modelError) "设置模型" else "知道了",
                         onAction = {
@@ -211,9 +241,6 @@ fun TimelineTab(
                 }
                 if (daySlices.isNotEmpty()) {
                     WorkspaceSectionHeading("简报条目", detail = summaryOf(daySlices).ifBlank { null })
-                    if (isToday && lead != null && !generating) {
-                        LiquidTextButton(modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp), onClick = vm::appendSlice) { Text("补一份简报") }
-                    }
                 }
                 when {
                     generating -> com.infoagent.ui.design.AppSkeleton(lines = 2, label = "正在生成本次简报…")
@@ -224,7 +251,7 @@ fun TimelineTab(
                         } else if (isToday && freshness == null) {
                             "正在检查消息采集状态。"
                         } else if (isToday) {
-                            "上方可查看消息采集状态，也可以生成简报。"
+                            "可查看消息采集状态，或点上方「立即整理」。"
                         } else "可用上方箭头查看其他日期。",
                     )
                 }
@@ -235,7 +262,8 @@ fun TimelineTab(
             val detail by key(slice.id, slice.payloadJson, slice.state, expanded) {
                 produceState<SliceDetail?>(null) {
                     value = if (expanded && slice.state == "OK") {
-                        SliceDetail(withContext(Dispatchers.Default) { vm.briefOf(slice) })
+                        val brief = withContext(Dispatchers.Default) { vm.briefOf(slice) }
+                        SliceDetail(brief, slice.payloadJson?.let { vm.recommendationReceipts(slice.id, it) }.orEmpty())
                     } else null
                 }
             }
@@ -252,10 +280,12 @@ fun TimelineTab(
                 brief = detail?.brief,
                 loadingDetails = detail == null,
                 summary = summary,
+                followup = vm.followup,
                 first = index == 0,
                 last = index == daySlices.lastIndex,
                 metrics = metrics,
                 nowMinutes = nowMinutes,
+                voteReceipts = detail?.voteReceipts.orEmpty(),
                 onVote = slice.payloadJson?.takeIf { isToday }?.let { payload ->
                     val sendVote: suspend (Int, Boolean) -> String = { voteIndex, up ->
                         vm.voteRecommendation(slice.id, payload, voteIndex, up)
@@ -272,6 +302,28 @@ fun TimelineTab(
                 onOpenRefs = onOpenRefs,
                 liveMemos = currentMemos.takeIf { isToday },
                 memoFeedback = memoFeedback,
+                onDraftSuggestion = slice.payloadJson?.takeIf { slice.state == "OK" }?.let { payload ->
+                    val open: (Int) -> Unit = { index ->
+                        if (!suggestionBusy && suggestionDraft == null) {
+                            suggestionBusy = true
+                            memoFeedback = null
+                            suggestionError = null
+                            memoActionScope.launch {
+                                try {
+                                    suggestionDraft = vm.prepareSuggestionMemo(slice.id, payload, index, slice.createdAt)
+                                    if (suggestionDraft == null) memoFeedback = "建议已变化，请刷新简报"
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                    memoFeedback = "无法读取这项建议，请重试"
+                                } finally {
+                                    suggestionBusy = false
+                                }
+                            }
+                        }
+                    }
+                    open
+                },
                 onCompleteMemo = if (isToday) { id, createdAt ->
                     memoActionScope.launch {
                         memoFeedback = try {
@@ -302,6 +354,49 @@ fun TimelineTab(
     }
 }
 
+@Composable
+private fun BriefDateAndAction(
+    date: String, isToday: Boolean, busy: Boolean,
+    onPrevious: () -> Unit, onNext: () -> Unit, onToday: () -> Unit, onOrganize: () -> Unit,
+) {
+    var dateMenu by rememberSaveable { mutableStateOf(false) }
+    val compactDate = remember(date) {
+        val day = java.time.LocalDate.parse(date)
+        "${day.monthValue}月${day.dayOfMonth}日"
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.weight(1f)) {
+            TextButton(
+                onClick = { dateMenu = true },
+                modifier = Modifier.sizeIn(minHeight = 48.dp).testTag("brief-date-control"),
+            ) {
+                Text(compactDate, style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Icon(Icons.Outlined.ExpandMore, contentDescription = "选择简报日期", Modifier.size(18.dp))
+            }
+            DropdownMenu(expanded = dateMenu, onDismissRequest = { dateMenu = false }) {
+                DropdownMenuItem(text = { Text("前一天") }, onClick = { dateMenu = false; onPrevious() })
+                DropdownMenuItem(text = { Text("后一天") }, enabled = !isToday,
+                    onClick = { dateMenu = false; onNext() })
+                if (!isToday) DropdownMenuItem(text = { Text("回到今天") },
+                    onClick = { dateMenu = false; onToday() })
+            }
+        }
+        if (isToday) {
+            LiquidButton(
+                modifier = Modifier.sizeIn(minHeight = 48.dp).testTag("brief-organize-now"),
+                onClick = onOrganize, enabled = !busy,
+            ) {
+                Text(if (busy) "正在整理…" else "立即整理", maxLines = 1)
+            }
+        }
+    }
+}
+
 internal fun isModelSetupIssue(message: String): Boolean {
     val normalized = message.lowercase()
     return "凭证" in message || "api key" in normalized || "apikey" in normalized ||
@@ -309,7 +404,7 @@ internal fun isModelSetupIssue(message: String): Boolean {
         ("配置" in message && "api" in normalized)
 }
 
-private data class SliceDetail(val brief: Brief?)
+private data class SliceDetail(val brief: Brief?, val voteReceipts: Map<Int, String>)
 
 /** 时间轴竖线 + 节点：一条轴串起当天的片段，比一排孤立的圆点更能表达「增量」 */
 @Composable
@@ -338,11 +433,13 @@ private fun SliceRow(
     brief: Brief?,
     loadingDetails: Boolean,
     summary: String,
+    followup: BriefFollowup,
     first: Boolean,
     last: Boolean,
     metrics: com.infoagent.data.repo.DayMetrics?,
     nowMinutes: Int?,
     onVote: (suspend (Int, Boolean) -> String)?,
+    voteReceipts: Map<Int, String>,
     onToggle: () -> Unit,
     onRetry: () -> Unit,
     retryEnabled: Boolean,
@@ -351,6 +448,7 @@ private fun SliceRow(
     liveMemos: List<com.infoagent.data.db.MemoItemEntity>? = null,
     memoFeedback: String? = null,
     onCompleteMemo: ((Long, Long) -> Unit)? = null,
+    onDraftSuggestion: ((Int) -> Unit)? = null,
 ) {
     val failed = slice.state == "FAILED"
     val skipped = slice.state == "SKIPPED"
@@ -436,16 +534,21 @@ private fun SliceRow(
                     }
                 }
                 if (ok && brief != null) {
+                    key(slice.id, slice.createdAt, slice.payloadJson) {
+                        SliceFollowupButton(slice, TimelineSummary.of(brief), followup)
+                    }
                     // 新版可视化：树状图（谁在说）→ 时间带（什么时候）→ 曲线图（节奏）→ 行动
                     BriefRichView(
                         brief = brief,
                         metrics = metrics,
                         nowMinutes = nowMinutes,
                         onVote = onVote,
+                        voteReceipts = voteReceipts,
                         onOpenRefs = onOpenRefs,
                         liveMemos = liveMemos,
                         memoFeedback = memoFeedback,
                         onCompleteMemo = onCompleteMemo,
+                        onDraftSuggestion = onDraftSuggestion,
                     )
                 }
                 if (ok && loadingDetails) com.infoagent.ui.design.AppSkeleton(lines = 2, label = "正在读取简报…")

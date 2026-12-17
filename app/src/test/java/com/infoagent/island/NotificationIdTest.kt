@@ -30,7 +30,7 @@ class NotificationIdTest {
     @Test
     fun `同实体复用同一 ID，不同实体各不相同`() = runBlocking {
         db = InfoAgentDatabase.build(context, "notif-id.db")
-        val factory = NotificationFactory(context, db.scheduleDao())
+        val factory = NotificationFactory(context, db)
 
         val a1 = factory.idFor("briefing:1")
         val a2 = factory.idFor("briefing:1")
@@ -44,12 +44,12 @@ class NotificationIdTest {
     @Test
     fun `ID 持久化，重启后仍复用`() = runBlocking {
         db = InfoAgentDatabase.build(context, "notif-id2.db")
-        val factory = NotificationFactory(context, db.scheduleDao())
+        val factory = NotificationFactory(context, db)
         val first = factory.idFor("briefing:9")
         db.close()
 
         val reopened = InfoAgentDatabase.build(context, "notif-id2.db")
-        val factory2 = NotificationFactory(context, reopened.scheduleDao())
+        val factory2 = NotificationFactory(context, reopened)
         assertEquals(first, factory2.idFor("briefing:9"))
         reopened.close()
     }

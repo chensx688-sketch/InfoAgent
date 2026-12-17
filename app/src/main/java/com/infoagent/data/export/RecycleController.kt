@@ -125,11 +125,12 @@ class RecycleController(private val db: InfoAgentDatabase) {
                 val memoId = row.getLong("id").also { require(it > 0L) }
                 if (db.memoDao().byId(memoId) != null) return@withTransaction RestoreResult.Conflict
                 sqldb.execSQL(
-                    "INSERT INTO memo_item(id,kind,text,sort_order,done,cycle_date,assigned_time,origin,source_app,source_conv,source_msg_id,repeat_rule_id,calendar_event_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "INSERT INTO memo_item(id,kind,text,sort_order,done,cycle_date,assigned_time,reminder_lead_minutes,origin,source_app,source_conv,source_msg_id,repeat_rule_id,calendar_event_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     arrayOf(
                         row.optLong("id"), row.optString("kind").ifEmpty { "TEMP" }, row.optString("text"), row.optLong("sort_order"),
                         row.optLong("done"), row.optString("cycle_date"),
                         if (row.isNull("assigned_time")) null else row.optLong("assigned_time"),
+                        com.infoagent.data.db.MemoScheduleTime.decode(row.optInt("reminder_lead_minutes", 0)),
                         row.optString("origin").ifEmpty { "MANUAL" },
                         if (row.isNull("source_app")) null else row.optString("source_app"),
                         if (row.isNull("source_conv")) null else row.optString("source_conv"),

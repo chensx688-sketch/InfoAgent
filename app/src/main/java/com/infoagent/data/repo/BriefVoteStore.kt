@@ -8,6 +8,40 @@ import com.infoagent.data.util.DedupKeys
 
 /** The vote is a local event, never permission for a model-supplied fact ID to mutate memory. */
 internal object BriefVoteStore {
+    private const val Helpful = "已记录：有帮助"
+    private const val Unhelpful = "已记录：不合适"
+    private const val Older = "该位置有旧反馈，不能作为这条建议的反馈"
+
+    internal fun isSettled(label: String?): Boolean = label == Helpful || label == Unhelpful || label == Older
+
+    private fun identity(recommendation: com.infoagent.agent.model.Recommendation) =
+        "brief-vote-v1:" + DedupKeys.contentHash(
+            "${recommendation.text.length}:${recommendation.text}${recommendation.reason.orEmpty()}",
+        )
+
+    private fun display(vote: BriefFeedbackEntity, identity: String): String = when {
+        vote.reason != identity || (vote.vote != 0L && vote.vote != 1L) -> Older
+        vote.vote == 1L -> Helpful
+        else -> Unhelpful
+    }
+
+    /** Re-opening an exact slice restores evidence without writing a new vote. */
+    suspend fun receipts(db: InfoAgentDatabase, sliceId: Long, expectedPayload: String): Map<Int, String> =
+        db.withTransaction {
+            val slice = db.briefSliceDao().byId(sliceId) ?: return@withTransaction emptyMap()
+            if (slice.state != "OK" || slice.payloadJson != expectedPayload) return@withTransaction emptyMap()
+            val parsed = SafeParser.parseBrief(expectedPayload, slice.trigger) as? SafeParser.Result.Ok
+                ?: return@withTransaction emptyMap()
+            val dao = db.agentDao()
+            buildMap {
+                parsed.value.recommendations.take(5).forEachIndexed { index, recommendation ->
+                    dao.firstRecommendationVote(sliceId, index.toLong())?.let { vote ->
+                        put(index, display(vote, identity(recommendation)))
+                    }
+                }
+            }
+        }
+
     suspend fun record(
         db: InfoAgentDatabase,
         sliceId: Long,
@@ -24,23 +58,16 @@ internal object BriefVoteStore {
         val parsed = SafeParser.parseBrief(payload, slice.trigger) as? SafeParser.Result.Ok
         val recommendation = parsed?.value?.recommendations?.getOrNull(index)
             ?: return@withTransaction "没有这条建议，未记录反馈"
-        val identity = "brief-vote-v1:" + DedupKeys.contentHash(
-            "${recommendation.text.length}:${recommendation.text}${recommendation.reason.orEmpty()}",
-        )
+        val identity = identity(recommendation)
         val dao = db.agentDao()
         val prior = dao.firstRecommendationVote(sliceId, index.toLong())
-        if (prior != null) {
-            // An older vote may already have changed memory, and its target/revision is not proven.
-            // Keep it untouched; also never treat a replacement in this slot as the old suggestion.
-            if (prior.reason != identity) return@withTransaction "该位置已有旧反馈，未重复记录"
-            return@withTransaction if (prior.vote == 1L) "已记录：有帮助" else "已记录：不合适"
-        }
+        if (prior != null) return@withTransaction display(prior, identity)
         dao.insertBriefFeedback(
             BriefFeedbackEntity(
                 sliceId = sliceId, section = "recommendation", itemIndex = index.toLong(),
                 vote = if (up) 1L else 0L, reason = identity, ts = System.currentTimeMillis(),
             ),
         )
-        if (up) "已记录：有帮助" else "已记录：不合适"
+        if (up) Helpful else Unhelpful
     }
 }

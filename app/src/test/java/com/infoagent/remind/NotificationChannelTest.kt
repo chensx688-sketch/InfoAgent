@@ -13,6 +13,7 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -151,6 +152,58 @@ class NotificationChannelTest {
     }
 
     @Test
+    fun earlyReminderClaimIsExactAndDuplicateSafe() = runBlocking {
+        val db = InfoAgentDatabase.get(context)
+        val repo = com.infoagent.data.repo.MemoRepository(db)
+        val deadline = System.currentTimeMillis() + 3_600_000L
+        val memo = repo.add("TEMP", "合成提前提醒", deadline, reminderLeadMinutes = 15)
+        val id = requireNotNull(ReminderScheduler.sync(context, memo))
+        val early = deadline - 900_000L
+        assertEquals(early, db.scheduleDao().reminder(id)?.fireAt)
+        assertEquals(deadline, db.memoDao().byId(memo)?.assignedTime)
+        assertEquals(0, db.scheduleDao().claimReminder(id, early - 1))
+        assertEquals(1, db.scheduleDao().claimReminder(id, early))
+        assertTrue(db.scheduleDao().stillOwnsReminderClaim(id, early))
+        repo.updateText(memo, "改标题", deadline, 15)
+        assertEquals(id, ReminderScheduler.sync(context, memo))
+        assertEquals(0, db.scheduleDao().claimReminder(id, early + 1))
+        repo.updateText(memo, "关闭提醒而保留截止", deadline, -1)
+        assertFalse(db.scheduleDao().stillOwnsReminderClaim(id, early))
+        assertEquals(0, db.scheduleDao().claimReminder(id, deadline))
+        ReminderScheduler.sync(context, memo)
+        assertNull(db.scheduleDao().reminderOfMemo(memo))
+        assertEquals(deadline, db.memoDao().byId(memo)?.assignedTime)
+    }
+
+    @Test
+    fun oldAlarmAndWorkCannotClaimReusedReminderAfterClearAndReopen() = runBlocking<Unit> {
+        val app = context.applicationContext as android.app.Application
+        shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        NotificationChannels.ensure(app)
+        val old = InfoAgentDatabase.get(app)
+        val by = System.currentTimeMillis() - 1_000L
+        val id = old.scheduleDao().insertReminder(com.infoagent.data.db.ReminderEntity(
+            kind = "MEMO", title = "合成旧提醒", fireAt = by,
+        ))
+        com.infoagent.data.db.StoredContentClear.run(old)
+        InfoAgentDatabase.resetSingletonForTest()
+        val reopened = InfoAgentDatabase.get(app)
+        assertEquals(1L, com.infoagent.data.db.StoredContentEpoch.current(reopened))
+        reopened.scheduleDao().insertReminder(com.infoagent.data.db.ReminderEntity(
+            id = id, kind = "MEMO", title = "合成新提醒", fireAt = by,
+        ))
+        var accepted = 0
+        val sink: (Int, android.app.Notification) -> Unit = { _, _ -> accepted++ }
+        deliverReminderForGeneration(app, id, null, sink)
+        deliverReminderForGeneration(app, id, 0L, sink)
+        assertEquals(0, accepted)
+        assertEquals(0L, reopened.scheduleDao().reminder(id)?.fired)
+        deliverReminderForGeneration(app, id, 1L, sink)
+        deliverReminderForGeneration(app, id, 1L, sink)
+        assertEquals(1, accepted)
+    }
+
+    @Test
     fun reminderTracksMemoLifecycle() = runBlocking {
         val db = InfoAgentDatabase.get(context)
         val repo = com.infoagent.data.repo.MemoRepository(db)
@@ -200,15 +253,18 @@ class NotificationChannelTest {
 
     @Test
     fun `关键时间提醒仍然走精确闹钟`() = runBlocking {
-        // 先初始化单例，避免 lazy build 与写入协程并发（Robolectric 原生 SQLite 下会报连接指针失效）
-        InfoAgentDatabase.get(context)
+        // Arrange a real persisted memo; production no longer trusts an ID/time only passed by a caller.
+        val db = InfoAgentDatabase.get(context)
         // Robolectric 默认「没给精确闹钟权限」，显式授予，验证的是精确路径而不是降级路径
         org.robolectric.shadows.ShadowAlarmManager.setCanScheduleExactAlarms(true)
         assertTrue("权限判定应跟随系统", ReminderScheduler.hasExactAlarmPermission(context))
 
         val fireAt = System.currentTimeMillis() + 120_000L
-        val reminderId = ReminderScheduler.schedule(context, memoId = 7L, title = "吃早饭", fireAt = fireAt)
-        assertNotNull("应当真的排出一条提醒", reminderId)
+        val memoId = com.infoagent.data.repo.MemoRepository(db).add("TEMP", "吃早饭", fireAt)
+        assertNull(ReminderScheduler.schedule(context, memoId = Long.MAX_VALUE, title = "无效", fireAt = fireAt))
+        val reminderId = ReminderScheduler.schedule(context, memoId, "被忽略的旧标题", fireAt + 60_000)
+        assertNotNull("真实备忘应当真的排出一条提醒", reminderId)
+        assertEquals(fireAt, db.scheduleDao().reminder(requireNotNull(reminderId))?.fireAt)
 
         if (Build.VERSION.SDK_INT >= 31) {
             val am = context.getSystemService(AlarmManager::class.java)

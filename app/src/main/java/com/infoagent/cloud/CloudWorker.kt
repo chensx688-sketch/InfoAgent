@@ -75,7 +75,8 @@ class CloudWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
         )
         val notification = NotificationCompat.Builder(applicationContext, NotificationChannels.CLOUD)
             .setSmallIcon(com.infoagent.R.drawable.ic_launcher)
-            .setContentTitle("InfoAgent 有新版本 ${info.versionName}")
+            .setContentTitle(applicationContext.getString(com.infoagent.R.string.app_update_title,
+                applicationContext.getString(com.infoagent.R.string.app_name), info.versionName))
             .setContentText(info.notes.ifBlank { "点开设置页下载并安装" })
             .setStyle(NotificationCompat.BigTextStyle().bigText(info.notes.ifBlank { "点开设置页下载并安装" }))
             .setContentIntent(pending)

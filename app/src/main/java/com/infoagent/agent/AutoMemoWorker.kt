@@ -31,7 +31,7 @@ class AutoMemoWorker(context: Context, params: WorkerParameters) : CoroutineWork
         if (AutoMemoPause.isPaused(applicationContext)) return Result.success()
         val db = InfoAgentDatabase.get(applicationContext)
         val settings = SettingsRepository(applicationContext)
-        val pipeline = AutoMemoPipeline(db, OpenAiCompatibleClient(), { settings.config() },
+        val pipeline = AutoMemoPipeline(db, OpenAiCompatibleClient.forAutoMemoRequests(), { settings.config(com.infoagent.data.settings.ModelTask.ORGANIZE) },
             isPaused = { AutoMemoPause.isPaused(applicationContext) })
         val outcome = pipeline.run()
         // 成功后若还有未处理批次，接力；新到消息也从同一队列协调器保留后继。

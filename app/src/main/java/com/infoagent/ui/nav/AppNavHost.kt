@@ -17,9 +17,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
-import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -42,9 +40,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.rememberGraphicsLayer
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -73,7 +69,6 @@ import com.infoagent.ui.design.rememberReduceMotion
 import com.infoagent.ui.memos.MemosScreen
 import com.infoagent.ui.memos.MemoDetailScreen
 import com.infoagent.ui.messages.MessagesScreen
-import com.infoagent.ui.theme.ThemeMode
 import com.infoagent.ui.today.TodayScreen
 import kotlinx.coroutines.flow.first
 
@@ -83,6 +78,9 @@ private val tabs = listOf(
     DockItem("agent", "简报", Icons.Outlined.AutoAwesome),
 )
 
+private const val MEMO_LIBRARY_ROUTE = "memos?ai={ai}"
+private fun memoLibraryRoute(ai: Boolean = false): String = "memos?ai=$ai"
+
 data class DeepLink(val sliceId: Long, val date: String?, val token: Long = System.nanoTime())
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -90,19 +88,20 @@ data class DeepLink(val sliceId: Long, val date: String?, val token: Long = Syst
 fun AppNavHost(startRoute: String = "today", deepLink: DeepLink? = null, request: Long = 0) {
     val settingsVm: SettingsViewModel = viewModel()
     val reduce = rememberReduceMotion()
-    val context = LocalContext.current
-    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val nav = rememberNavController()
+    val todayScroll = androidx.compose.foundation.lazy.rememberLazyListState()
+    val conversationScroll = androidx.compose.foundation.lazy.rememberLazyListState()
+    val messageSearchScroll = androidx.compose.foundation.lazy.rememberLazyListState()
     val backStack by nav.currentBackStackEntryAsState()
     val route = backStack?.destination?.route ?: WORKSPACE
     val rootVisible = route == WORKSPACE
     val deckForeground by rememberUpdatedState(rootVisible)
     val deckReduce by rememberUpdatedState(reduce)
-    val deckDark by rememberUpdatedState(dark)
     val isSettings = route.startsWith("settings")
     val deepBrief = route.startsWith("agent?")
     var selected by rememberSaveable { mutableIntStateOf(workspaceTabIndex(startRoute) ?: 0) }
     var preview by remember { mutableStateOf<Float?>(null) }
+    val messageTools = rememberSaveable { mutableStateOf(false) }
     val layer = rememberGraphicsLayer()
     val backdrop = remember(layer) { DockBackdrop(layer) }.takeIf {
         android.os.Build.VERSION.SDK_INT >= 31 && !isSettings
@@ -114,7 +113,6 @@ fun AppNavHost(startRoute: String = "today", deepLink: DeepLink? = null, request
     fun settings() {
         nav.navigate("settings") { launchSingleTop = true }
     }
-    fun toggleTheme() = ThemeMode.set(context, if (dark) ThemeMode.LIGHT else ThemeMode.DARK)
 
     BackHandler(rootVisible && selected != 0) { chooseRoot(0) }
     LaunchedEffect(rootVisible) { if (!rootVisible) preview = null }
@@ -142,7 +140,7 @@ fun AppNavHost(startRoute: String = "today", deepLink: DeepLink? = null, request
             nav.navigate("settings/cloud") { launchSingleTop = true }
         } else if (startRoute == "memos" || startRoute == "settings" || startRoute.startsWith("memo/details/")) {
             if (startRoute == "memos" || startRoute.startsWith("memo/details/")) selected = 0
-            nav.navigate(startRoute) {
+            nav.navigate(if (startRoute == "memos") memoLibraryRoute() else startRoute) {
                 popUpTo(WORKSPACE) { inclusive = false }
                 launchSingleTop = true
             }
@@ -159,11 +157,12 @@ fun AppNavHost(startRoute: String = "today", deepLink: DeepLink? = null, request
         }
     }
 
+    var sourceOwnHeader by remember(route) { mutableStateOf(false) }
     Scaffold(
         contentColor = MaterialTheme.colorScheme.onSurface,
         containerColor = Color.Transparent,
         topBar = {
-            if (!rootVisible && !isSettings) {
+            if (!rootVisible && !isSettings && !sourceOwnHeader) {
                 TopAppBar(
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                     title = {
@@ -177,13 +176,13 @@ fun AppNavHost(startRoute: String = "today", deepLink: DeepLink? = null, request
                             Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回")
                         }
                     },
-                    actions = { if (!isSettings) GlobalActions(dark, ::toggleTheme, ::settings) },
+                    actions = { if (!isSettings) GlobalActions(::settings) },
                 )
             }
         },
         bottomBar = {
             if (!isSettings) {
-                val activeTab = if (route == "memos" || route.startsWith("memo/details/")) 0 else if (deepBrief) 2 else selected
+                val activeTab = if (deepBrief || route == "brief/search") 2 else selected
                 FloatingGlassDock(
                     items = tabs,
                     currentRoute = tabs[activeTab].route,
@@ -224,29 +223,46 @@ fun AppNavHost(startRoute: String = "today", deepLink: DeepLink? = null, request
                             ) {
                                 composable(WORKSPACE) {
                                     WorkspaceDeck(selected, preview, deckReduce, deckForeground) { index ->
+                                        var ownHeader by remember { mutableStateOf(false) }
                                         Column(Modifier.fillMaxSize()) {
-                                            if (index != 1) WorkspaceHeader(
+                                            if (index != 1 && !ownHeader) WorkspaceHeader(
                                                 title = tabs[index].label,
                                                 modifier = Modifier.padding(start = 20.dp, end = 16.dp, top = 10.dp, bottom = 7.dp),
-                                            ) { GlobalActions(deckDark, ::toggleTheme, ::settings) }
+                                            ) { GlobalActions(::settings) }
                                             Box(Modifier.weight(1f)) {
                                                 when (index) {
                                                     0 -> TodayScreen(
+                                                        agendaScroll = todayScroll,
+                                                        onMemos = { nav.navigate(memoLibraryRoute()) { launchSingleTop = true } },
+                                                        onOwnHeader = { ownHeader = it },
                                                         onCapture = { nav.navigate("settings/capture") { launchSingleTop = true } },
                                                         onOpenMemo = { id ->
                                                             nav.navigate(memoNotificationRoute("item", id)) { launchSingleTop = true }
                                                         },
                                                     )
-                                                    1 -> MessagesScreen(onOpenAiMemos = {
-                                                        nav.navigate("memos") { launchSingleTop = true }
-                                                    }, headerActions = { GlobalActions(deckDark, ::toggleTheme, ::settings) })
-                                                    else -> AgentScreen(onOpenSettings = { nav.navigate("settings/model") })
+                                                    1 -> MessagesScreen(externalToolsState = messageTools, conversationScroll = conversationScroll,
+                                                        searchScroll = messageSearchScroll, onOpenAiMemos = {
+                                                        nav.navigate(memoLibraryRoute(ai = true)) { launchSingleTop = true }
+                                                    }, headerActions = {
+                                                        GlobalActions(::settings)
+                                                    })
+                                                    else -> AgentScreen(
+                                                        onOpenSettings = { nav.navigate("settings/model") },
+                                                        onOpenSearch = { nav.navigate("brief/search") { launchSingleTop = true } },
+                                                        onOwnHeader = { ownHeader = it },
+                                                    )
                                                 }
                                             }
                                         }
                                     }
                                 }
-                                composable("memos") { MemosScreen() }
+                                composable(MEMO_LIBRARY_ROUTE, arguments = listOf(
+                                    navArgument("ai") { type = NavType.BoolType; defaultValue = false },
+                                )) { entry ->
+                                    MemosScreen(onOwnHeader = { sourceOwnHeader = it },
+                                        initialAiOnly = entry.arguments?.getBoolean("ai") == true,
+                                        onOpenMemory = { nav.navigate("memory") { launchSingleTop = true } })
+                                }
                                 composable("memo/details/{target}/{localId}", arguments = listOf(
                                     navArgument("target") { type = NavType.StringType },
                                     navArgument("localId") { type = NavType.LongType },
@@ -255,7 +271,7 @@ fun AppNavHost(startRoute: String = "today", deepLink: DeepLink? = null, request
                                         target = entry.arguments?.getString("target").orEmpty(),
                                         id = entry.arguments?.getLong("localId") ?: 0,
                                         onMemos = {
-                                            nav.navigate("memos") {
+                                            nav.navigate(memoLibraryRoute()) {
                                                 popUpTo(WORKSPACE) { inclusive = false }
                                                 launchSingleTop = true
                                             }
@@ -270,11 +286,19 @@ fun AppNavHost(startRoute: String = "today", deepLink: DeepLink? = null, request
                                     ),
                                 ) { entry ->
                                     AgentScreen(
+                                        onOwnHeader = { sourceOwnHeader = it },
                                         initialSliceId = entry.arguments?.getLong("sliceId")?.takeIf { it > 0 },
                                         initialDate = entry.arguments?.getString("date")?.takeIf(String::isNotBlank),
                                         onOpenSettings = { nav.navigate("settings/model") },
+                                        onOpenSearch = { nav.navigate("brief/search") { launchSingleTop = true } },
                                     )
                                 }
+                                composable("brief/search") {
+                                    com.infoagent.ui.agent.BriefSearchScreen(onOpenConfiguration = {
+                                        nav.navigate("settings/enrich") { launchSingleTop = true }
+                                    })
+                                }
+                                composable("memory") { com.infoagent.ui.agent.MemoryManager(showTitle = false) }
                                 composable("settings") {
                                     SettingsHomeScreen(
                                         onOpen = { section -> nav.navigate("settings/" + section) },
@@ -300,21 +324,16 @@ fun AppNavHost(startRoute: String = "today", deepLink: DeepLink? = null, request
 }
 
 @Composable
-private fun GlobalActions(dark: Boolean, onTheme: () -> Unit, onSettings: () -> Unit) {
-    LiquidIconButton(onClick = onTheme) {
-        Icon(
-            if (dark) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
-            contentDescription = if (dark) "切换到浅色" else "切换到深色",
-            modifier = Modifier.size(22.dp),
-        )
-    }
+private fun GlobalActions(onSettings: () -> Unit) {
     LiquidIconButton(onClick = onSettings) {
         Icon(Icons.Outlined.Settings, contentDescription = "设置", modifier = Modifier.size(22.dp))
     }
 }
 
 private fun secondaryTitle(route: String, section: String?): String = when {
-    route == "memos" -> "全部备忘"
+    route == "brief/search" -> "联网查一下"
+    route == MEMO_LIBRARY_ROUTE -> "全部备忘"
+    route == "memory" -> "长期记忆"
     route.startsWith("memo/details/") -> "待办详情"
     route.startsWith("agent?") -> "简报"
     route.startsWith("settings/") -> when (section) {

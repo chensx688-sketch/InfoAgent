@@ -7,7 +7,6 @@ import android.content.Intent
 import androidx.room.withTransaction
 import com.infoagent.MainActivity
 import com.infoagent.data.db.InfoAgentDatabase
-import com.infoagent.data.db.ScheduleDao
 import com.infoagent.remind.NotificationChannels
 
 /**
@@ -16,10 +15,10 @@ import com.infoagent.remind.NotificationChannels
  */
 class NotificationFactory(
     private val context: Context,
-    private val dao: ScheduleDao,
+    private val db: InfoAgentDatabase,
 ) {
 
-    private val db = InfoAgentDatabase.get(context)
+    private val dao = db.scheduleDao()
 
     private fun pendingIntent(
         open: String, extraId: Long? = null, bizDate: String? = null, memoTarget: String? = null,

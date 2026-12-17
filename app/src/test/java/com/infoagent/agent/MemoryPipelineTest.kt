@@ -24,12 +24,13 @@ class MemoryPipelineTest {
     private val context: Context get() = ApplicationProvider.getApplicationContext<Context>()
     private lateinit var db: InfoAgentDatabase
 
-    private class FakeClient(var payload: String) : AgentClient {
+    private class FakeClient(var payload: String, val beforeReturn: () -> Unit = {}) : AgentClient {
         var calls = 0
         var lastPrompt: List<ChatMessage> = emptyList()
         override suspend fun complete(config: ApiConfig, messages: List<ChatMessage>, onDelta: ((String) -> Unit)?): ChatResult {
             calls++
             lastPrompt = messages
+            beforeReturn()
             return ChatResult(payload, 120, 60)
         }
 
@@ -41,13 +42,19 @@ class MemoryPipelineTest {
         if (::db.isInitialized) db.close()
     }
 
-    private fun pipeline(client: AgentClient) = MemoryPipeline(
+    private fun pipeline(
+        client: AgentClient,
+        allowed: () -> Boolean = { true },
+        approved: (MemoItemEntity) -> Boolean = { true },
+    ) = MemoryPipeline(
         context = context,
         db = db,
         client = client,
         configProvider = { ApiConfig("https://example.com", apiKey = "sk-test", model = "deepseek-chat") },
         clock = { 1_791_000_000_000L },
         dateProvider = { "2026-11-04" },
+        extractionAllowed = allowed,
+        memoApproved = approved,
     )
 
     private suspend fun seedMemos() {
@@ -222,7 +229,7 @@ class MemoryPipelineTest {
     }
 
     @Test
-    fun extractionSendsOnlyAffirmedMemosAndArchivesAndRejectsFakeRefs() = runBlocking {
+    fun extractionSendsOnlyApprovedUnlinkedMemosAndRejectsReminderOrArchiveRefs() = runBlocking {
         db = InfoAgentDatabase.build(context, "mem-affirmed-input.db")
         val dao = db.memoDao()
         val date = "2026-11-04"
@@ -235,10 +242,10 @@ class MemoryPipelineTest {
             return dao.archiveOf("2026-11-03").single { it.text == text }.id
         }
         val manual = current("MANUAL", "manual-approved-marker", kind = "DAILY")
-        val confirmed = current("AI_CONFIRMED", "confirmed-approved-marker", kind = "STAGE")
+        current("AI_CONFIRMED", "confirmed-approved-marker", kind = "STAGE")
         val proposal = current("AI", "unconfirmed-private-current-marker")
         current("SHARE", "unverified-share-marker")
-        val manualArchive = archive("MANUAL", "manual-history-marker")
+        archive("MANUAL", "manual-history-marker")
         val confirmedArchive = archive("AI_CONFIRMED", "confirmed-history-marker")
         val rejectedArchive = archive("AI", "unconfirmed-private-history-marker")
         archive(null, "legacy-unknown-history-marker")
@@ -255,16 +262,63 @@ class MemoryPipelineTest {
         )
         assertEquals(MemoryPipeline.Outcome.Created(1, 0), pipeline(client).run())
         val prompt = client.lastPrompt.joinToString("\n") { it.content }
-        listOf("memo:$manual manual-approved-marker", "memo:$confirmed confirmed-approved-marker",
-            "archive:$manualArchive manual-history-marker", "archive:$confirmedArchive confirmed-history-marker"
-        ).forEach { assertTrue(it, prompt.contains(it)) }
-        listOf("unconfirmed-private-current-marker", "unverified-share-marker",
+        assertTrue(prompt.contains("memo:$manual manual-approved-marker"))
+        listOf("confirmed-approved-marker", "manual-history-marker", "confirmed-history-marker",
+            "unconfirmed-private-current-marker", "unverified-share-marker",
             "unconfirmed-private-history-marker", "legacy-unknown-history-marker",
             "copied-local-message-marker", "copied-local-archive-marker"
         ).forEach { assertTrue(it, !prompt.contains(it)) }
-        assertEquals("memo:$manual,archive:$confirmedArchive", db.memoryDao().allFacts().single().sourceRefs)
+        assertEquals("memo:$manual", db.memoryDao().allFacts().single().sourceRefs)
         assertEquals(3, dao.list(date, "TEMP").size)
         assertEquals(5, dao.archiveOf("2026-11-03").size)
+    }
+
+    @Test
+    fun noPermissionNeverCallsAndRevokingDuringRequestDropsResponse() = runBlocking {
+        db = InfoAgentDatabase.build(context, "memory-revoke-midrequest-fixture.db")
+        seedMemos()
+        val approved = db.memoDao().list("2026-11-04", "TEMP").single()
+        val json = """{"facts":[{"category":"HABIT","subject":"锻炼","fact_text":"用户喜欢晚上锻炼","refs":["memo:${approved.id}"]}]}"""
+        val off = FakeClient(json)
+        assertTrue(pipeline(off, allowed = { false }).run() is MemoryPipeline.Outcome.Skipped)
+        assertEquals(0, off.calls)
+        assertEquals(MemoryPipeline.Outcome.Nothing, pipeline(off, approved = { false }).run())
+        assertEquals(0, off.calls)
+        var enabled = true
+        val inFlight = FakeClient(json) { enabled = false }
+        assertTrue(pipeline(inFlight, allowed = { enabled }, approved = { it.id == approved.id }).run()
+            is MemoryPipeline.Outcome.Skipped)
+        assertEquals(1, inFlight.calls)
+        assertTrue(inFlight.lastPrompt.joinToString(" ") { it.content }.contains(approved.text))
+        assertTrue(!inFlight.lastPrompt.joinToString(" ") { it.content }.contains("去健身房锻炼"))
+        assertTrue(db.memoryDao().allFacts().isEmpty())
+    }
+
+    @Test
+    fun consentApprovesExactLocalTextAndRevokingTheSwitchDiscardsPreviousSelection() = runBlocking<Unit> {
+        db = InfoAgentDatabase.build(context, "mem-approve-exact.db")
+        val consent = MemoryExtractionConsent(context, db)
+        consent.setEnabled(false)
+        val original = MemoItemEntity(id = 42, kind = "TEMP", text = "我喜欢先读三条摘要",
+            sortOrder = 1, cycleDate = "2026-11-04", createdAt = 1, updatedAt = 1)
+        db.memoDao().insert(original)
+        val handWritten = requireNotNull(db.memoDao().byId(original.id))
+        assertEquals(null, consent.current())
+        consent.setEnabled(true)
+        val active = requireNotNull(consent.current())
+        assertTrue(!consent.permits(active, handWritten))
+        consent.setApproved(active, handWritten, true)
+        assertTrue(consent.permits(active, handWritten))
+        assertTrue(!consent.permits(active, handWritten.copy(text = "编辑后的正文")))
+        assertTrue(!consent.permits(active, handWritten.copy(createdAt = 9)))
+        assertTrue(!consent.permits(active, handWritten.copy(updatedAt = 2)))
+        assertTrue(!memoryCandidate(handWritten.copy(origin = "AI_CONFIRMED")))
+        assertTrue(!memoryCandidate(handWritten.copy(sourceMsgId = 2)))
+        consent.setEnabled(false)
+        consent.setEnabled(true)
+        assertTrue(active != consent.current())
+        assertTrue(!consent.permits(requireNotNull(consent.current()), handWritten))
+        consent.setEnabled(false)
     }
 
     @Test

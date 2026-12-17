@@ -1,5 +1,7 @@
 package com.infoagent.capture
 
+import androidx.room.withTransaction
+import com.infoagent.data.db.ContentDispatchBoundary
 import android.app.Notification
 import android.app.Person
 import android.content.ComponentName
@@ -38,6 +40,10 @@ class NotifyCaptureService : NotificationListenerService() {
             private set
 
         fun state(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        internal fun clearStoredSummary(context: Context) {
+            state(context).edit().remove(KEY_LAST_INGEST_AT).remove(KEY_LAST_OUTCOME)
+                .remove(CaptureDiagnostics.LAST_FAILURE_AT).apply()
+        }
 
         /** 请求系统重新绑定（Android 8.1+）；失败返回 false */
         fun requestRebind(context: Context): Boolean {
@@ -72,16 +78,18 @@ class NotifyCaptureService : NotificationListenerService() {
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
+        if (!NotificationParser.isSupported(sbn.packageName)) return
+        val receipt = ContentDispatchBoundary.receipt()
         try {
-            handlePosted(sbn)
+            handlePosted(sbn, receipt)
         } catch (e: Exception) {
+            scope.launch { ContentDispatchBoundary.accept(receipt) { CaptureDiagnostics.recordFailure(applicationContext) } }
             // C1：单条通知解析/入库失败只记日志，绝不让通知回调把进程带崩
             Log.e(TAG, "handle notification failed", e)
         }
     }
 
-    private fun handlePosted(sbn: StatusBarNotification) {
-        if (!NotificationParser.isSupported(sbn.packageName)) return
+    private fun handlePosted(sbn: StatusBarNotification, receipt: Any) {
         val n = sbn.notification ?: return
         val extras = n.extras ?: return
 
@@ -105,6 +113,8 @@ class NotifyCaptureService : NotificationListenerService() {
             messages = structured,
             isGroupConversation = conversationTitle != null,
             explicitGroupConversation = explicitGroup,
+            hasStructuredPayload = platformMessaging || extras.containsKey(Notification.EXTRA_MESSAGES) ||
+                extras.containsKey(Notification.EXTRA_HISTORIC_MESSAGES),
         )
 
         // A displayed peer name is not a stable thread ID. Its legacy DB record and
@@ -112,24 +122,42 @@ class NotifyCaptureService : NotificationListenerService() {
         // Parse only this notification's fields; preserve ambiguity rather than
         // feeding cached guesses back into capture.
         scope.launch {
-            when (val outcome = NotificationParser.parse(raw)) {
-                is ParseOutcome.Messages -> {
-                    Log.i(TAG, "posted ${sbn.packageName} summary=$isSummary lines=${outcome.messages.size}")
-                    ingestAll(outcome.messages)
-                }
-                is ParseOutcome.Withdraw -> {
-                    Log.i(TAG, "posted withdraw")
-                    writeOutcome("withdraw")
-                    handleWithdraw(outcome, sbn.postTime, raw.packageName)
-                }
-                is ParseOutcome.Folded -> {
-                    Log.i(TAG, "posted folded count=${outcome.count}")
-                    writeOutcome("folded:${outcome.count}")
-                    ingestFolded(outcome, raw.packageName)
-                }
-                ParseOutcome.Ignored -> {
-                    Log.d(TAG, "ignored ${sbn.packageName} summary=$isSummary")
-                    writeOutcome("ignored")
+            ContentDispatchBoundary.accept(receipt) {
+                try {
+                    val db = InfoAgentDatabase.get(applicationContext)
+                    val epoch = db.storedContentGenerationDao().state()
+                    val eligible = CaptureReplayWindow.afterClear(raw, epoch?.captureCutoff ?: 0L)
+                    if (eligible == null) {
+                        writeOutcome("ignored:clear-window")
+                        return@accept
+                    }
+                    when (val outcome = NotificationParser.parse(eligible)) {
+                        is ParseOutcome.Messages -> {
+                            Log.i(TAG, "posted ${sbn.packageName} summary=$isSummary lines=${outcome.messages.size}")
+                            ingestAll(outcome.messages)
+                        }
+                        is ParseOutcome.Withdraw -> {
+                            Log.i(TAG, "posted withdraw")
+                            InfoAgentDatabase.get(applicationContext).withTransaction {
+                                handleWithdraw(outcome, sbn.postTime, raw.packageName)
+                            }
+                            writeOutcome("withdraw")
+                        }
+                        is ParseOutcome.Folded -> {
+                            Log.i(TAG, "posted folded count=${outcome.count}")
+                            writeOutcome("folded:${outcome.count}")
+                            ingestFolded(outcome, raw.packageName)
+                        }
+                        ParseOutcome.Ignored -> {
+                            Log.d(TAG, "ignored ${sbn.packageName} summary=$isSummary")
+                            writeOutcome("ignored")
+                        }
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    CaptureDiagnostics.recordFailure(applicationContext)
+                    throw e
                 }
             }
         }
@@ -152,11 +180,14 @@ class NotifyCaptureService : NotificationListenerService() {
             val legacySender = b.getCharSequence("sender")
             val sender = person?.name?.takeIf { it.isNotBlank() }
                 ?: legacySender?.toString()?.takeIf { it.isNotBlank() }
-            val time = b.getLong("time", 0L).takeIf { it > 0L } ?: fallbackTs
+            val reportedTime = b.getLong("time", 0L).takeIf { it > 0L }
             // Android's own MessagingStyle defines absent Person/sender as the current user.
             // Do not assume this for vendor-shaped extras or blank names.
             val self = platformMessaging && person == null && legacySender == null
-            RawMessage(sender = sender, text = text, time = time, isSelf = self)
+            RawMessage(
+                sender = sender, text = text, time = reportedTime ?: fallbackTs,
+                isSelf = self, hasReportedTime = reportedTime != null,
+            )
         }.sortedBy { it.time }
     }
 
@@ -192,6 +223,7 @@ class NotifyCaptureService : NotificationListenerService() {
                 failed++
             }
         }
+        if (failed > 0) CaptureDiagnostics.recordFailure(applicationContext)
         writeOutcome("新增 $inserted · 重复 $duplicate · 已静音 $muted · 失败 $failed")
         if (inserted > 0) {
             state(this).edit().putLong(KEY_LAST_INGEST_AT, System.currentTimeMillis()).apply()

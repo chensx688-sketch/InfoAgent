@@ -74,11 +74,13 @@ fun BriefRichView(
     metrics: DayMetrics? = null,
     nowMinutes: Int? = null,
     onVote: (suspend (Int, Boolean) -> String)? = null,
+    voteReceipts: Map<Int, String> = emptyMap(),
     /** 点「看原文」跳到那条消息（null=不支持跳转，例如 Preview） */
     onOpenRefs: ((List<Long>) -> Unit)? = null,
     liveMemos: List<com.infoagent.data.db.MemoItemEntity>? = null,
     memoFeedback: String? = null,
     onCompleteMemo: ((Long, Long) -> Unit)? = null,
+    onDraftSuggestion: ((Int) -> Unit)? = null,
 ) {
     val lens: BriefLens = BriefLenser.build(brief, metrics)
     var treeMode by remember { mutableStateOf(false) }
@@ -205,7 +207,6 @@ fun BriefRichView(
                         }
                     }
                 }
-                memoFeedback?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                 if (lens.todos.isNotEmpty()) {
                     var showSnapshot by remember(brief) { mutableStateOf(false) }
                     com.infoagent.ui.design.LiquidTextButton(onClick = { showSnapshot = !showSnapshot }) {
@@ -217,6 +218,7 @@ fun BriefRichView(
                 if (lens.todos.isEmpty()) Text("生成时没有列出待办", style = MaterialTheme.typography.bodySmall)
                 lens.todos.take(10).forEach { TodoRow(it) }
             }
+            memoFeedback?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
             if (lens.notes.tomorrow.isNotEmpty()) {
                 Spacer(Modifier.height(6.dp))
                 Text("明天", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
@@ -241,18 +243,24 @@ fun BriefRichView(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        if (onVote != null) {
+                        if (onDraftSuggestion != null && rec.text.isNotBlank()) {
+                            LiquidTextButton(modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
+                                onClick = { onDraftSuggestion(index) }) { Text("转为待办") }
+                        }
+                        if (onVote != null || index in voteReceipts) {
                             val scope = rememberCoroutineScope()
                             var saving by remember(brief, index) { mutableStateOf(false) }
                             var feedback by remember(brief, index) { mutableStateOf<String?>(null) }
                             fun submit(up: Boolean) {
+                                val action = onVote ?: return
                                 if (saving) return
                                 saving = true
                                 scope.launch {
-                                    try { feedback = onVote(index, up) } finally { saving = false }
+                                    try { feedback = action(index, up) } finally { saving = false }
                                 }
                             }
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            val shown = feedback ?: voteReceipts[index]
+                            if (onVote != null && !com.infoagent.data.repo.BriefVoteStore.isSettled(shown)) FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 LiquidTextButton(enabled = !saving, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp), onClick = { submit(true) }) {
                                     Text("👍 准", style = MaterialTheme.typography.labelSmall)
@@ -261,7 +269,7 @@ fun BriefRichView(
                                     Text("👎 不准", style = MaterialTheme.typography.labelSmall)
                                 }
                             }
-                            feedback?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                            shown?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                         }
                     }
                 }

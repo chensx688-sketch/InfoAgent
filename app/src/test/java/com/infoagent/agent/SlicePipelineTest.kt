@@ -401,7 +401,7 @@ class SlicePipelineTest {
         assertEquals("SKIPPED", empty.state)
         val reason = empty.error.orEmpty()
         assertTrue("要说清是哪一段：" + reason, reason.contains("这一段没有新消息"))
-        assertTrue("要给出今日总条数：" + reason, reason.contains("今日共"))
+        assertTrue("要给出今日总条数：" + reason, reason.contains("当天截至本段结束共记录"))
     }
 
     @Test

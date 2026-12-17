@@ -20,7 +20,7 @@ object Attention {
         val text = m.content.trim()
         if (m.recalled != 0L || m.archived != 0L || m.direction != "IN") return Kind.INACTIVE
         if (m.msgType == "folded" || m.msgType == "system" || NoiseFilter.isPlaceholder(text)) return Kind.HIDDEN
-        if (m.flagged != 0L) return Kind.IMPORTANT
+        if ((m.flagged and 1L) != 0L) return Kind.IMPORTANT
         if (NoiseFilter.isAck(text) || chatter.matches(text)) return Kind.QUIET
         if (promotion.containsMatchIn(text) || NoiseFilter.isNoise(m.peerName, text)) return Kind.AD
         val ask = request.containsMatchIn(text)

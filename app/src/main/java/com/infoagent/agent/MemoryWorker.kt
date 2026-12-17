@@ -9,6 +9,7 @@ import androidx.work.WorkerParameters
 import com.infoagent.data.db.InfoAgentDatabase
 import com.infoagent.data.settings.SettingsRepository
 import com.infoagent.data.util.AgentLockGuard
+import com.infoagent.data.util.DayBoundary
 import java.time.Duration
 import java.time.ZonedDateTime
 import java.util.UUID
@@ -42,21 +43,28 @@ class MemoryWorker(context: Context, params: WorkerParameters) : CoroutineWorker
 
     override suspend fun doWork(): Result {
         val db = InfoAgentDatabase.get(applicationContext)
+        val consent = MemoryExtractionConsent(applicationContext, db)
+        val generation = consent.current() ?: return Result.success()
         val settings = SettingsRepository(applicationContext)
-        if (settings.config() == null) return Result.success()
+        if (settings.config(com.infoagent.data.settings.ModelTask.MEMORY) == null) return Result.success()
         val owner = "memory-" + UUID.randomUUID()
-        val outcome = com.infoagent.data.util.AgentLockGuard.withLock(db, owner, com.infoagent.data.util.AgentLockGuard.MEMORY) {
+        val completed = AgentLockGuard.withLock(db, owner, com.infoagent.data.util.AgentLockGuard.MEMORY) {
             MemoryPipeline(
                 applicationContext,
                 db,
                 OpenAiCompatibleClient(),
-                { settings.config() },
+                { settings.config(com.infoagent.data.settings.ModelTask.MEMORY) },
+                extractionAllowed = { consent.current() == generation },
+                memoApproved = {
+                    it.kind == "TEMP" && it.cycleDate == DayBoundary.today() && consent.permits(generation, it)
+                },
+                scheduledClientFactory = { before -> OpenAiCompatibleClient.forScheduledRequests(before) },
+                commitWithConsent = { write -> consent.withStableApproval(write) },
             ).run()
-        } ?: return Result.retry()
-        return when (outcome) {
-            is MemoryPipeline.Outcome.Failed -> Result.retry()
-            else -> Result.success()
         }
+        if (completed == null) return Result.retry()
+        // Do not immediately retransmit a possibly completed request after an ambiguous model failure.
+        return Result.success()
     }
 }
 

@@ -65,6 +65,7 @@ internal fun ReminderChannel.memoAlertSetting(): MemoAlertSetting = when (this) 
 @Composable
 internal fun NotificationPermissionsSection(context: Context) {
     val snapshot = rememberReminderPermissions(context)
+    val appName = androidx.compose.ui.res.stringResource(com.infoagent.R.string.app_name)
     var fallback by remember { mutableStateOf<String?>(null) }
     fun launch(intent: Intent, manual: String) {
         fallback = if (runCatching { context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess)
@@ -82,14 +83,14 @@ internal fun NotificationPermissionsSection(context: Context) {
                     else Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                     .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
                 if (blockedChannel) intent.putExtra(Settings.EXTRA_CHANNEL_ID, NotificationChannels.KEY_TIME)
-                launch(intent, "无法打开系统页。请手动前往系统设置 → 应用 → InfoAgent → 通知 → 关键时间提醒。")
+                launch(intent, "无法打开系统页。请手动前往系统设置 → 应用 → $appName → 通知 → 关键时间提醒。")
             }) { Text("打开通知设置") }
         }
         Text(snapshot?.exact?.let(::exactReminderLabel) ?: "暂无法确认精确提醒权限")
         if (snapshot?.exact == false) {
             LiquidTextButton(modifier = Modifier.heightIn(min = 48.dp), onClick = {
                 launch(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${context.packageName}")),
-                    "无法打开系统页。请手动前往系统设置 → 应用 → 特殊应用权限 → 闹钟和提醒 → InfoAgent。")
+                    "无法打开系统页。请手动前往系统设置 → 应用 → 特殊应用权限 → 闹钟和提醒 → $appName。")
             }) { Text("打开闹钟和提醒权限") }
         }
         fallback?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }

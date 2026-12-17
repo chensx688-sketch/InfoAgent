@@ -3,6 +3,7 @@ package com.infoagent.ui.today
 import com.infoagent.ui.design.LiquidTextButton
 import com.infoagent.ui.design.LiquidIconButton
 import androidx.activity.compose.BackHandler
+import com.infoagent.capture.Attention
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -11,7 +12,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -31,7 +31,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.infoagent.data.util.DayBoundary
-import com.infoagent.capture.Attention
 import com.infoagent.capture.NotificationAccess
 import com.infoagent.capture.NotifyCaptureService
 import com.infoagent.data.db.MemoItemEntity
@@ -52,36 +51,15 @@ import java.util.Locale
 @Composable
 fun TodayScreen(
     onCapture: () -> Unit, vm: TodayViewModel = viewModel(), onOpenMemo: ((Long) -> Unit)? = null,
+    onOwnHeader: (Boolean) -> Unit = {},
+    onMemos: () -> Unit,
+    agendaScroll: androidx.compose.foundation.lazy.LazyListState = rememberLazyListState(),
 ) {
     val paneActive = LocalWorkspacePaneActive.current
-    var memosOpen by rememberSaveable { mutableStateOf(false) }
-    val memosState = rememberSaveableStateHolder()
-    val agendaScroll = rememberLazyListState()
-    val logScroll = rememberLazyListState()
     var adding by rememberSaveable { mutableStateOf(false) }
-    var log by rememberSaveable { mutableStateOf(false) }
     var source by rememberSaveable { mutableStateOf<Long?>(null) }
-    val onMemos = { memosOpen = true }
+    SideEffect { onOwnHeader(source != null) }
     val openMemo = onOpenMemo ?: { _: Long -> onMemos() }
-    if (memosOpen) {
-        BackHandler(enabled = paneActive) { memosOpen = false }
-        Column(Modifier.fillMaxSize().testTag("today-inline-memos")) {
-            Row(Modifier.fillMaxWidth().padding(start = 19.dp, end = 19.dp, bottom = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                LiquidTextButton(onClick = { memosOpen = false }) {
-                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, null, Modifier.size(18.dp))
-                    Text("返回今日")
-                }
-                Text("备忘", style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-            }
-            Box(Modifier.weight(1f)) {
-                memosState.SaveableStateProvider("today-memos-content") { MemosScreen() }
-            }
-        }
-        return
-    }
     val state by vm.state.collectAsState()
     val current = state ?: return Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         CircularProgressIndicator()
@@ -97,29 +75,73 @@ fun TodayScreen(
     val colors = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
+    var replyTarget by remember { mutableStateOf<AgendaItem.Note?>(null) }
+    replyTarget?.let { note ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { replyTarget = null },
+            title = { Text("处理待回复") },
+            text = {
+                Column {
+                    Text("只处理这条消息，不会合并会话或判断新消息是否已回复。")
+                    listOf(
+                        com.infoagent.data.repo.ReplyChoice.REPLIED to "已回复",
+                        com.infoagent.data.repo.ReplyChoice.NO_REPLY to "无需回复",
+                        com.infoagent.data.repo.ReplyChoice.LATER to "稍后（暂隐藏 1 小时）",
+                    ).forEach { (choice, label) ->
+                        LiquidTextButton(onClick = {
+                            replyTarget = null
+                            scope.launch {
+                                val saved = try {
+                                    vm.chooseReply(note, choice)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Exception) { null }
+                                if (saved == null) {
+                                    snackbar.showSnackbar("无法更新这条消息")
+                                } else {
+                                    snackbar.currentSnackbarData?.dismiss()
+                                    if (snackbar.showSnackbar(label, "撤销",
+                                            duration = SnackbarDuration.Short) == SnackbarResult.ActionPerformed) {
+                                        try {
+                                            if (!vm.undoReply(saved)) snackbar.showSnackbar("这条状态已有更新，未撤销")
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } catch (_: Exception) {
+                                            snackbar.showSnackbar("无法撤销这次处理")
+                                        }
+                                    }
+                                }
+                            }
+                        }) { Text(label) }
+                    }
+                }
+            },
+            confirmButton = { LiquidTextButton(onClick = { replyTarget = null }) { Text("取消") } },
+        )
+    }
     val day = Instant.ofEpochMilli(current.now).atZone(ZoneId.systemDefault())
     val stamp = day.format(DateTimeFormatter.ofPattern("M月d日  EEEE", Locale.CHINA))
-    val rows = current.receipts
-    val sections = remember(current.items) { splitTodayAgenda(current.items, compact = true) }
-    val taskCount = current.items.count { it is AgendaItem.Task }
-    val agendaMemoIds = current.items.filterIsInstance<AgendaItem.Task>().mapTo(hashSetOf()) { it.memo.id }
-    val aiPreview = current.freshAiMemos.filterNot { it.id in agendaMemoIds }.take(2)
-    val replyCount = current.items.count { it is AgendaItem.Note && it.receipt.kind == Attention.Kind.REPLY }
-    val worthReading = current.items.size - taskCount - replyCount
+    val tasks = current.items.filterIsInstance<AgendaItem.Task>()
+    val shelf = todayMemoShelf(tasks, current.freshAiMemos, current.now)
+    val displayedMemoIds = shelf.mapTo(hashSetOf()) { it.memo.id }
+    val representedSources = shelf.mapNotNullTo(hashSetOf()) { it.memo.sourceMsgId }
+    val sections = remember(current.items, displayedMemoIds, representedSources) {
+        splitTodayAgenda(current.items.filterNot {
+            when (it) {
+                is AgendaItem.Task -> it.memo.id in displayedMemoIds
+                is AgendaItem.Note -> it.receipt.message.id in representedSources
+            }
+        }, compact = true)
+    }
     val access = NotificationAccess.isGranted(context)
     val connected = NotifyCaptureService.isConnected
 
     if (paneActive && adding) {
         val editor: com.infoagent.ui.memos.MemosViewModel = viewModel()
-        com.infoagent.ui.memos.MemoEditorDialog(
-            title = "添加今日待办", text = "", time = "",
+        com.infoagent.ui.memos.PlannedTempMemoDialog(
+            title = "添加今日待办",
             onDismiss = { adding = false },
-            onConfirm = { text, time ->
-                if (adding) {
-                    adding = false
-                    editor.add("TEMP", text, editor.parseTime(time, DayBoundary.today()))
-                }
-            },
+            onSave = editor::addPlannedTemp,
         )
     }
 
@@ -132,111 +154,65 @@ fun TodayScreen(
         RefFocusScreen(focus, onClose = { source = null })
         return
     }
-    BackHandler(paneActive && log) { log = false }
-
     Box(Modifier.fillMaxSize()) {
-        androidx.compose.animation.AnimatedContent(targetState = log, label = "receiptTransition") { showingLog ->
-            LazyColumn(
-                state = if (showingLog) logScroll else agendaScroll,
-                contentPadding = PaddingValues(start = 19.dp, end = 19.dp, bottom = bottom + 20.dp),
-            ) {
-                item {
-                    if (!showingLog) {
-                        CompactTodayActions(stamp, taskCount, replyCount, worthReading, rows.size,
-                            onMemos = onMemos, onAdd = { adding = true }, onReceipts = { log = true })
-                    } else Column(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 12.dp)) {
-                        Text("收录明细", color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelLarge)
-                        LiquidTextButton(onClick = { log = false }) { Text("返回今日") }
-                    }
-                }
-                if (showingLog) {
-                    item {
-                        val notifications = rows.count { it.message.source == "notification" }
-                        Text("通知 $notifications 条  ·  其他来源 ${rows.size - notifications} 条",
-                            style = MaterialTheme.typography.titleMedium)
-                        val last = NotifyCaptureService.state(context).getString(NotifyCaptureService.KEY_LAST_OUTCOME, "").orEmpty()
-                        val outcome = when {
-                            last.startsWith("新增") -> last
-                            last.startsWith("folded:") -> "应用仅提供了消息数量"
-                            last == "withdraw" -> "检测到消息撤回"
-                            last == "ignored" -> "通知缺少可识别正文"
-                            else -> ""
+        LazyColumn(
+            state = agendaScroll,
+            contentPadding = PaddingValues(start = 19.dp, end = 19.dp, bottom = bottom + 20.dp),
+        ) {
+            item("today-memos-shelf") {
+                TodayMemoShelfHeader(stamp, onMemos, onAdd = { adding = true })
+            }
+            fun androidx.compose.foundation.lazy.LazyListScope.agendaRows(entries: List<AgendaItem>, hero: Boolean) {
+                items(entries, key = { it.key }) { item ->
+                    AgendaRow(item, hero, current.now, Modifier.animateItem(), onSource = { source = it }, onMemo = openMemo, onDone = done@{
+                        if (item is AgendaItem.Note && item.receipt.kind == Attention.Kind.REPLY) {
+                            replyTarget = item
+                            return@done
                         }
-                        if (outcome.isNotEmpty()) Text("最近一次通知  $outcome", color = colors.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
-                        LiquidTextButton(onClick = onCapture) { Text("管理消息来源") }
-                    }
-                    items(rows, key = { it.message.id }) { row ->
-                        val m = row.message
-                        val app = when {
-                            m.source == "paste" -> "粘贴"
-                            m.appSource == "qq" -> "QQ"
-                            else -> "微信"
-                        }
-                        Column(Modifier.fillMaxWidth().clickable(enabled = m.recalled == 0L) { source = m.id }
-                            .padding(vertical = 12.dp)) {
-                            Text("$app · ${m.peerName}    ${TimeFormat.clock(m.ts)}", color = colors.onSurfaceVariant,
-                                style = MaterialTheme.typography.bodySmall)
-                            Text(if (m.recalled == 1L) "消息已撤回" else m.content,
-                                modifier = Modifier.padding(vertical = 4.dp), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            Text(if (row.hiddenFromAgenda) "不主动提醒" else row.kind.label,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (!row.hiddenFromAgenda &&
-                                    (row.kind == Attention.Kind.REPLY || row.kind == Attention.Kind.IMPORTANT))
-                                    colors.primary else colors.onSurfaceVariant)
-                        }
-                        HorizontalDivider()
-                    }
-                } else {
-                    fun androidx.compose.foundation.lazy.LazyListScope.agendaRows(entries: List<AgendaItem>, hero: Boolean) {
-                        items(entries, key = { it.key }) { item ->
-                            AgendaRow(item, hero, current.now, Modifier.animateItem(), onSource = { source = it }, onMemo = openMemo) {
-                                scope.launch {
-                                    suspend fun save(done: Boolean): Boolean = try {
-                                        vm.setDone(item, done)
-                                        true
-                                    } catch (e: CancellationException) {
-                                        throw e
-                                    } catch (_: Exception) {
-                                        snackbar.showSnackbar("更新失败，请核对待办与提醒状态")
-                                        false
-                                    }
-                                    if (!save(true)) return@launch
-                                    snackbar.currentSnackbarData?.dismiss()
-                                    if (snackbar.showSnackbar("已处理", "撤销", duration = SnackbarDuration.Short) == SnackbarResult.ActionPerformed) {
-                                        save(false)
-                                    }
-                                }
+                        scope.launch {
+                            suspend fun save(done: Boolean): Boolean = try {
+                                vm.setDone(item, done)
+                                true
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                snackbar.showSnackbar("更新失败，请核对待办与提醒状态")
+                                false
                             }
-                            if (!hero) HorizontalDivider()
+                            if (!save(true)) return@launch
+                            snackbar.currentSnackbarData?.dismiss()
+                            if (snackbar.showSnackbar("已处理", "撤销", duration = SnackbarDuration.Short) == SnackbarResult.ActionPerformed) {
+                                save(false)
+                            }
                         }
-                    }
-                    if (sections.lead == null) {
-                        item("agenda-empty") {
-                            Text(if (rows.isEmpty()) "今天还没有待处理的事项" else "已筛选，暂时没有要紧的事",
-                                style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(vertical = 18.dp))
-                        }
-                    } else {
-                        agendaRows(listOf(sections.lead), hero = true)
-                    }
-                    if (sections.next.isNotEmpty()) {
-                        agendaRows(sections.next, hero = false)
-                    }
-                    if (aiPreview.isNotEmpty()) item("today-memos-shelf") {
-                        TodayMemosShelf(previews = aiPreview, onOpen = openMemo, onSource = { source = it })
-                    }
-                    for (group in sections.remaining) {
-                        item("agenda-section-" + group.title) { AgendaHeading(group.title, group.items.size) }
-                        agendaRows(group.items, hero = false)
-                    }
+                    })
+                    if (!hero) HorizontalDivider()
                 }
+            }
+            if (shelf.isEmpty()) {
+                item("today-memos-empty") {
+                    Text("今天还没有待办，可以手动添加。",
+                        style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 10.dp))
+                }
+            } else {
+                agendaRows(shelf, hero = false)
+            }
+            if (sections.lead != null) {
+                item("today-other-priority") { AgendaHeading("其余要事") }
+                agendaRows(listOf(sections.lead), hero = true)
+            }
+            if (sections.next.isNotEmpty()) agendaRows(sections.next, hero = false)
+            for (group in sections.remaining) {
+                item("agenda-section-" + group.title) { AgendaHeading(group.title, group.items.size) }
+                agendaRows(group.items, hero = false)
+            }
                 item {
                     Spacer(Modifier.height(16.dp))
                     if (!access || !connected) LiquidTextButton(onClick = onCapture) {
                         Text(if (!access) "开启微信和 QQ 通知读取" else "通知监听已断开，点此检查")
                     }
                 }
-            }
         }
         TodayFeedbackHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = bottom))
     }
@@ -253,70 +229,31 @@ internal fun TodayFeedbackHost(state: SnackbarHostState, modifier: Modifier = Mo
     }
 }
 
-@Composable
-private fun TodayMemosShelf(
-    previews: List<MemoItemEntity>, onOpen: (Long) -> Unit, onSource: (Long) -> Unit,
-) {
-    val colors = MaterialTheme.colorScheme
-    Column(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 2.dp).testTag("today-memos-shelf")) {
-        Text("AI 新整理", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(bottom = 3.dp))
-        previews.forEach { memo ->
-            HorizontalDivider(color = colors.outlineVariant.copy(alpha = .45f))
-            Column(Modifier.fillMaxWidth().clickable {
-                onOpen(memo.id)
-            }.padding(horizontal = 2.dp, vertical = 10.dp)) {
-                Text(memo.text, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.bodyLarge)
-                val deadline = memo.assignedTime?.let {
-                    "截止 " + TimeFormat.dayLabel(it) + " " + TimeFormat.clock(it)
-                } ?: "无明确截止时间"
-                Text("AI 整理 · $deadline", style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant)
-            }
-            memo.sourceMsgId?.let { anchor ->
-                LiquidTextButton(onClick = { onSource(anchor) }) { Text("查看原话") }
-            }
-        }
-    }
+/** Slots represent distinct real memos. If both kinds exist, neither crowds the other out. */
+internal fun todayMemoShelf(
+    ranked: List<AgendaItem.Task>, recentAiMemos: List<MemoItemEntity>, now: Long,
+): List<AgendaItem.Task> {
+    val candidates = (ranked + recentAiMemos.filter { it.done == 0L }.map { AgendaItem.Task(it, now) })
+        .distinctBy { it.memo.id }
+    val first = candidates.firstOrNull() ?: return emptyList()
+    val firstAi = com.infoagent.ui.memos.isAiMemo(first.memo.origin)
+    val second = candidates.firstOrNull { com.infoagent.ui.memos.isAiMemo(it.memo.origin) != firstAi }
+        ?: candidates.getOrNull(1)
+    return listOfNotNull(first, second)
 }
 
 @Composable
-private fun CompactTodayActions(
-    stamp: String, tasks: Int, replies: Int, reading: Int, receipts: Int,
-    onMemos: () -> Unit, onAdd: () -> Unit, onReceipts: () -> Unit,
-) {
+private fun TodayMemoShelfHeader(stamp: String, onMemos: () -> Unit, onAdd: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 8.dp)) {
-        val fontScale = LocalDensity.current.fontScale
-        val stack = maxWidth < 300.dp || fontScale >= 1.3f
-        val size = if (maxWidth <= 345.dp && fontScale < 1.25f) 12.sp else 14.sp
-        val actions: @Composable () -> Unit = {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                LiquidTextButton(onClick = onMemos, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 5.dp)) {
-                    Text("全部备忘", fontSize = size)
-                    Icon(Icons.Outlined.ChevronRight, null, Modifier.size(15.dp))
-                }
-                LiquidIconButton(onClick = onAdd) {
-                    Icon(Icons.Outlined.Add, "添加待办", tint = colors.primary, modifier = Modifier.size(22.dp))
-                }
-            }
-        }
-        val counter = "待办 $tasks　待回复 $replies　值得看 $reading"
-        Column {
-            if (stack) {
-                Text(stamp, color = colors.onSurfaceVariant, fontSize = size)
-                actions()
-            } else Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(stamp, Modifier.weight(1f), color = colors.onSurfaceVariant, fontSize = size)
-                actions()
-            }
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(counter, Modifier.weight(1f), color = colors.onSurfaceVariant, fontSize = size)
-                LiquidTextButton(onClick = onReceipts, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
-                    Text("收录 $receipts", fontSize = size)
-                    Icon(Icons.Outlined.ChevronRight, null, Modifier.size(15.dp))
-                }
+    Column(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 3.dp).testTag("today-memos-shelf")) {
+        Text(stamp, style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("备忘", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f))
+            LiquidTextButton(onClick = onMemos) { Text("全部备忘") }
+            LiquidIconButton(onClick = onAdd) {
+                Icon(Icons.Outlined.Add, "添加待办", tint = colors.primary, modifier = Modifier.size(22.dp))
             }
         }
     }
@@ -344,7 +281,7 @@ private fun AgendaRow(item: AgendaItem, lead: Boolean, now: Long, modifier: Modi
         due == null -> if (task?.kind == "DAILY") "每日必做" else "待办"
         due < now -> "已到期  ·  " + TimeFormat.listTime(due)
         due - now <= 3_600_000L -> "即将到期  ·  " + TimeFormat.clock(due)
-        else -> "待办  ·  " + TimeFormat.clock(due)
+        else -> "待办  ·  " + TimeFormat.listTime(due)
     }
     val source = note?.message?.id ?: task?.sourceMsgId
     val accent = when {
@@ -390,7 +327,7 @@ private fun AgendaRow(item: AgendaItem, lead: Boolean, now: Long, modifier: Modi
             }
         }
         LiquidIconButton(onClick = onDone) {
-            Icon(Icons.Outlined.CheckCircleOutline, if (task == null) "标为已处理" else "完成待办",
+            Icon(Icons.Outlined.CheckCircleOutline, if (task != null) "完成待办" else if (note?.kind == Attention.Kind.REPLY) "处理待回复" else "标为已处理",
                 tint = colors.onSurfaceVariant, modifier = Modifier.size(26.dp))
         }
     }

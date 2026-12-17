@@ -12,8 +12,8 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.SQLiteMode
 
 /**
- * D01 验收（运行时版）：在真实 SQLite（Robolectric NATIVE）上核对 §7 DDL 的
- * 表集合与关键表列名，防 Room 生成偏离文档。
+ * 在真实 SQLite（Robolectric NATIVE）上核对运行时的表与关键列。
+ * 新字段是正式数据契约的一部分，不应为通过测试而省略。
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -28,6 +28,8 @@ class SchemaContractTest {
         "auto_memo_job", "agent_run", "followup_chat", "agent_trace", "brief_feedback",
         "budget_counter", "provider_config", "model_route", "scheduled_run", "reminder",
         "memory_fact", "streak", "recycle", "message_archive", "agent_lock", "notification_id_map",
+        "auto_memo_progress", "memory_forget_marker", "memory_memo_approval", "brief_slice",
+        "brief_overflow", "enrich_cache", "manual_weekly_memo", "stored_content_epoch",
     )
 
     private lateinit var db: InfoAgentDatabase
@@ -54,7 +56,7 @@ class SchemaContractTest {
     }
 
     @Test
-    fun `全部 24 张业务表与 FTS 虚表就位`() {
+    fun `全部业务表与 FTS 虚表就位`() {
         db = InfoAgentDatabase.build(context, "schema-contract.db")
         val names = tableNames()
         for (t in expectedTables) assertTrue("缺少表 $t", t in names)
@@ -79,7 +81,7 @@ class SchemaContractTest {
         db = InfoAgentDatabase.build(context, "schema-memo.db")
         assertEquals(
             setOf(
-                "id", "kind", "text", "sort_order", "done", "cycle_date", "assigned_time",
+                "id", "kind", "text", "sort_order", "done", "cycle_date", "assigned_time", "reminder_lead_minutes",
                 "origin", "source_app", "source_conv", "source_msg_id", "repeat_rule_id",
                 "calendar_event_id", "created_at", "updated_at",
             ),

@@ -70,5 +70,14 @@ class SettingsRepository(private val context: Context) {
         temperature: Double, maxTokens: Int, apiKey: String?,
     ): String? = modelSettings.saveApi(baseUrl, endpoint, model, temperature, maxTokens, apiKey)
 
+    internal suspend fun modelPresets() = modelSettings.modelPresets()
+    internal suspend fun saveCurrentPreset() = modelSettings.saveCurrentPreset()
+    internal suspend fun selectPreset(id: String) = modelSettings.selectPreset(id)
+    internal suspend fun forgetPreset(id: String) = modelSettings.forgetPreset(id)
+
+    internal suspend fun taskModelSelections() = modelSettings.taskModelSelections()
+    internal suspend fun selectTaskModel(task: ModelTask, id: String?) = modelSettings.selectTaskModel(task, id)
+    internal suspend fun config(task: ModelTask) = modelSettings.config(task)
+
     suspend fun config(): ApiConfig? = modelSettings.config()
 }

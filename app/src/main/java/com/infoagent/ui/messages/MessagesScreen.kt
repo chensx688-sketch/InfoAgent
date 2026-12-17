@@ -7,9 +7,10 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.Close
-import com.infoagent.ui.design.WorkspaceHeader
 import com.infoagent.ui.design.WorkspaceToolbarAction
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.platform.testTag
@@ -63,6 +64,10 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.TextButton
+import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -123,13 +128,19 @@ import androidx.compose.runtime.derivedStateOf
 fun MessagesScreen(
     vm: MessagesViewModel = viewModel(),
     onOpenAiMemos: (() -> Unit)? = null,
+    externalToolsState: androidx.compose.runtime.MutableState<Boolean>? = null,
     headerActions: @Composable RowScope.() -> Unit = {},
+    onToggleAppearance: (() -> Unit)? = null,
+    darkAppearance: Boolean = false,
+    conversationScroll: androidx.compose.foundation.lazy.LazyListState = rememberLazyListState(),
+    searchScroll: androidx.compose.foundation.lazy.LazyListState = rememberLazyListState(),
 ) {
     val paneActive = com.infoagent.ui.nav.LocalWorkspacePaneActive.current
     val reduceMotion = com.infoagent.ui.design.rememberReduceMotion()
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
-    val conversations by vm.conversations.collectAsState(initial = emptyList())
+    val conversationSnapshot by vm.conversationSnapshot.collectAsState()
+    val conversations = (conversationSnapshot as? ConversationListSnapshot.Ready)?.rows.orEmpty()
     val capture by vm.capture.collectAsState()
     val convPoints by vm.convPoints.collectAsState()
     val focusPeers by vm.focusPeers.collectAsState()
@@ -227,19 +238,21 @@ fun MessagesScreen(
         }
     }
 
-    val conversationScroll = rememberLazyListState()
-    val searchScroll = rememberLazyListState()
     val requester = remember { FocusRequester() }
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     var focusRequested by remember { mutableStateOf(false) }
-    var toolsOpen by rememberSaveable { mutableStateOf(false) }
+    val ownToolsState = rememberSaveable { mutableStateOf(false) }
+    var toolsOpen by (externalToolsState ?: ownToolsState)
+    var messagesMenu by remember { mutableStateOf(false) }
+    var searchSourceMenu by remember { mutableStateOf(false) }
 
     fun closeSearch() {
         keyboard?.hide()
         focus.clearFocus()
         focusRequested = false
         searchOpen = false
+        searchSourceMenu = false
         query = ""
         searchResults = emptyList()
     }
@@ -278,21 +291,57 @@ fun MessagesScreen(
     val overlay = selectedPeer == null && !searchOpen && conversations.isNotEmpty()
     Column(Modifier.fillMaxSize().padding(bottom = if (overlay) 0.dp else dock)) {
         if (selectedPeer == null && !searchOpen) {
-            WorkspaceHeader(
-                title = "消息",
-                modifier = Modifier.padding(start = 20.dp, end = 16.dp, top = 10.dp, bottom = 7.dp),
+            val selectedFilter = ConvFilter.valueOf(filter)
+            Row(
+                Modifier.fillMaxWidth().padding(start = 20.dp, end = 16.dp, top = 6.dp, bottom = 4.dp)
+                    .testTag("messages-compact-toolbar"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                WorkspaceToolbarAction("搜索聊天原话", onClick = {
-                    focusRequested = true
-                    searchOpen = true
-                }) { Icon(Icons.Outlined.Search, contentDescription = null) }
-                WorkspaceToolbarAction("手动导入", onClick = { importOpen = true }) {
-                    Icon(Icons.Outlined.ContentPaste, contentDescription = null)
+                Column(Modifier.weight(1f)) {
+                    Text("消息", modifier = Modifier.semantics { heading() },
+                        style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+                    if (selectedFilter != ConvFilter.All) {
+                        Text(selectedFilter.label, style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis)
+                    }
                 }
-                WorkspaceToolbarAction(
-                    label = if (toolsOpen) "收起采集与 AI" else "采集与 AI",
-                    onClick = { toolsOpen = !toolsOpen },
-                ) { Icon(Icons.Outlined.MoreHoriz, contentDescription = null) }
+                TextButton(
+                    onClick = { focusRequested = true; searchOpen = true },
+                    modifier = Modifier.sizeIn(minHeight = 48.dp).semantics { contentDescription = "搜索聊天原话" },
+                ) {
+                    Icon(Icons.Outlined.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("搜索", maxLines = 1)
+                }
+                Box {
+                    WorkspaceToolbarAction("更多操作", onClick = { messagesMenu = true },
+                        modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
+                        Icon(Icons.Outlined.MoreHoriz, contentDescription = null)
+                    }
+                    DropdownMenu(expanded = messagesMenu, onDismissRequest = { messagesMenu = false }) {
+                        DropdownMenuItem(text = { Text("手动导入") },
+                            onClick = { messagesMenu = false; importOpen = true })
+                        DropdownMenuItem(text = { Text(if (toolsOpen) "收起采集与 AI" else "采集与 AI") },
+                            onClick = { messagesMenu = false; toolsOpen = !toolsOpen })
+                        onToggleAppearance?.let { toggle ->
+                            DropdownMenuItem(text = { Text(if (darkAppearance) "切换到浅色" else "切换到深色") },
+                                onClick = { messagesMenu = false; toggle() })
+                        }
+                        HorizontalDivider()
+                        Text("筛选聊天", Modifier.padding(start = 12.dp, top = 8.dp, bottom = 4.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        ConvFilter.entries.forEach { entry ->
+                            DropdownMenuItem(
+                                text = { Text(entry.label) },
+                                trailingIcon = if (entry == selectedFilter) ({ Text("✓") }) else null,
+                                onClick = { messagesMenu = false; filter = entry.name },
+                            )
+                        }
+                    }
+                }
                 headerActions()
             }
         }
@@ -310,46 +359,14 @@ fun MessagesScreen(
                 onStartCapture = { vm.startBackgroundCapture() },
                 onStopKeepAlive = { vm.stopBackgroundCapture() },
             )
-            if (aiMemos.isNotEmpty()) AiInbox(
+            AiInbox(
+                loadHistory = vm::aiProcessingHistory,
                 memos = aiMemos,
                 expanded = aiExpanded,
                 onToggle = { aiExpanded = !aiExpanded },
                 onOpenAiMemos = onOpenAiMemos,
                 onOriginals = { aiMemoId = it },
             )
-        }
-
-        AnimatedVisibility(
-            // 搜索框开着时先让搜索占用视线，筛选条等关掉再出来
-            visible = searchOpen.not() && (conversations.isNotEmpty() || filter == ConvFilter.Marked.name) && selectedPeer == null,
-            enter = fadeIn(if (reduceMotion) Motion.snap() else Motion.enter),
-            exit = fadeOut(if (reduceMotion) Motion.snap() else Motion.exit),
-        ) {
-            val current = ConvFilter.valueOf(filter)
-            FlowRow(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                ConvFilter.entries.forEach { item ->
-                    val n = when (item) {
-                        ConvFilter.All -> conversations.size
-                        ConvFilter.Focus -> conversations.count { it.peerId in focusPeers }
-                        ConvFilter.Group -> conversations.count { it.isGroup }
-                        ConvFilter.Marked -> null // Do not query marks unless the user opens the list.
-                    }
-                    LiquidFilterChip(
-                        selected = current == item,
-                        onClick = { filter = item.name },
-                        label = {
-                            Text(
-                                if (n == null) item.label else "${item.label} $n",
-                                style = MaterialTheme.typography.labelMedium,
-                            )
-                        },
-                    )
-                }
-            }
         }
 
         AnimatedVisibility(
@@ -372,6 +389,7 @@ fun MessagesScreen(
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    TextButton(onClick = { closeSearch() }, modifier = Modifier.sizeIn(minHeight = 48.dp)) { Text("取消") }
                     OutlinedTextField(
                         value = query,
                         onValueChange = { q ->
@@ -380,7 +398,7 @@ fun MessagesScreen(
                         },
                         modifier = Modifier.weight(1f).focusRequester(requester).testTag("message-search-field"),
                         singleLine = true,
-                        placeholder = { Text("关键词、原话") },
+                        placeholder = { Text("搜索原话") },
                         trailingIcon = if (query.isNotEmpty()) {
                             { LiquidIconButton(onClick = {
                                 query = ""
@@ -398,18 +416,26 @@ fun MessagesScreen(
                             focusRequested = false
                         }
                     }
-                    LiquidTextButton(onClick = { closeSearch() }) { Text("取消") }
-                }
-                FlowRow(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    QuerySource.entries.forEach { source ->
-                        LiquidFilterChip(
-                            selected = searchSource == source.name,
-                            onClick = {
-                                searchSource = source.name
-                                searchScroll.requestScrollToItem(0)
-                            },
-                            label = { Text(source.label) },
-                        )
+                    Box {
+                        val currentSource = QuerySource.valueOf(searchSource)
+                        LiquidIconButton(onClick = { searchSourceMenu = true },
+                            modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
+                            Icon(Icons.Outlined.FilterList, contentDescription = "搜索来源：${currentSource.label}",
+                                modifier = Modifier.size(20.dp))
+                        }
+                        DropdownMenu(expanded = searchSourceMenu, onDismissRequest = { searchSourceMenu = false }) {
+                            QuerySource.entries.forEach { option ->
+                                DropdownMenuItem(
+                                    text = { Text(option.label) },
+                                    trailingIcon = if (option == currentSource) ({ Text("✓") }) else null,
+                                    onClick = {
+                                        searchSourceMenu = false
+                                        searchSource = option.name
+                                        searchScroll.requestScrollToItem(0)
+                                    },
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -493,11 +519,22 @@ fun MessagesScreen(
                 },
             )
             filter == ConvFilter.Marked.name -> MarkedMessages(vm, dock = dock, onFeedback = { toast = it })
-            conversations.isEmpty() -> EmptyConversations(
-                capture = capture,
-                onEnableCapture = { com.infoagent.capture.NotificationAccess.openSettings(context) },
-                onImport = { importOpen = true },
-            )
+            conversationSnapshot is ConversationListSnapshot.Loading -> {
+                if (paneActive) com.infoagent.ui.design.AppSkeleton(lines = 3, label = "正在读取本机消息…")
+            }
+            conversationSnapshot is ConversationListSnapshot.Unavailable -> {
+                if (paneActive) com.infoagent.ui.design.WorkspaceMessage(
+                    title = "没能读取消息", body = "聊天记录没有改动。", actionLabel = "重试",
+                    onAction = vm::retryConversationRead,
+                )
+            }
+            conversations.isEmpty() -> {
+                if (paneActive) EmptyConversations(
+                    capture = capture,
+                    onEnableCapture = { com.infoagent.capture.NotificationAccess.openSettings(context) },
+                    onImport = { importOpen = true },
+                )
+            }
             else -> {
                 val visible = remember(conversations, focusPeers, filter) {
                     when (ConvFilter.valueOf(filter)) {
@@ -527,9 +564,9 @@ fun MessagesScreen(
                                     point = if (conv.hasSharedName) null else convPoints[conv.peerId],
                                     focused = conv.peerId in focusPeers,
                                     modifier = Modifier.animateItem(),
-                                    onToggleFocus = { vm.toggleFocus(conv.peerId) },
-                                    onToggleGroup = { vm.setGroup(conv.peerId, !conv.isGroup) },
-                                    onTogglePin = { vm.togglePin(conv.peerId, !conv.pinned) },
+                                    onToggleFocus = { vm.toggleFocus(conv.peerId, conv.appSource, conv.origin) },
+                                    onToggleGroup = { vm.setGroup(conv.peerId, conv.appSource, conv.origin, !conv.isGroup) },
+                                    onTogglePin = { vm.togglePin(conv.peerId, conv.appSource, conv.origin, !conv.pinned) },
                                 ) {
                                     selectedApp = conv.appSource
                                     selectedOrigin = conv.origin
@@ -549,9 +586,9 @@ fun MessagesScreen(
                                     point = if (conv.hasSharedName) null else convPoints[conv.peerId],
                                     focused = conv.peerId in focusPeers,
                                     modifier = Modifier.animateItem(),
-                                    onToggleFocus = { vm.toggleFocus(conv.peerId) },
-                                    onToggleGroup = { vm.setGroup(conv.peerId, !conv.isGroup) },
-                                    onTogglePin = { vm.togglePin(conv.peerId, !conv.pinned) },
+                                    onToggleFocus = { vm.toggleFocus(conv.peerId, conv.appSource, conv.origin) },
+                                    onToggleGroup = { vm.setGroup(conv.peerId, conv.appSource, conv.origin, !conv.isGroup) },
+                                    onTogglePin = { vm.togglePin(conv.peerId, conv.appSource, conv.origin, !conv.pinned) },
                                 ) {
                                     selectedApp = conv.appSource
                                     selectedOrigin = conv.origin
@@ -727,7 +764,8 @@ private fun EmptyConversations(
     onEnableCapture: () -> Unit,
     onImport: () -> Unit,
 ) {
-    Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 30.dp, vertical = 30.dp),
+    Box(Modifier.fillMaxSize().testTag("messages-confirmed-empty")
+        .verticalScroll(rememberScrollState()).padding(horizontal = 30.dp, vertical = 30.dp),
         contentAlignment = Alignment.Center) {
         Column(Modifier.widthIn(max = 360.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             com.infoagent.ui.design.InboxMark()
@@ -762,7 +800,7 @@ private fun EmptyConversations(
     }
 }
 
-/** 会话列表的三种视角：全部 / 关注（简报优先）/ 群聊 */
+/** 会话列表的视角：全部 / 关注（简报优先）/ 群聊 / 稍后看。 */
 internal enum class ConvFilter(val label: String) {
     All("全部"),
     Focus("关注"),
@@ -971,6 +1009,7 @@ private fun SearchResults(results: List<SearchHit>, query: String, sourceFiltere
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 3.dp)
                     .animateItem()
+                    .testTag("message-search-hit-${m.id}")
                     .combinedClickable(onClick = { onOpen(m) }, onLongClick = {}),
                 shape = com.infoagent.ui.design.Radius.sheet,
             ) {

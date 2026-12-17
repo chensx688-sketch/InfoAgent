@@ -36,6 +36,13 @@ class TodayViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private val replyStore = com.infoagent.data.repo.ReplyDispositionStore(db)
+
+    internal suspend fun chooseReply(item: AgendaItem.Note, choice: com.infoagent.data.repo.ReplyChoice) =
+        replyStore.choose(item.receipt.message, choice, System.currentTimeMillis())
+
+    internal suspend fun undoReply(receipt: com.infoagent.data.db.ReplyDisposition) = replyStore.undo(receipt)
+
     val state = clock.map { DayBoundary.dayOf(it) }.distinctUntilChanged().flatMapLatest { date ->
         val range = DayBoundary.dayRange(date)
         repo.archiveBefore(date)
@@ -48,14 +55,16 @@ class TodayViewModel(app: Application) : AndroidViewModel(app) {
         }
         val receipts = combine(
             messages.observeInbox(range[0], range[1]), messages.observeConversations(), messages.observeFocusPeers(),
-            messages.observeIgnoredPeers(),
-        ) { rows, peers, focus, ignored ->
-            TodayAgenda.classify(rows, peers, focus = focus.toSet(), ignored = ignored.toSet())
+            messages.observeIgnoredPeers(), messages.observeAmbiguousNotificationPeers(),
+        ) { rows, peers, focus, ignored, ambiguous ->
+            TodayAgenda.classify(rows, peers, focus = focus.toSet(), ignored = ignored.toSet(),
+                ambiguous = ambiguous.toSet())
         }
         val newAiMemos = db.memoDao().observeOpenAiMessageMemos(8)
-        combine(receipts, db.memoDao().agenda(date, range[1]), clock, newAiMemos) { rows, memos, now, latest ->
-            TodayState(rows, TodayAgenda.rank(rows, memos, now), now,
-                freshAiMemos = latest.filter { it.cycleDate == date })
+        combine(receipts, db.memoDao().agenda(date, range[1]), clock, newAiMemos,
+            db.replyDispositionDao().observeWindow(range[0], range[1])) { rows, memos, now, latest, dispositions ->
+            TodayState(rows, TodayAgenda.rank(rows, memos, now, dispositions), now,
+                freshAiMemos = latest.filter { it.cycleDate == date && it.createdAt >= range[0] && it.createdAt < range[1] })
         }
     }.retryWhen { cause, attempt ->
         if (cause !is Exception || cause is kotlinx.coroutines.CancellationException) return@retryWhen false

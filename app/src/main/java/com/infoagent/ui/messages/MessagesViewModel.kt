@@ -16,6 +16,13 @@ import com.infoagent.data.db.MessageDao
 import com.infoagent.data.repo.MessageRepository
 import com.infoagent.data.util.DayBoundary
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
@@ -67,12 +74,27 @@ data class CaptureUiState(
     val checked: Boolean = false,
 )
 
-class MessagesViewModel(app: Application) : AndroidViewModel(app) {
+internal sealed interface ConversationListSnapshot {
+    data object Loading : ConversationListSnapshot
+    data object Unavailable : ConversationListSnapshot
+    data class Ready(val rows: List<ConversationUi>) : ConversationListSnapshot
+}
 
-    private val db = InfoAgentDatabase.get(app)
+class MessagesViewModel internal constructor(
+    app: Application,
+    private val db: InfoAgentDatabase,
+    beforeConversationRead: suspend () -> Unit,
+) : AndroidViewModel(app) {
+    constructor(app: Application) : this(app, InfoAgentDatabase.get(app), {})
+
     private val repo = MessageRepository(db)
 
     val aiMessageMemos = db.memoDao().observeOpenAiMessageMemos(8)
+
+    internal suspend fun aiProcessingHistory(): List<AiProcessingRecord> =
+        com.infoagent.agent.AutoMemoPipeline.deadBatchesOf(db).map {
+            AiProcessingRecord(it.jobId, it.updatedAt, it.attempts)
+        }
 
     suspend fun aiMemoOriginals(memoId: Long): List<WechatMessageEntity> =
         db.memoDao().sourcesOfMemo(memoId).map { it.msgId }.let { ids ->
@@ -186,7 +208,7 @@ class MessagesViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    val conversations: Flow<List<ConversationUi>> = kotlinx.coroutines.flow.combine(
+    private fun conversations(): Flow<List<ConversationUi>> = combine(
         db.messageDao().observeConversations(),
         db.messageDao().observeHistoryPreviews(),
     ) { list, previews ->
@@ -206,6 +228,27 @@ class MessagesViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private val conversationReadEpoch = MutableStateFlow(0L)
+
+    // Kept by this ViewModel, not restarted with an empty list on each new composition.
+    // Retain only the most recent real publication for this database until the next Room result.
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    internal val conversationSnapshot: StateFlow<ConversationListSnapshot> = conversationReadEpoch
+        .flatMapLatest {
+            conversations()
+                .onStart { beforeConversationRead() }
+                .map<List<ConversationUi>, ConversationListSnapshot> { ConversationListSnapshot.Ready(it) }
+                .catch { e ->
+                    if (e is CancellationException) throw e
+                    emit(ConversationListSnapshot.Unavailable)
+                }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ConversationListSnapshot.Loading)
+
+    internal fun retryConversationRead() {
+        conversationReadEpoch.update { it + 1 }
+    }
+
     private val pageSizes = kotlinx.coroutines.flow.MutableStateFlow<Map<String, Int>>(emptyMap())
 
     /** C11：消息流分页——首次 300 条，点「加载更早」每次 +300（上限 3000） */
@@ -219,30 +262,27 @@ class MessagesViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** B2：手动纠正群/单聊（自动判定误伤时的出口） */
-    fun setGroup(peerId: String, group: Boolean) = viewModelScope.launch {
-        runCatching {
-            db.messageDao().setConversationGroup(peerId, if (group) 1L else 0L)
-            // A conversation type preference must not rewrite captured authors.
+    private val preferenceGuard = com.infoagent.data.repo.LegacyConversationPreferenceGuard(db)
+
+    fun setGroup(peerId: String, app: String, origin: String, group: Boolean) = viewModelScope.launch {
+        preferenceGuard.update(peerId, app, origin) {
+            it.setConversationGroup(peerId, if (group) 1L else 0L)
         }
     }
 
-    /** R5：关注/取消关注会话（简报里优先展示） */
-    fun toggleFocus(peerId: String) = viewModelScope.launch {
-        if (peerId in _focusPeers.value) {
-            db.messageDao().clearFocus(peerId)
-            _focusPeers.value = _focusPeers.value - peerId
-        } else {
-            db.messageDao().insertWatchRule(
-                com.infoagent.data.db.WatchRuleEntity(
-                    ruleType = "PEER",
-                    value = peerId,
-                    action = "FOCUS",
-                    createdAt = System.currentTimeMillis(),
-                ),
-            )
-            _focusPeers.value = _focusPeers.value + peerId
-        }
+    fun toggleFocus(peerId: String, app: String, origin: String) = viewModelScope.launch {
+        val focused = preferenceGuard.update(peerId, app, origin) { dao ->
+            if (peerId in dao.focusPeers()) {
+                dao.clearFocus(peerId)
+                false
+            } else {
+                dao.insertWatchRule(com.infoagent.data.db.WatchRuleEntity(
+                    ruleType = "PEER", value = peerId, action = "FOCUS", createdAt = System.currentTimeMillis(),
+                ))
+                true
+            }
+        } ?: return@launch
+        _focusPeers.update { if (focused) it + peerId else it - peerId }
     }
 
     fun messages(peerId: String, appSource: String?, origin: String?, anchor: Long?): Flow<List<WechatMessageEntity>> =
@@ -268,6 +308,14 @@ class MessagesViewModel(app: Application) : AndroidViewModel(app) {
         const val MAX_PAGE_SIZE = 3000
     }
 
+    internal suspend fun manualActionRelevance(messageId: Long): String? =
+        db.withTransaction {
+            val dao = db.messageDao()
+            val message = dao.findById(messageId) ?: return@withTransaction null
+            val group = dao.conversation(message.peerId)?.isGroup != 0L
+            localManualActionHint(message, group)
+        }
+
     fun permissionGranted(): Boolean = NotificationAccess.isGranted(getApplication())
 
     suspend fun search(query: String, appSource: String? = null): List<WechatMessageEntity> =
@@ -292,8 +340,10 @@ class MessagesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** 置顶 / 取消置顶（与「关注」互不影响：关注决定简报优先级，置顶决定列表位置） */
-    fun togglePin(peerId: String, pinned: Boolean) = viewModelScope.launch {
-        runCatching { db.messageDao().setConversationPinned(peerId, if (pinned) 0L else 1L) }
+    fun togglePin(peerId: String, app: String, origin: String, pinned: Boolean) = viewModelScope.launch {
+        preferenceGuard.update(peerId, app, origin) { dao ->
+            dao.setConversationPinned(peerId, if (pinned) 1L else 0L)
+        }
     }
 
     internal data class DayCopy(val text: String, val count: Int, val verifiedScope: Boolean, val limited: Boolean)
@@ -325,7 +375,7 @@ class MessagesViewModel(app: Application) : AndroidViewModel(app) {
         return DayCopy(text, count, scopeVerified, limited)
     }
 
-    /** 快捷反应：⭐重要 / 📌稍后看（flagged = 1/2），再点一次取消 */
+    /** 快捷反应：⭐重要 / 📌稍后看（独立位 1/2），再点一次取消 */
     fun setFlag(message: WechatMessageEntity, flag: Long) = viewModelScope.launch {
         db.messageDao().toggleMark(message.id, flag)
     }

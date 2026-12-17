@@ -134,12 +134,17 @@ internal fun MemoDetailScreen(target: String, id: Long, onMemos: () -> Unit) {
             val due = memo.assignedTime
             Text(memo.text, style = MaterialTheme.typography.headlineSmall)
             Text(
-                if (due == null) "没有设定时间" else {
-                    val label = if (memo.origin == "AI") "截止时间（不自动设提醒）" else "设定时间"
+                if (due == null) "没有设定截止时间" else {
+                    val label = if (memo.origin == "AI") "截止时间（不自动设提醒）" else "截止时间"
                     label + " · " + DayBoundary.dayOf(due) + " " + TimeFormat.clock(due)
                 },
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            if (due != null && memo.done == 0L && memo.origin != "AI") {
+                val requested = com.infoagent.data.db.MemoScheduleTime.at(memo)
+                Text(if (requested == null) "不提醒" else "计划提醒 · ${DayBoundary.dayOf(requested)} ${TimeFormat.clock(requested)}",
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             Text(if (memo.done == 0L) "待完成" else "已完成", style = MaterialTheme.typography.labelLarge)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -165,7 +170,10 @@ internal fun MemoDetailScreen(target: String, id: Long, onMemos: () -> Unit) {
         feedback?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
     }
     edit?.let { draft ->
-        val day = draft.assignedTime?.let(DayBoundary::dayOf) ?: DayBoundary.today()
+        var lead by remember(draft.id, draft.updatedAt) {
+            mutableStateOf(draft.reminderLeadMinutes.takeIf { draft.assignedTime != null } ?: -1)
+        }
+        val day = draft.assignedTime?.let(DayBoundary::dayOf) ?: maxOf(draft.cycleDate, DayBoundary.today())
         MemoEditorDialog("编辑待办", draft.text, draft.assignedTime?.let(TimeFormat::clock).orEmpty(),
             onDismiss = { if (!busy) edit = null },
             onConfirm = { text, input ->
@@ -175,13 +183,17 @@ internal fun MemoDetailScreen(target: String, id: Long, onMemos: () -> Unit) {
                 } else parseDetailTime(day, input)
                 if (input.isNotBlank() && time == null) {
                     Toast.makeText(context, "请输入正确时间，例如 08:30", Toast.LENGTH_SHORT).show()
+                } else if (draft.origin != "AI" && lead >= 0 &&
+                    (time != draft.assignedTime || lead != draft.reminderLeadMinutes) && !validReminderTime(time, lead)) {
+                    Toast.makeText(context, "提醒时间须晚于现在，或选不提醒", Toast.LENGTH_SHORT).show()
                 } else {
                     save(draft, changingText = true) { now ->
-                        dao.editExactMemo(draft.id, draft.updatedAt, text.trim(), time, now)
+                        dao.editExactMemo(draft.id, draft.updatedAt, text.trim(), time, now, lead.takeUnless { draft.origin == "AI" })
                     }
                 }
             },
             aiDeadline = draft.origin == "AI", dateLabel = day,
+            reminderControl = if (draft.origin == "AI") null else ({ MemoReminderChoice(lead, !busy) { lead = it } }),
         )
     }
 }

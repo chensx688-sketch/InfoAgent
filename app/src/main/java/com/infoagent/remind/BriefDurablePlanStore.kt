@@ -17,7 +17,7 @@ internal object BriefDurablePlanStore {
     private const val RECOVERY_MS = 24 * 60 * 60 * 1000L
     private val windows = setOf("MORNING", "AFTERNOON", "EVENING")
 
-    data class Snapshot(val revision: String, val zone: ZoneId, val slots: List<BriefingScheduler.Slot>)
+    data class Snapshot(val revision: String, val zone: ZoneId, val slots: List<BriefingScheduler.Slot>, val enabled: Boolean = true)
     data class Claim(
         val row: ScheduledRunEntity, val snapshot: Snapshot,
         internal val attemptToken: String, internal val retryToken: String,
@@ -25,7 +25,7 @@ internal object BriefDurablePlanStore {
 
     /** Health is a read-only projection of Room evidence, not a guarantee of OS execution. */
     enum class HealthPhase {
-        NOT_REGISTERED, PLANNED, DUE_UNCLAIMED, RUNNING_UNCONFIRMED, RETRY,
+        PAUSED, NOT_REGISTERED, PLANNED, DUE_UNCLAIMED, RUNNING_UNCONFIRMED, RETRY,
         GENERATED, GENERATED_LATE, NO_CONTENT, RECENT_BRIEF, MODEL_CONFIG, BUDGET, FAILED, AMBIGUOUS, MISSED_WINDOW,
     }
 
@@ -40,7 +40,7 @@ internal object BriefDurablePlanStore {
         val prefix = planPrefix(snapshot)
         val ownerPrefix = "claimed:${prefix.removePrefix("plan:")}"
         val date = Instant.ofEpochMilli(now).atZone(snapshot.zone).toLocalDate()
-        val next = dao.durableBriefPlans().firstOrNull { row ->
+        val next = if (!snapshot.enabled) null else dao.durableBriefPlans().firstOrNull { row ->
             row.expectedAt > now && row.reason?.startsWith(prefix) == true &&
                 dao.exactBriefSlotRows(requireNotNull(row.kind), row.expectedAt).singleOrNull()?.id == row.id
         }
@@ -56,6 +56,7 @@ internal object BriefDurablePlanStore {
             val row = matches.singleOrNull()
             val phase = when {
                 matches.size > 1 -> HealthPhase.AMBIGUOUS
+                !snapshot.enabled && (row == null || row.state in setOf(PLANNED, RETIRED, RETRY)) -> HealthPhase.PAUSED
                 row == null -> HealthPhase.NOT_REGISTERED
                 row.state == PLANNED && row.reason?.startsWith(prefix) == true ->
                     if (at > now) HealthPhase.PLANNED else HealthPhase.DUE_UNCLAIMED
@@ -101,11 +102,12 @@ internal object BriefDurablePlanStore {
             val reason = row.reason ?: return@forEach // ambiguous legacy row is not adopted
             val nextState = when {
                 !isRecent(row.expectedAt, now) -> EXPIRED
-                !reason.startsWith(tokenPrefix) -> RETIRED
+                !snapshot.enabled || !reason.startsWith(tokenPrefix) -> RETIRED
                 else -> return@forEach
             }
             dao.transitionBriefPlan(row.id, PLANNED, reason, nextState, reason, null, null, now)
         }
+        if (!snapshot.enabled) return@withTransaction emptyList()
         val localNow = Instant.ofEpochMilli(now).atZone(snapshot.zone)
         for (slot in snapshot.slots) {
             val future = BriefingScheduler.nextTrigger(localNow, slot.hour, slot.minute).toInstant().toEpochMilli()
@@ -132,6 +134,34 @@ internal object BriefDurablePlanStore {
         }
     }
 
+    internal enum class EarlyPlan { ROTATED, NOW_DUE, NOT_CURRENT }
+
+    /**
+     * Reticket only an exact, never-claimed future row. Its new nonce gives WorkManager
+     * a fresh original one-time request without transferring an early wake's attempt count.
+     */
+    suspend fun rearmEarly(
+        db: InfoAgentDatabase, id: Long, window: String, planTicket: String,
+        nowProvider: () -> Long, snapshotProvider: () -> Snapshot,
+    ): EarlyPlan = db.withTransaction {
+        val snapshot = snapshotProvider()
+        if (!snapshot.enabled || window !in windows || snapshot.slots.none { it.window == window }) return@withTransaction EarlyPlan.NOT_CURRENT
+        val dao = db.scheduleDao()
+        val row = dao.scheduledRun(id) ?: return@withTransaction EarlyPlan.NOT_CURRENT
+        val kind = "BRIEF_$window"
+        val prefix = planPrefix(snapshot)
+        if (row.kind != kind || row.state != PLANNED || row.reason != planTicket || !planTicket.startsWith(prefix) ||
+            dao.exactBriefSlotRows(kind, row.expectedAt).singleOrNull()?.id != id
+        ) return@withTransaction EarlyPlan.NOT_CURRENT
+        val nonce = planTicket.removePrefix(prefix)
+        if (runCatching { java.util.UUID.fromString(nonce).toString() }.getOrNull() != nonce)
+            return@withTransaction EarlyPlan.NOT_CURRENT
+        val now = nowProvider()
+        if (row.expectedAt <= now) return@withTransaction EarlyPlan.NOW_DUE
+        val replaced = dao.transitionBriefPlan(id, PLANNED, planTicket, PLANNED, newTicket(prefix), null, null, now)
+        if (replaced == 1) EarlyPlan.ROTATED else EarlyPlan.NOT_CURRENT
+    }
+
     /** A later ticket waits for another already-due same-day slot that nobody has run yet. */
     class EarlierPlanPending : Exception()
 
@@ -148,7 +178,7 @@ internal object BriefDurablePlanStore {
     ): Claim? = db.withTransaction {
         val now = nowProvider()
         val snapshot = snapshotProvider().let { it.copy(slots = it.slots.toList()) }
-        if (window !in windows || snapshot.slots.none { it.window == window }) return@withTransaction null
+        if (!snapshot.enabled || window !in windows || snapshot.slots.none { it.window == window }) return@withTransaction null
         val dao = db.scheduleDao()
         val row = dao.scheduledRun(id) ?: return@withTransaction null
         val kind = "BRIEF_$window"
@@ -185,7 +215,8 @@ internal object BriefDurablePlanStore {
         claim: Claim,
         snapshotProvider: () -> Snapshot,
     ): Boolean = db.withTransaction {
-        if (planPrefix(snapshotProvider()) != planPrefix(claim.snapshot)) return@withTransaction false
+        val current = snapshotProvider()
+        if (!current.enabled || planPrefix(current) != planPrefix(claim.snapshot)) return@withTransaction false
         val row = db.scheduleDao().scheduledRun(claim.row.id) ?: return@withTransaction false
         row.state == RUNNING && row.reason == claim.attemptToken
     }
@@ -198,7 +229,8 @@ internal object BriefDurablePlanStore {
     ): Boolean = db.withTransaction {
         require(state in setOf(RETRY, "FIRED", "DEGRADED", "MISSED", "NO_CONTENT", "SKIPPED_RECENT"))
         val now = nowProvider()
-        if (planPrefix(snapshotProvider()) != planPrefix(claim.snapshot)) return@withTransaction false
+        val current = snapshotProvider()
+        if (!current.enabled || planPrefix(current) != planPrefix(claim.snapshot)) return@withTransaction false
         val row = db.scheduleDao().scheduledRun(claim.row.id) ?: return@withTransaction false
         if (row.kind != claim.row.kind || row.expectedAt != claim.row.expectedAt) return@withTransaction false
         db.scheduleDao().transitionBriefPlan(row.id, RUNNING, claim.attemptToken, state,

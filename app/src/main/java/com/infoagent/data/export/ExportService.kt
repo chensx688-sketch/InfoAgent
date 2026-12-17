@@ -14,7 +14,7 @@ import org.json.JSONObject
 class ExportService(private val db: InfoAgentDatabase) {
 
     companion object {
-        const val CURRENT_SCHEMA = 6
+        const val CURRENT_SCHEMA = 7
 
         /** A10：版本号取构建产物，避免导出文件头永远是 0.1.0 */
         val APP_VERSION: String = com.infoagent.BuildConfig.VERSION_NAME
@@ -25,7 +25,7 @@ class ExportService(private val db: InfoAgentDatabase) {
             "conversation" to listOf("peer_id", "name", "is_group", "last_ts", "priority", "muted", "pinned"),
             "watch_rule" to listOf("id", "rule_type", "value", "action", "created_at"),
             "attach_item" to listOf("id", "msg_id", "type", "content", "ts"),
-            "memo_item" to listOf("id", "kind", "text", "sort_order", "done", "cycle_date", "assigned_time", "origin", "source_app", "source_conv", "source_msg_id", "repeat_rule_id", "calendar_event_id", "created_at", "updated_at"),
+            "memo_item" to listOf("id", "kind", "text", "sort_order", "done", "cycle_date", "assigned_time", "reminder_lead_minutes", "origin", "source_app", "source_conv", "source_msg_id", "repeat_rule_id", "calendar_event_id", "created_at", "updated_at"),
             "memo_source" to listOf("memo_id", "msg_id"),
             "memo_archive" to listOf("id", "memo_id", "archived_date", "text", "done", "origin", "source_conv"),
             "repeat_rule" to listOf("id", "memo_text", "freq", "weekdays", "active", "created_at"),
@@ -67,6 +67,10 @@ class ExportService(private val db: InfoAgentDatabase) {
                     first = false
                     val row = JSONObject()
                     columns.forEachIndexed { i, col -> row.put(col, cursorValue(cursor, i)) }
+                    if (table == "wechat_message" && row.optLong("flagged") == 3L) {
+                        // Older v6 readers retain important instead of silently losing both marks.
+                        row.put("flagged", 1L).put("mark_bits", 3L)
+                    }
                     writer.write("\n      " + row.toString())
                 }
             }

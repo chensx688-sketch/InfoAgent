@@ -19,6 +19,13 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34])
 @org.robolectric.annotation.SQLiteMode(org.robolectric.annotation.SQLiteMode.Mode.NATIVE)
 class NotificationSingleTest {
+    @org.junit.Before
+    fun resetTestDatabase() {
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        InfoAgentDatabase.resetSingletonForTest()
+        app.deleteDatabase("info_agent.db")
+    }
+
     private val app: Context get() = ApplicationProvider.getApplicationContext()
 
     @Test fun formerIslandPreferenceDoesNotDecorateOrDuplicateBusinessNotifications() = runBlocking {
@@ -26,7 +33,7 @@ class NotificationSingleTest {
         assertTrue(prefs.edit().putBoolean("island_enabled", true).commit())
         val db = InfoAgentDatabase.get(app)
         NotificationChannels.ensure(app)
-        val factory = NotificationFactory(app, db.scheduleDao())
+        val factory = NotificationFactory(app, db)
         val (id, reminder) = factory.buildReminder(4242L, "喝水", "09:00")
         assertEquals(id, factory.buildReminder(4242L, "喝水", "09:00").first)
         NotificationManagerCompat.from(app).notify(id, reminder.build())

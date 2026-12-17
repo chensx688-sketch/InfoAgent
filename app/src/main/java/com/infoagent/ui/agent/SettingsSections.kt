@@ -5,7 +5,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import com.infoagent.ui.design.LiquidSwitch
 
 import com.infoagent.ui.design.LiquidTextButton
-import com.infoagent.ui.design.LiquidButton
 import com.infoagent.ui.design.LiquidOutlinedButton
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
@@ -77,6 +76,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.infoagent.capture.CaptureScopeGuard
+import com.infoagent.capture.CaptureScopePage
 import com.infoagent.agent.BriefRun
 import com.infoagent.agent.model.Brief
 import com.infoagent.agent.model.TimelineItem
@@ -99,6 +99,40 @@ internal fun CaptureScopeSection(context: android.content.Context) {
     val active = conversations.filter { it.muted != 1L }
     val mutedCount = conversations.size - active.size
 
+    var diagnostics by remember(context) {
+        mutableStateOf(com.infoagent.capture.CaptureDiagnostics.read(context))
+    }
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    androidx.compose.runtime.DisposableEffect(context, lifecycle) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                diagnostics = com.infoagent.capture.CaptureDiagnostics.read(context)
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    Text(diagnostics.headline, style = MaterialTheme.typography.titleSmall)
+    fun display(at: Long?): String = at?.let {
+        java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT)
+            .format(java.util.Date(it))
+    } ?: "暂无记录"
+    Text(
+        "最近新增入库：" + display(diagnostics.lastIngestAt) + "\n最近采集错误：" +
+            display(diagnostics.lastFailureAt) + "\n没有新通知不等于断开。系统强行停止应用后，后台采集无法保证。",
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    if (!diagnostics.permission) {
+        com.infoagent.ui.design.LiquidTextButton(onClick = { com.infoagent.capture.NotificationAccess.openSettings(context) }) {
+            Text("打开通知使用权设置")
+        }
+    } else {
+        com.infoagent.ui.design.LiquidTextButton(onClick = {
+            diagnostics = com.infoagent.capture.CaptureDiagnostics.read(context)
+        }) { Text("刷新采集状态") }
+    }
+
     Text("采集范围", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
     Text(
         "决定哪些会话的通知可以采集。关闭某个群聊或个人后，不再采集其新通知，已存历史保留。" +
@@ -120,12 +154,42 @@ internal fun CaptureScopeSection(context: android.content.Context) {
     }
     if (!expanded) return
 
-    val visible = conversations.take(60)
+    var query by rememberSaveable { mutableStateOf("") }
+    var requestedPage by rememberSaveable { mutableIntStateOf(0) }
+    var reload by remember { mutableIntStateOf(0) }
+    val page = remember(conversations, query, requestedPage) {
+        CaptureScopePage.select(conversations, query, requestedPage)
+    }
+    OutlinedTextField(
+        value = query,
+        onValueChange = { query = it.take(160); requestedPage = 0 },
+        label = { Text("搜索会话名称") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+    )
+    if (page.matches == 0) {
+        Text("没有匹配的会话", style = MaterialTheme.typography.bodySmall)
+    } else {
+        Text("匹配 ${page.matches} 个 · 第 ${page.current + 1}/${page.last + 1} 页",
+            style = MaterialTheme.typography.labelSmall)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            LiquidTextButton(enabled = page.current > 0 && !scopeBusy,
+                onClick = { requestedPage = page.current - 1 }) { Text("上一页") }
+            LiquidTextButton(enabled = page.current < page.last && !scopeBusy,
+                onClick = { requestedPage = page.current + 1 }) { Text("下一页") }
+        }
+    }
+    val visible = page.records
     val peerIds = visible.map { it.peerId }
-    val evidenceFlow = remember(guard, peerIds) {
+    val evidenceFlow = remember(guard, peerIds, reload) {
         guard.observe(peerIds).map { Result.success(it) }.catch { emit(Result.failure(it)) }
     }
-    val evidence by evidenceFlow.collectAsState(initial = null)
+    val evidence by androidx.compose.runtime.key(peerIds, reload) {
+        evidenceFlow.collectAsState(initial = null)
+    }
+    if (evidence?.isFailure == true) {
+        LiquidTextButton(onClick = { reload++ }) { Text("重新读取通知来源") }
+    }
     scopeNotice?.let {
         Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
@@ -170,6 +234,9 @@ internal fun CaptureScopeSection(context: android.content.Context) {
                             try {
                                 if (guard.change(conv.peerId, source, muted = !checked) != CaptureScopeGuard.Mutation.APPLIED) {
                                     scopeNotice = "通知来源已变化，未更改采集设置。"
+                                    reload++
+                                } else {
+                                    scopeNotice = "采集设置已保存。"
                                 }
                             } catch (e: kotlinx.coroutines.CancellationException) {
                                 throw e
@@ -184,13 +251,7 @@ internal fun CaptureScopeSection(context: android.content.Context) {
             )
         }
     }
-    if (conversations.size > 60) {
-        Text(
-            "这里仅列出前 60 个会话，其余保持原有设置。",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
+
 }
 
 /** Explicit requests only; this screen never reads messages or starts a lookup by itself. */
@@ -203,7 +264,6 @@ internal fun EnrichSettingsSection(context: android.content.Context) {
     var hasSavedKey by remember { mutableStateOf(false) }
     var keyEntry by remember { mutableStateOf("") }
     var endpoint by remember { mutableStateOf("") }
-    var query by remember { mutableStateOf("") }
     var result by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
 
@@ -215,7 +275,7 @@ internal fun EnrichSettingsSection(context: android.content.Context) {
         loaded = true
     }
 
-    Text("只提交你在这里输入的关键词。简报不会自动联网查天气或搜索。",
+    Text("这里仅管理搜索接口。打开简报的「联网查一下」才可手动搜索。",
         style = MaterialTheme.typography.bodySmall)
     OutlinedTextField(value = keyEntry, onValueChange = { keyEntry = it },
         label = { Text(if (hasSavedKey) "搜索 Key（已保存，可留空）" else "搜索 Key") },
@@ -225,9 +285,6 @@ internal fun EnrichSettingsSection(context: android.content.Context) {
     OutlinedTextField(value = endpoint, onValueChange = { endpoint = it },
         label = { Text("搜索接口地址") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
         singleLine = true,
-        modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
-    OutlinedTextField(value = query, onValueChange = { query = it },
-        label = { Text("要查什么") }, singleLine = true,
         modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
     SettingsActions(Modifier.padding(top = 10.dp)) {
         LiquidOutlinedButton(enabled = loaded && !busy, onClick = {
@@ -262,28 +319,20 @@ internal fun EnrichSettingsSection(context: android.content.Context) {
                 finally { busy = false }
             }
         }) { Text("清除搜索 Key") }
-        LiquidButton(enabled = loaded && !busy && query.isNotBlank() && (hasSavedKey || keyEntry.isNotBlank()),
-            onClick = {
-                focusManager.clearFocus()
-                val requested = query.trim().take(160)
-                val requestKey = keyEntry
-                val requestEndpoint = endpoint
-                scope.launch {
-                    busy = true
-                    try {
-                        val saved = settings.load()
-                        val config = com.infoagent.enrich.SearchCredentialPolicy.bind(saved, requestEndpoint, requestKey)
-                        if (config == null) {
-                            result = "请输入有效的 HTTPS 地址，切换服务需重填搜索 Key。"
-                            return@launch
-                        }
-                        val outcome = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                            com.infoagent.enrich.SearchClient().searchDetailed(config, requested)
-                        }
-                        result = outcome.line ?: outcome.error ?: "没有查到结果"
-                    } finally { busy = false }
+        LiquidTextButton(enabled = loaded && !busy, onClick = {
+            scope.launch {
+                try {
+                    val saved = settings.load()
+                    val valid = com.infoagent.enrich.SearchCredentialPolicy.bind(saved, endpoint, keyEntry)
+                    result = if (valid?.searchEnabled == true) "格式与凭证绑定有效，未联网验证。"
+                        else "请检查 HTTPS 地址和该服务的搜索 Key。"
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    result = "暂时无法读取搜索配置。"
                 }
-            }) { Text(if (busy) "请稍候" else "联网搜索") }
+            }
+        }) { Text("校验配置") }
     }
     result?.let { Text(it, style = MaterialTheme.typography.bodySmall,
         modifier = Modifier.padding(top = 8.dp)) }

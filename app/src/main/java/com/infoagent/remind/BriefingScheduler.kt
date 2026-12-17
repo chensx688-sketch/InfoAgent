@@ -38,7 +38,7 @@ object BriefingScheduler {
 
     internal fun snapshot(context: Context): BriefDurablePlanStore.Snapshot {
         val prefs = BriefingPrefs.snapshot(context)
-        return BriefDurablePlanStore.Snapshot(prefs.revision, ZoneId.systemDefault(), prefs.slots)
+        return BriefDurablePlanStore.Snapshot(prefs.revision, ZoneId.systemDefault(), prefs.slots, prefs.enabled)
     }
 
     /** Next clock occurrence, not 24 hours from now (DST gaps shift by the local transition). */

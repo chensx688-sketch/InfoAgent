@@ -89,6 +89,14 @@ class MigrationChainTest {
                         raw.endTransaction()
                     }
                 }
+                if (version >= 14) {
+                    raw.execSQL("INSERT INTO auto_memo_progress (id,last_message_id) VALUES (1,899)")
+                    raw.execSQL("INSERT INTO memory_fact (id,category,fact_text,confidence,evidence_count,feedback_sum,valid_from,status,created_at,updated_at) " +
+                        "VALUES (7,'PREFERENCE','synthetic v14 retained',100,1,0,1,'ACTIVE',1,1)")
+                }
+                if (version == 19) {
+                    raw.execSQL("INSERT INTO stored_content_epoch(id,generation) VALUES (1,7)")
+                }
                 raw.version = version
             } finally {
                 raw.close()
@@ -121,9 +129,56 @@ class MigrationChainTest {
                 assertTrue("v$version 迁移后 brief_feedback 缺 slice_id", "slice_id" in columns("brief_feedback"))
                 // v13 的关键列：置顶写在会话表上；缺了这列，「置顶」点了不报错但也不会生效
                 assertTrue("v$version 迁移后 conversation 缺 pinned", "pinned" in columns("conversation"))
+                assertTrue("reminder_lead_minutes" in columns("memo_item"))
+                assertEquals(setOf("id", "title", "weekday", "start_after", "last_emitted", "enabled"),
+                    columns("manual_weekly_memo"))
+                db.query("SELECT COUNT(*) FROM manual_weekly_memo").use {
+                    assertTrue(it.moveToFirst())
+                    assertEquals("Legacy data must not create explicit repeat schedules", 0, it.getInt(0))
+                }
+                assertEquals(setOf("id", "generation", "capture_cutoff"), columns("stored_content_epoch"))
+                db.query("SELECT generation,capture_cutoff FROM stored_content_epoch").use {
+                    if (version == 19) {
+                        assertTrue(it.moveToFirst())
+                        assertEquals(7L, it.getLong(0))
+                        assertTrue("older clears acquire a conservative cut-off", it.getLong(1) > 0)
+                        assertTrue(!it.moveToNext())
+                    } else {
+                        assertTrue("an untouched previous database cannot gain an erasure marker", !it.moveToFirst())
+                    }
+                }
+                assertEquals(setOf("kind", "local_id"), columns("memory_forget_marker"))
+                db.query("SELECT COUNT(*) FROM memory_forget_marker").use {
+                    assertTrue(it.moveToFirst())
+                    assertEquals(0, it.getInt(0))
+                }
+                assertEquals(setOf("memo_id", "generation", "fingerprint"), columns("memory_memo_approval"))
+                db.query("SELECT COUNT(*) FROM memory_memo_approval").use {
+                    assertTrue(it.moveToFirst())
+                    assertEquals(0, it.getInt(0))
+                }
+                db.query("PRAGMA foreign_key_list(memory_memo_approval)").use {
+                    assertTrue(it.moveToFirst())
+                    assertEquals("memo_item", it.getString(it.getColumnIndexOrThrow("table")))
+                    assertEquals("CASCADE", it.getString(it.getColumnIndexOrThrow("on_delete")))
+                }
+                if (version >= 14) {
+                    db.query("SELECT fact_text FROM memory_fact WHERE id=7").use {
+                        assertTrue(it.moveToFirst())
+                        assertEquals("synthetic v14 retained", it.getString(0))
+                    }
+                }
+                assertEquals(
+                    setOf("message_id", "fingerprint", "queued_at", "state", "offer"),
+                    columns("brief_overflow"),
+                )
+                db.query("SELECT COUNT(*) FROM brief_overflow").use {
+                    assertTrue(it.moveToFirst())
+                    assertEquals("历史水位不能作为暂存来源", 0, it.getInt(0))
+                }
                 db.query("SELECT last_message_id FROM auto_memo_progress WHERE id = 1").use { progress ->
                     assertTrue("v$version 迁移后缺自动整理进度", progress.moveToFirst())
-                    assertEquals(if (version == 13) 800L else 0L, progress.getLong(0))
+                    assertEquals(when { version == 13 -> 800L; version >= 14 -> 899L; else -> 0L }, progress.getLong(0))
                 }
             } finally {
                 opened.close()

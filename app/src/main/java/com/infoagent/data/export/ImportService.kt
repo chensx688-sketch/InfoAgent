@@ -35,6 +35,9 @@ class ImportService(private val db: InfoAgentDatabase) {
     class UnsupportedSchema(version: Int) :
         Exception("导入包 schema_version=$version 不受支持（当前 ${ExportService.CURRENT_SCHEMA}）")
 
+    class ForgottenMemoryConflict :
+        Exception("这份备份可能恢复本机已删除的记忆，已停止导入，本地数据未修改。")
+
     class RestoreConflict(val table: String) :
         Exception("备份与本地记录冲突，已停止导入，本地数据未修改。")
 
@@ -74,6 +77,7 @@ class ImportService(private val db: InfoAgentDatabase) {
     }
 
     suspend fun restore(jsonText: String): Report = db.withTransaction {
+        com.infoagent.data.db.StoredContentEpoch.ensureIfScoped()
         val root = JSONObject(jsonText)
         val version = root.optInt("schema_version", -1)
         if (version > ExportService.CURRENT_SCHEMA || version < 1) throw UnsupportedSchema(version)
@@ -85,6 +89,12 @@ class ImportService(private val db: InfoAgentDatabase) {
             val arr = tables.optJSONArray(table) ?: return emptyList()
             return (0 until arr.length()).map { arr.getJSONObject(it) }
         }
+
+        val memoryRows = rows("memory_fact")
+        val refusedFactIds = memoryRows.map { it.optLong("id") }.filter { it > 0 }
+        if (refusedFactIds.chunked(400).any {
+                db.memoryForgetDao().blockedIds("fact", it).isNotEmpty()
+            }) throw ForgottenMemoryConflict()
 
         // 1) 设置与规则（无外键约束）
         rows("provider_config").forEach { r ->
@@ -146,7 +156,8 @@ class ImportService(private val db: InfoAgentDatabase) {
                         dedupKey = dedup,
                         recalled = r.optLong("recalled"),
                         archived = r.optLong("archived"),
-                        flagged = r.optLong("flagged"),
+                        flagged = if (r.optLong("flagged") == 1L && r.optLong("mark_bits") == 3L) 3L
+                        else r.optLong("flagged").takeIf { it in 0L..2L } ?: 0L,
                     ),
                 )
                 messageIdMap[r.optLong("id")] = newId
@@ -203,10 +214,11 @@ class ImportService(private val db: InfoAgentDatabase) {
         }
         rows("memo_item").forEach { r ->
             val inserted = sqldb.insertPreserving(
-                "memo_item", "id,kind,text,sort_order,done,cycle_date,assigned_time,origin,source_app,source_conv,source_msg_id,repeat_rule_id,calendar_event_id,created_at,updated_at",
+                "memo_item", "id,kind,text,sort_order,done,cycle_date,assigned_time,reminder_lead_minutes,origin,source_app,source_conv,source_msg_id,repeat_rule_id,calendar_event_id,created_at,updated_at",
                 arrayOf(
                     r.optLong("id"), r.optString("kind"), r.optString("text"), r.optLong("sort_order"),
                     r.optLong("done"), r.optString("cycle_date"), r.optLongOrNull("assigned_time"),
+                    com.infoagent.data.db.MemoScheduleTime.decode(r.optInt("reminder_lead_minutes", if (version < 7) 0 else -1)),
                     r.optString("origin"), r.optStringOrNull("source_app"), r.optStringOrNull("source_conv"),
                     r.optLongOrNull("source_msg_id")?.let { messageIdMap[it] }, r.optLongOrNull("repeat_rule_id"),
                     r.optLongOrNull("calendar_event_id"), r.optLong("created_at"), r.optLong("updated_at"),
@@ -229,7 +241,11 @@ class ImportService(private val db: InfoAgentDatabase) {
         }
 
         // 4) 记忆/提醒/统计/归档
-        rows("memory_fact").forEach { r ->
+        val forgetStore = com.infoagent.data.repo.MemoryForgetStore(db)
+        memoryRows.forEach { r ->
+            if (forgetStore.conflictingRestore(r.optLong("id"), r.optStringOrNull("source_refs"))) {
+                throw ForgottenMemoryConflict()
+            }
             // v6：valid_from/valid_to 缺省时按 created_at / null 兜底，兼容旧导出包
             val createdAt = r.optLong("created_at")
             val validFrom = if (r.has("valid_from")) r.optLong("valid_from", createdAt) else createdAt

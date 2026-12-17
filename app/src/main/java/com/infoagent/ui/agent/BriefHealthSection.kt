@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import com.infoagent.ui.design.LiquidTextButton
 
 internal enum class BriefHealthPhase(val label: String) {
+    Paused("定时 AI 简报已暂停"),
     NotRegistered("未找到已登记计划"),
     Planned("计划已登记"),
     DueUnclaimed("已到计划时间，未记录领取"),
@@ -99,10 +100,12 @@ internal data class BriefHealthUi(
     val memoExactAllowed: Boolean? = null,
     val backgroundRestricted: Boolean? = null,
     val loadFailed: Boolean = false,
+    val scheduledPaused: Boolean = false,
 )
 
 internal fun BriefHealthUi.summary(): String {
     if (loadFailed) return "暂时未能读取简报记录"
+    if (scheduledPaused) return "定时 AI 简报已暂停"
     if (recent.any { it.phase == BriefHealthPhase.DueUnclaimed }) return "有档期已到时，尚未记录领取"
     if (recent.any { it.phase == BriefHealthPhase.StartedUnconfirmed }) return "有一份简报已启动，结果尚未确认"
     return next?.let { "下次计划：${it.scheduledLabel} ${it.windowLabel}".trimEnd() } ?: "未读取到已登记的下一档计划"
@@ -268,7 +271,7 @@ private suspend fun readBriefHealth(context: Context): BriefHealthUi {
                 }?.label.orEmpty()
                 BriefHealthEntry(label, briefHealthTime(at, now, snapshot.zone), BriefHealthPhase.Planned)
             }
-            basic.copy(next = next, recent = recent, lastMissed = health.lastMissed?.let(::entryFor))
+            basic.copy(next = next, recent = recent, lastMissed = health.lastMissed?.let(::entryFor), scheduledPaused = !snapshot.enabled)
         }
     } catch (e: CancellationException) {
         throw e
@@ -278,6 +281,7 @@ private suspend fun readBriefHealth(context: Context): BriefHealthUi {
 }
 
 internal fun briefHealthPhase(phase: HealthPhase): BriefHealthPhase = when (phase) {
+    HealthPhase.PAUSED -> BriefHealthPhase.Paused
     HealthPhase.NOT_REGISTERED -> BriefHealthPhase.NotRegistered
     HealthPhase.PLANNED -> BriefHealthPhase.Planned
     HealthPhase.DUE_UNCLAIMED -> BriefHealthPhase.DueUnclaimed

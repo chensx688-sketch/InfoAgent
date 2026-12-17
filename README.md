@@ -1,20 +1,22 @@
-# 信息小agent（InfoAgent）
+# for you
 
 > 个人微信信息官：静默收集微信通知 → Agent 整理成备忘 → 每天一条「增量简报时间轴」 → 关键时间提醒。
-> Android 原生（Kotlin + Jetpack Compose），数据全部留在本机。
+> Android 原生（Kotlin + Jetpack Compose）。收录与搜索默认在本机；启用 AI 时，符合该功能筛选和授权条件的素材会发往你配置的模型服务。
+
+显示名称为 `for you`；技术包名仍是 `com.infoagent`，已有仓库地址和 OTA 路径保持兼容。
 
 ## 它做什么
 
 - **收集**：通过 `NotificationListenerService` 读取微信/QQ 通知，去重、过滤广告与噪音，落本地 Room（含 FTS4 中文检索）。
 - **备忘**：每日必做 / 阶段事件 / 临时事件三段；每日必做跨天顺延而不是清零；支持拖拽排序、提醒。
 - **简报**：一天一条时间轴，每次生成只覆盖「上一条成功片段 → 现在」的增量；已完成的事项不重复叙述；当天可随时「现在补一份」。
-- **记忆**：每晚从备忘完成情况与推荐反馈中提炼长期事实，用于下一次简报推荐；👍/👎 会回写置信度。
-- **提醒**：精确闹钟 + 系统通知；HyperOS/ColorOS 会尝试附带厂商焦点/胶囊 extras，是否显示成「岛」由系统决定，不支持时就是普通通知。
+- **记忆**：开启夜间提炼后，只从已明确授权的个人备忘提炼；可单独管理、停用或删除记忆。
+- **提醒**：使用 Android 标准通知。系统允许时优先用精确闹钟，否则尝试非精确调度；系统接受安排不代表一定准点送达。没有已验收的小米超级岛或其他厂商胶囊适配。
 - **数据自主**：导出/导入 JSON、回收站、清空数据；API Key 使用加密存储；没有云端账号。
 
 ## 技术栈
 
-Kotlin 2.0 · Jetpack Compose (Material 3) · Room 2.6（DB v6：记忆只增 + 时间有效性）· WorkManager + AlarmManager · OkHttp · DataStore/EncryptedSharedPreferences · minSdk 26 / targetSdk 35
+Kotlin 2.0 · Jetpack Compose (Material 3) · Room 2.6（数据库版本见 `DbSchema`）· WorkManager + AlarmManager · OkHttp · DataStore/EncryptedSharedPreferences · minSdk 26 / targetSdk 35
 
 ## 目录
 
@@ -24,7 +26,7 @@ app/src/main/java/com/infoagent/
   data/        Room 实体/DAO、仓库、导出导入
   agent/       简报/自动备忘/记忆流水线、Prompt、契约解析、预算
   remind/      三段定时、提醒、通知渠道、开机恢复
-  island/      厂商 extras 适配器 + 通知工厂（只装饰，不另发通知）
+  island/      标准 Android 通知工厂（发出时机由对应业务控制）
   ui/          Compose 页面（消息 / 备忘 / Agent 时间轴 / 设置）
 docs/          计划、验收、部署说明
 scripts/       本地构建/测试脚本
@@ -73,7 +75,7 @@ RELEASE_KEY_PASSWORD=******
 ./gradlew.bat testDebugUnitTest
 ```
 
-当前 242 项单测全绿，覆盖：去重键、群聊判定、简报增量首尾相接、迁移（v1→v6）、导出导入、预算与缓存、外部信息错误码等。
+自动测试覆盖去重、群聊判定、增量简报、数据库升级、备份恢复和预算等。后台准点与厂商系统界面还需要真机验收。
 
 ## 参与开发
 

@@ -34,16 +34,15 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.infoagent.BuildConfig
 import com.infoagent.capture.NotificationAccess
 import com.infoagent.data.db.InfoAgentDatabase
+import com.infoagent.data.db.StoredContentClear
+import kotlinx.coroutines.CancellationException
 import com.infoagent.data.settings.CloudSettings
 import com.infoagent.remind.BriefingPrefs
 import com.infoagent.ui.theme.ThemeMode
-import com.infoagent.ui.design.WorkspaceHeader
 import com.infoagent.ui.design.WorkspaceRow
 import com.infoagent.ui.design.WorkspaceSectionHeading
 import com.infoagent.ui.design.WorkspaceToolbarAction
-import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.foundation.layout.PaddingValues
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableIntStateOf
@@ -85,19 +84,13 @@ fun SettingsHomeScreen(
     }
     val captureOn = NotificationAccess.isGranted(context)
 
+    Column(Modifier.fillMaxSize()) {
+        com.infoagent.ui.design.WorkspaceBackHeader("设置", onBack,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.weight(1f),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 24.dp),
     ) {
-        item {
-            WorkspaceHeader(title = "设置") {
-                onBack?.let { back ->
-                    WorkspaceToolbarAction("返回", onClick = back) {
-                        Icon(Icons.Filled.ArrowBack, contentDescription = null)
-                    }
-                }
-            }
-        }
         if (loading) {
             item { com.infoagent.ui.design.AppSkeleton(lines = 6, label = "正在读取设置…") }
         } else {
@@ -162,7 +155,8 @@ fun SettingsHomeScreen(
                     onClick = { onOpen("cloud") },
                 )
                 SettingRow(
-                    title = "关于信息小agent",
+                    title = androidx.compose.ui.res.stringResource(com.infoagent.R.string.app_about,
+                        androidx.compose.ui.res.stringResource(com.infoagent.R.string.app_name)),
                     subtitle = "隐私说明与许可证",
                     onClick = { onOpen("about") },
                 )
@@ -170,8 +164,8 @@ fun SettingsHomeScreen(
             item {
                 GroupHeader("不可撤销")
                 SettingRow(
-                    title = "清空本机数据",
-                    subtitle = "消息、备忘、简报和记忆都会删除，不可恢复。",
+                    title = "清理已保存的本机内容",
+                    subtitle = "清理已保存的内容和搜索索引，并阻止清理前的任务写回。",
                     onClick = { confirmClear = true },
                     danger = true,
                 )
@@ -180,6 +174,7 @@ fun SettingsHomeScreen(
                 }
             }
         }
+    }
     }
 
     if (themePicker) {
@@ -210,25 +205,30 @@ fun SettingsHomeScreen(
     if (confirmClear) {
         AlertDialog(
             onDismissRequest = { confirmClear = false },
-            title = { Text("清空本机数据？") },
-            text = { Text("将删除消息、备忘、简报、长期记忆和回收站内容，保留设置和 API Key。此操作不可恢复。") },
+            title = { Text("清理已保存的本机内容？") },
+            text = { Text("将清理目前数据库里的消息、备忘、简报、记忆、回收站和搜索索引。保留设置、API Key 和采集规则。此操作不可恢复。已发出的外部请求、系统已显示的通知和已导出的备份不能撤回。之后的新通知仍按现有规则采集；结构化通知若附带历史，只保留可辨认的清理后新消息。") },
             confirmButton = {
                 LiquidTextButton(onClick = {
                     confirmClear = false
                     scope.launch {
-                        runCatching {
-                            withContextIo { InfoAgentDatabase.get(context).clearAllTables() }
-                        }.onSuccess { message = "已清空本机数据" }
-                            .onFailure { message = "清空失败：${it.message?.take(80)}" }
+                        try {
+                            StoredContentClear.run(InfoAgentDatabase.get(context)) {
+                                com.infoagent.capture.NotifyCaptureService.clearStoredSummary(context)
+                            }
+                            runCatching { com.infoagent.remind.BriefingScheduler.wake(context.applicationContext) }
+                            message = "已清理本机内容和索引，清理前的整理结果不会写回"
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            message = "未能清理数据库，本次更改已回滚。"
+                        }
                     }
-                }) { Text("永久清空", color = MaterialTheme.colorScheme.error) }
+                }) { Text("确认清理", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = { LiquidTextButton(onClick = { confirmClear = false }) { Text("取消") } },
         )
     }
 }
-
-private suspend fun withContextIo(block: () -> Unit) = kotlinx.coroutines.withContext(Dispatchers.IO) { block() }
 
 private fun cloudStatus(cloud: CloudSettings): String = when (cloud.storedUpdateStatus()) {
     com.infoagent.data.settings.StoredUpdateStatus.AVAILABLE ->

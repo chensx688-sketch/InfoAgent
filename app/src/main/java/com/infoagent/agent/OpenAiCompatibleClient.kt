@@ -58,6 +58,9 @@ class OpenAiCompatibleClient(
                 .callTimeout(120, TimeUnit.SECONDS)
                 .connectTimeout(30, TimeUnit.SECONDS)
                 .readTimeout(60, TimeUnit.SECONDS)
+                // A provider redirect is not permission to resend personal prompt data to another address.
+                .followRedirects(false)
+                .followSslRedirects(false)
                 .writeTimeout(30, TimeUnit.SECONDS)
                 .build()
         }
@@ -67,6 +70,10 @@ class OpenAiCompatibleClient(
             SHARED_HTTP.newBuilder().retryOnConnectionFailure(false)
                 .followRedirects(false).followSslRedirects(false).build()
         }
+
+        /** No opaque POST replay inside OkHttp for background notification content. */
+        internal fun forAutoMemoRequests(): OpenAiCompatibleClient =
+            OpenAiCompatibleClient(scheduledHttp, transportRetry = false)
 
         internal fun forScheduledRequests(beforeRequest: suspend () -> Unit): OpenAiCompatibleClient =
             OpenAiCompatibleClient(scheduledHttp, transportRetry = false, beforeRequest = beforeRequest)
@@ -209,6 +216,8 @@ class OpenAiCompatibleClient(
 
     private suspend fun executeOnce(config: ApiConfig, body: String): ChatResult {
         beforeRequest()
+        ModelWireGuard.ensureIfScoped()
+        com.infoagent.data.db.StoredContentEpoch.ensureIfScoped()
         val call = http.newCall(buildRequest(config, body))
         return call.readResponse { r ->
             if (!r.isSuccessful) {
@@ -235,6 +244,8 @@ class OpenAiCompatibleClient(
     private suspend fun stream(config: ApiConfig, messages: List<ChatMessage>, onDelta: (String) -> Unit): ChatResult {
         val body = requestBody(config, messages, stream = true)
         beforeRequest()
+        ModelWireGuard.ensureIfScoped()
+        com.infoagent.data.db.StoredContentEpoch.ensureIfScoped()
         val call = http.newCall(buildRequest(config, body))
         return call.readResponse { r ->
             if (!r.isSuccessful) throw ApiHttpException(r.code, "HTTP ${r.code}")

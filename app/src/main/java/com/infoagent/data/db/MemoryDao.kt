@@ -59,6 +59,9 @@ interface MemoryDao {
     @Query("SELECT * FROM memory_fact WHERE id = :id LIMIT 1")
     suspend fun factById(id: Long): MemoryFactEntity?
 
+    @Query("DELETE FROM memory_fact WHERE id = :id")
+    suspend fun permanentlyDeleteFact(id: Long): Int
+
     /** 全量（含失效），测试与导出用 */
     @Query("SELECT * FROM memory_fact ORDER BY id")
     suspend fun allFacts(): List<MemoryFactEntity>

@@ -10,11 +10,12 @@ object BriefingPrefs {
 
     private const val FILE = "brief_times"
     private const val KEY_PREFIX = "time_"
+    private const val KEY_ENABLED = "scheduled_enabled"
     private const val KEY_REVISION = "revision"
     private const val LEGACY_REVISION = "00000000-0000-0000-0000-000000000000"
     private val lock = Any()
 
-    internal data class Snapshot(val revision: String, val slots: List<BriefingScheduler.Slot>)
+    internal data class Snapshot(val revision: String, val slots: List<BriefingScheduler.Slot>, val enabled: Boolean)
 
     data class Time(val hour: Int, val minute: Int) {
         fun text(): String = "%02d:%02d".format(hour, minute)
@@ -47,7 +48,25 @@ object BriefingPrefs {
                 }
                 BriefingScheduler.Slot(window, t.hour, t.minute, label)
             }),
+            values[KEY_ENABLED] as? Boolean ?: true,
         )
+    }
+
+    fun scheduledEnabled(context: Context): Boolean = snapshot(context).enabled
+
+    /** A durable generation change fences old queued, claimed and retrying work. */
+    internal fun saveScheduledEnabled(context: Context, enabled: Boolean): Boolean = synchronized(lock) {
+        val prefs = prefs(context)
+        val before = prefs.all
+        if ((before[KEY_ENABLED] as? Boolean ?: true) == enabled) return@synchronized true
+        val saved = prefs.edit().putBoolean(KEY_ENABLED, enabled)
+            .putString(KEY_REVISION, java.util.UUID.randomUUID().toString()).commit()
+        if (saved) return@synchronized true
+        val rollback = prefs.edit()
+        (before[KEY_ENABLED] as? Boolean)?.let { rollback.putBoolean(KEY_ENABLED, it) } ?: rollback.remove(KEY_ENABLED)
+        (before[KEY_REVISION] as? String)?.let { rollback.putString(KEY_REVISION, it) } ?: rollback.remove(KEY_REVISION)
+        rollback.commit()
+        false
     }
 
     /** null means saved (or unchanged). Do not advance the revision when the times are equal. */

@@ -60,12 +60,19 @@ class ExactMemoDestinationTest {
 
     @Test fun sameNumberProducesDistinctPendingIntentTargets() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val shared = InfoAgentDatabase.get(context)
-        val factory = NotificationFactory(context, shared.scheduleDao())
-        val reminder = factory.buildReminder(42L, "合成提醒", "09:20").second.build().contentIntent
-        val memo = factory.buildAutoMemo(42L, 1, "合成来源").second.build().contentIntent
-        assertNotEquals(reminder, memo)
-        assertEquals("reminder", shadowOf(reminder).savedIntent.getStringExtra("memo_target"))
-        assertEquals("item", shadowOf(memo).savedIntent.getStringExtra("memo_target"))
+        val file = "exact-notification-targets.db"
+        context.deleteDatabase(file)
+        val db = InfoAgentDatabase.build(context, file)
+        try {
+            val factory = NotificationFactory(context, db)
+            val reminder = factory.buildReminder(42L, "合成提醒", "09:20").second.build().contentIntent
+            val memo = factory.buildAutoMemo(42L, 1, "合成来源").second.build().contentIntent
+            assertNotEquals(reminder, memo)
+            assertEquals("reminder", shadowOf(reminder).savedIntent.getStringExtra("memo_target"))
+            assertEquals("item", shadowOf(memo).savedIntent.getStringExtra("memo_target"))
+        } finally {
+            db.close()
+            context.deleteDatabase(file)
+        }
     }
 }

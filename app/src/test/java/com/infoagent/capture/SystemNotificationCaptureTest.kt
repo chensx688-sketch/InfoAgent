@@ -32,6 +32,13 @@ import org.robolectric.annotation.SQLiteMode
 @Config(sdk = [34], application = Application::class)
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class SystemNotificationCaptureTest {
+    @org.junit.Before
+    fun resetTestDatabase() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        InfoAgentDatabase.resetSingletonForTest()
+        app.deleteDatabase("info_agent.db")
+    }
+
     @Test fun frameworkNotificationRoutesIntoRoomWithExactSenderTimesAndMuteDedup() {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val controller = Robolectric.buildService(NotifyCaptureService::class.java).create()

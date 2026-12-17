@@ -1,12 +1,13 @@
 package com.infoagent.agent
 
-import androidx.room.withTransaction
 import com.infoagent.capture.Attention
 import com.infoagent.capture.NotificationRelevance
 import kotlinx.coroutines.flow.first
 import com.infoagent.agent.model.Brief
 import com.infoagent.data.db.AgentRunEntity
 import com.infoagent.data.db.InfoAgentDatabase
+import com.infoagent.data.db.StoredContentEpoch
+import com.infoagent.data.db.ContentDispatchBoundary
 import com.infoagent.data.db.WechatMessageEntity
 import com.infoagent.data.util.DayBoundary
 import com.infoagent.data.util.DedupKeys
@@ -23,6 +24,7 @@ data class BriefStats(
     val tokensIn: Long = 0,
     val tokensOut: Long = 0,
     val droppedNoise: Int = 0,
+    val deferredMessages: Int = 0,
 )
 
 /** 一次简报结果（含缓存/降级元信息，UI 直接消费） */
@@ -97,6 +99,8 @@ class BriefingPipeline(
         val materialCount: Int,
         val windowStart: Long,
         val windowEnd: Long,
+        val unpickedEligible: List<WechatMessageEntity> = emptyList(),
+        val eligibleIds: Set<Long> = emptySet(),
     )
 
     suspend fun generate(
@@ -104,6 +108,14 @@ class BriefingPipeline(
         manual: Boolean = false,
         force: Boolean = false,
         onDelta: ((String) -> Unit)? = null,
+    ): BriefRun = try {
+        StoredContentEpoch.scoped(db) { generateInGeneration(window, manual, force, onDelta) }
+    } catch (_: StoredContentEpoch.Changed) {
+        BriefRun(null, 0, error = "本机内容已清理", permanent = true)
+    }
+
+    private suspend fun generateInGeneration(
+        window: String, manual: Boolean, force: Boolean, onDelta: ((String) -> Unit)?,
     ): BriefRun = withContext(Dispatchers.Default) {
         val now = clock()
         val bizDate = dateProvider()
@@ -185,10 +197,14 @@ class BriefingPipeline(
 
         val result = try {
             val started = clock()
-            client.complete(config, prompt, onDelta).also { r ->
+            StoredContentEpoch.ensure(db)
+            val receipt = ContentDispatchBoundary.receipt()
+            client.complete(config, prompt, onDelta?.let { consumer ->
+                { delta -> if (ContentDispatchBoundary.receipt() === receipt) consumer(delta) }
+            }).also { r ->
                 // R5：此前 agent_trace 只有导出导入读写，补上真实调用审计（成本/延迟/模型）
                 runCatching {
-                    db.agentDao().insertTrace(
+                    StoredContentEpoch.write(db) { db.agentDao().insertTrace(
                         com.infoagent.data.db.AgentTraceEntity(
                             callId = java.util.UUID.randomUUID().toString(),
                             useCase = useCase,
@@ -201,7 +217,7 @@ class BriefingPipeline(
                             parseResult = "ok",
                             createdAt = clock(),
                         ),
-                    )
+                    ) }
                 }
             }
         } catch (e: IOException) {
@@ -212,7 +228,7 @@ class BriefingPipeline(
             return@withContext BriefRun(
                 null,
                 fallback?.id ?: 0,
-                error = mapError(e),
+                error = mapError(e, manual = manual),
                 stale = fallback != null,
                 permanent = permanent,
                 stats = baseStats,
@@ -234,7 +250,7 @@ class BriefingPipeline(
         when (val parsed = SafeParser.parseBrief(result.content, window)) {
             is SafeParser.Result.Ok -> {
                 val payload = groundedPayload(result.content, gathered)
-                val runId = db.agentDao().insertRun(
+                val runId = StoredContentEpoch.write(db) { db.agentDao().insertRun(
                     AgentRunEntity(
                         bizDate = bizDate,
                         window = window,
@@ -251,7 +267,7 @@ class BriefingPipeline(
                         createdAt = now,
                         updatedAt = now,
                     ),
-                )
+                ) }
                 BriefRun(
                     groundedBrief(payload, window, parsed.value),
                     runId,
@@ -287,6 +303,19 @@ class BriefingPipeline(
         historicalUpperBoundTs: Long? = null,
         /** Scheduled content can belong to an older day; real model calls still use today's quota. */
         scheduledBizDate: String? = null,
+    ): SliceRun = try {
+        StoredContentEpoch.scoped(db) {
+            generateSliceInGeneration(trigger, force, retryOf, historicalUpperBoundTs, scheduledBizDate)
+        }
+    } catch (_: StoredContentEpoch.Changed) {
+        SliceRun(
+            sliceId = 0, seq = 0, trigger = trigger, fromTs = 0, toTs = 0, brief = null, state = "SKIPPED",
+            newCount = 0, error = "本机内容已清理", permanent = true, stats = BriefStats(0, 0, 0, 0, 0, 0),
+        )
+    }
+
+    private suspend fun generateSliceInGeneration(
+        trigger: String, force: Boolean, retryOf: Long?, historicalUpperBoundTs: Long?, scheduledBizDate: String?,
     ): SliceRun = withContext(Dispatchers.Default) {
         val original = retryOf?.let { db.briefSliceDao().byId(it) }
         if (retryOf != null && original == null) {
@@ -334,6 +363,7 @@ class BriefingPipeline(
             emptyList()
         }
         val newMaxId = fresh.maxOfOrNull { it.id } ?: coveredMaxId
+        val overflow = BriefOverflowStore(db)
 
         suspend fun record(
             state: String,
@@ -352,6 +382,9 @@ class BriefingPipeline(
             covered: Long = if (state == "OK") newMaxId else coveredMaxId,
             /** 本次用到的外部事实（换行分隔），存进 context_json 供 UI 展示「参考了什么」 */
             context: String = "",
+            deferred: List<WechatMessageEntity> = emptyList(),
+            blockedOverflow: List<Long> = emptyList(),
+            overflowOffer: String? = null,
         ): SliceRun {
             val seq: Int
             val id: Long
@@ -359,7 +392,7 @@ class BriefingPipeline(
                 // P0-1：原地更新，不新增行；seq/区间保持不变
                 seq = original?.seq ?: 0
                 id = retryOf
-                val updated = db.briefSliceDao().updateResult(
+                val updated = StoredContentEpoch.write(db) { db.briefSliceDao().updateResult(
                     id = retryOf,
                     payload = payload,
                     newCount = newCount,
@@ -371,11 +404,14 @@ class BriefingPipeline(
                     coveredMaxId = covered,
                     context = context,
                     createdAt = now,
-                )
+                ) }
                 if (updated <= 0) error("保存失败：片段 $retryOf 更新未生效")
             } else {
                 // P0-2：seq 与插入放在同一个写事务里，且用 MAX(seq)+1；异常不再吞成 0
-                val inserted = db.withTransaction {
+                val inserted = StoredContentEpoch.write(db) {
+                    if (state == "OK" || (state == "SKIPPED" && blockedOverflow.isNotEmpty())) {
+                        overflow.record(deferred, blockedOverflow, overflowOffer, now)
+                    }
                     val next = db.briefSliceDao().maxSeq(bizDate) + 1
                     val rowId = db.briefSliceDao().insert(
                         com.infoagent.data.db.BriefSliceEntity(
@@ -415,6 +451,7 @@ class BriefingPipeline(
                 permanent = permanent,
                 stats = BriefStats(
                     materialCount = materialCount,
+                    deferredMessages = deferred.size,
                     windowStart = from,
                     windowEnd = to,
                     estInputTokens = 0,
@@ -434,7 +471,9 @@ class BriefingPipeline(
         val config = configProvider()
             ?: return@withContext record("SKIPPED", null, null, 0, 0, 0, "还没有配置 API（设置里填写接口地址与 Key）", true, 0)
 
+        val batch: BriefOverflowStore.Input
         val gathered = try {
+            batch = overflow.load(fresh, now, to, includeOverflow = retryOf == null)
             gather(
                 window = trigger,
                 bizDate = bizDate,
@@ -442,32 +481,47 @@ class BriefingPipeline(
                 config = config,
                 bounds = bounds,
                 rangeOverride = longArrayOf(from, to),
-                messagesOverride = fresh,
+                messagesOverride = (batch.fresh + batch.deferred).distinctBy { it.id },
+                priorDeferred = batch.deferred.map { it.id }.toSet(),
             )
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
             return@withContext record("FAILED", null, null, 0, 0, 0, "读取素材失败：${e.message?.take(80)}", false, 0)
         }
+        val overflowBlocked = batch.unusable + batch.deferred.map { it.id }.filterNot(gathered.eligibleIds::contains)
+        // Report only evaluated candidates. An empty prompt is not proof of no captured messages.
+        val storedCandidates = batch.fresh.size + batch.deferred.size
+        val withheldCount = overflowBlocked.distinct().size
+        val withheld = if (withheldCount == 0) "" else "；有 ${withheldCount} 条暂存消息不再符合发送条件"
+        val mutedNote = if (gathered.mutedSkipped == 0) "" else
+            "；其中 ${gathered.mutedSkipped} 条属于你设为不采集的会话"
+        val filtered = if (storedCandidates == 0) null else
+            "本段检查了 ${storedCandidates} 条消息，没有符合整理条件的内容$mutedNote$withheld"
         if (scheduledMaterial && gathered.materialCount == 0 && (fresh.isNotEmpty() || gathered.dailyCount + gathered.tempCount + gathered.stageCount > 0)) {
             return@withContext record("SKIPPED", null, null, 0, 0, 0,
-                if (fresh.isEmpty()) "没有新消息，保留待办供今日页查看" else "本段收到 ${fresh.size} 条，没有筛出需要处理或关注的消息", true, 0, covered = newMaxId)
+                filtered ?: ("没有新消息，保留待办供今日页查看" + withheld),
+                true, 0, covered = newMaxId, blockedOverflow = overflowBlocked)
         }
         if (gathered.input.messages.isEmpty() && gathered.dailyCount == 0 &&
             gathered.tempCount == 0 && gathered.stageCount == 0
         ) {
-            // 跳过原因要能自证：告诉用户是哪一段、今天总共捕到多少、最近一条消息是什么时候
-            val todayCount = runCatching { db.messageDao().countSince(startOfDay(bizDate)) }.getOrDefault(0L)
-            val lastTs = runCatching { db.messageDao().maxTs() }.getOrNull()
-            val since = lastTs?.let { "最近一条 ${clockText(it)}" } ?: "一条都没捕到"
-            val mutedNote = if (gathered.mutedSkipped > 0) {
-                "；另有 ${gathered.mutedSkipped} 条来自你设为「不采集」的会话"
-            } else {
-                ""
+            val reason = filtered ?: run {
+                // This might be a catch-up for yesterday. Neither the rest of the same day nor
+                // a later day may contribute to the count describing the plan's actual cutoff.
+                val day = if (DayBoundary.isValid(bizDate)) DayBoundary.dayRange(bizDate) else null
+                val dayCount = if (day == null) null else try {
+                    val through = minOf(to, day[1] - 1L)
+                    if (through < day[0]) 0 else db.messageDao().countBetween(day[0], through + 1L)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null // No count is more reliable than reporting a failed query as zero.
+                }
+                val daySummary = dayCount?.let { "；当天截至本段结束共记录 ${it} 条" }.orEmpty()
+                "这一段没有新消息（$rangeText$daySummary）$withheld"
             }
             return@withContext record(
-                "SKIPPED", null, null, 0, 0, 0,
-                "这一段没有新消息（$rangeText 内 0 条；今日共 $todayCount 条，$since$mutedNote）",
-                true, 0,
+                "SKIPPED", null, null, 0, 0, 0, reason, true, 0, blockedOverflow = overflowBlocked,
             )
         }
         val useCase = if (trigger == "MANUAL") BudgetGuard.USE_MANUAL else BudgetGuard.USE_BRIEF
@@ -478,6 +532,9 @@ class BriefingPipeline(
             )
         }
 
+        val picked = gathered.input.messages.mapTo(hashSetOf()) { it.id }
+        val carried = batch.deferred.filter { it.id in picked }
+        val overflowOffer = if (carried.isEmpty()) null else java.util.UUID.randomUUID().toString()
         val prevSummary = try {
             priorDigest(prev)
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -489,7 +546,7 @@ class BriefingPipeline(
 
         // 外部信息：用用户自己的天气/搜索 key 查「今天要做的这件事」相关的实时事实。
         // 查不到就返回空，prompt 里不会出现【外部信息】——绝不假装联网。
-        val external = enricher?.let { e ->
+        val external = (if (carried.isEmpty()) enricher else null)?.let { e ->
             runCatching { e.enrich(client, config, gathered.wechatLines, bizDate) }.getOrNull()
         }
         val externalBlock = external?.toPromptBlock().orEmpty()
@@ -516,11 +573,27 @@ class BriefingPipeline(
             ),
         )
 
+        if (overflowOffer != null) {
+            if (configProvider() != config) return@withContext record(
+                "SKIPPED", null, null, 0, 0, 0, "模型设置已变更，本次未发送暂存消息", true, 0,
+            )
+            val started = StoredContentEpoch.write(db) { overflow.beginOffer(carried, overflowOffer) { messages ->
+                val scope = materialScope()
+                messages.all { message ->
+                    message.ts <= to && message.peerId !in scope.muted && message.peerId !in scope.ignored &&
+                        scope.evaluate(message).scheduledEligible && Attention.canSummarize(message)
+                }
+            } }
+            if (!started) return@withContext record(
+                "SKIPPED", null, null, 0, 0, 0, "有暂存消息的来源或权限发生变化，本次未发送", true, 0,
+            )
+        }
         val result = try {
             val started = clock()
+            StoredContentEpoch.ensure(db)
             client.complete(config, prompt).also { r ->
                 runCatching {
-                    db.agentDao().insertTrace(
+                    StoredContentEpoch.write(db) { db.agentDao().insertTrace(
                         com.infoagent.data.db.AgentTraceEntity(
                             callId = java.util.UUID.randomUUID().toString(),
                             useCase = useCase,
@@ -533,7 +606,7 @@ class BriefingPipeline(
                             parseResult = "ok",
                             createdAt = clock(),
                         ),
-                    )
+                    ) }
                 }
             }
         } catch (e: IOException) {
@@ -542,7 +615,7 @@ class BriefingPipeline(
                 msg.contains("素材过长") || msg.contains("上下文")
             return@withContext record(
                 if (permanent) "SKIPPED" else "FAILED", null, null, 0, 0, 0,
-                mapError(e), permanent, gathered.materialCount,
+                mapError(e, manual = trigger == "MANUAL"), permanent, gathered.materialCount,
             )
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
@@ -560,12 +633,13 @@ class BriefingPipeline(
         var parsed = SafeParser.parseBriefLenient(final.content, trigger)
         var retried = false
         val retryMaxTokens = (config.maxTokens.toLong() * 2).coerceAtMost(8192L).toInt()
-        if (final.finishReason == "length" && retryMaxTokens > config.maxTokens &&
+        if (overflowOffer == null && final.finishReason == "length" && retryMaxTokens > config.maxTokens &&
             budget.canSpend(useCase, manual = trigger == "MANUAL")
         ) {
             val bigger = config.copy(maxTokens = retryMaxTokens, temperature = 0.2)
             retried = true
             val second = try {
+                StoredContentEpoch.ensure(db)
                 client.complete(bigger, prompt)
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
@@ -592,6 +666,12 @@ class BriefingPipeline(
                     "OK", brief, payload, gathered.input.messages.size,
                     final.tokensIn, final.tokensOut, null, false, gathered.materialCount,
                     context = external?.lines?.joinToString("\n").orEmpty(),
+                    deferred = if (retryOf == null) {
+                        val freshIds = batch.fresh.mapTo(hashSetOf()) { it.id }
+                        gathered.unpickedEligible.filter { it.id in freshIds }
+                    } else emptyList(),
+                    blockedOverflow = overflowBlocked,
+                    overflowOffer = overflowOffer,
                 )
             }
             is SafeParser.Result.Failed -> record(
@@ -725,11 +805,12 @@ class BriefingPipeline(
     private fun costEstimate(tokensIn: Long, tokensOut: Long): Double =
         tokensIn / 1000.0 * 0.0005 + tokensOut / 1000.0 * 0.002
 
-    private fun mapError(e: IOException): String {
+    private fun mapError(e: IOException, manual: Boolean): String {
         val msg = e.message.orEmpty()
         return when {
             msg.contains("401") || msg.contains("403") -> "API Key 无效，请到设置检查"
-            msg.contains("429") -> "请求过于频繁，稍后自动重试"
+            msg.contains("429") -> if (manual) "请求过于频繁，请稍后再点「立即整理」"
+                else "请求过于频繁，稍后自动重试"
             msg.contains("HTTP 5") -> "服务暂时不可用，已保留上一次简报"
             else -> "网络异常：${msg.take(120)}"
         }
@@ -737,21 +818,24 @@ class BriefingPipeline(
 
     private class MaterialScope(
         val muted: Set<String>, val ignored: Set<String>, val focus: Set<String>,
-        val priority: Set<String>, val groups: Map<String, Boolean>,
+        val priority: Set<String>, val groups: Map<String, Boolean>, val ambiguous: Set<String>,
     ) {
         fun evaluate(message: WechatMessageEntity) =
-            NotificationRelevance.evaluate(message, group = groups[message.peerId] ?: true)
+            if (message.peerId in ambiguous) NotificationRelevance.Kind.LOCAL_ONLY
+            else NotificationRelevance.evaluate(message, group = groups[message.peerId] ?: true)
     }
 
     private suspend fun materialScope(): MaterialScope {
         val dao = db.messageDao()
         val conversations = dao.observeConversations().first()
+        val ambiguous = dao.ambiguousNotificationPeers().toSet()
         return MaterialScope(
             muted = conversations.filter { it.muted == 1L }.mapTo(hashSetOf()) { it.peerId },
             ignored = dao.ignoredPeerIds().toSet(),
-            focus = dao.focusPeers().toSet(),
-            priority = conversations.filter { it.priority == 1L }.mapTo(hashSetOf()) { it.peerId },
+            focus = dao.focusPeers().toSet() - ambiguous,
+            priority = conversations.filter { it.priority == 1L && it.peerId !in ambiguous }.mapTo(hashSetOf()) { it.peerId },
             groups = conversations.associate { it.peerId to (it.isGroup == 1L) },
+            ambiguous = ambiguous,
         )
     }
 
@@ -803,6 +887,7 @@ class BriefingPipeline(
         rangeOverride: LongArray? = null,
         /** v4：增量片段直接给「新消息列表」（按 id 取），不再靠时间窗筛 */
         messagesOverride: List<WechatMessageEntity>? = null,
+        priorDeferred: Set<Long> = emptySet(),
     ): Gathered {
         val range = rangeOverride ?: windowRange(window, bizDate, now, bounds)
         val raw = messagesOverride ?: db.messageDao().messagesBetween(range[0], range[1])
@@ -816,7 +901,9 @@ class BriefingPipeline(
         val selected = permitted.filter { classifications.getValue(it.id).scheduledEligible }
         // Whole-group announcements are factual points, not proof of a personal obligation.
         val prioritySourceIds = classifications.filterValues { it.autoMemoEligible }.keys
-        val lines = promptLines(selected, focus, priority, prioritySourceIds)
+        val lines = promptLines(selected, focus, priority, prioritySourceIds, priorDeferred)
+        val locallyEligible = selected.filter(Attention::canSummarize)
+        val pickedIds = lines.picked.mapTo(hashSetOf()) { it.id }
         val refs = lines.picked.map {
             BriefingMessageRef(
                 id = it.id,
@@ -883,6 +970,8 @@ class BriefingPipeline(
             materialCount = lines.count,
             windowStart = all.minOfOrNull { it.ts } ?: range[0],
             windowEnd = all.maxOfOrNull { it.ts } ?: range[1],
+            unpickedEligible = locallyEligible.filterNot { it.id in pickedIds },
+            eligibleIds = locallyEligible.mapTo(hashSetOf()) { it.id },
         )
     }
 
@@ -899,11 +988,14 @@ class BriefingPipeline(
         focus: Set<String>,
         priority: Set<String> = emptySet(),
         priorityIds: Set<Long> = emptySet(),
+        priorDeferred: Set<Long> = emptySet(),
     ): PickedLines {
         val filtered = messages.filter(Attention::canSummarize)
         val candidates = filtered.sortedWith(
-            compareByDescending<WechatMessageEntity> { it.id in priorityIds }
-                .thenByDescending { it.flagged != 0L }
+            compareByDescending<WechatMessageEntity> { it.id in priorDeferred }
+                .thenBy { if (it.id in priorDeferred) it.id else 0L }
+                .thenByDescending { it.id in priorityIds }
+                .thenByDescending { (it.flagged and 1L) != 0L }
                 .thenByDescending { it.peerId in focus }
                 .thenByDescending { it.peerId in priority }
                 .thenBy { Attention.classify(it).ordinal }
@@ -911,9 +1003,10 @@ class BriefingPipeline(
                 .thenByDescending { it.ts },
         )
         fun formatLine(m: WechatMessageEntity): String {
-            val sender = m.sender.ifEmpty { m.peerName }
+            fun safeName(name: String) = name.replace(Regex("[\\n\\r|{}]"), " ").take(96)
+            val sender = safeName(m.sender.ifEmpty { m.peerName })
             val use = if (m.id in priorityIds) "有用户相关依据" else "仅供上下文"
-            return "[#${m.id}] {conv=${m.peerName}|sender=$sender|time=${clockText(m.ts)}|app=${m.appSource}|use=$use} " +
+            return "[#${m.id}] {conv=${safeName(m.peerName)}|sender=$sender|time=${clockText(m.ts)}|app=${m.appSource}|use=$use} " +
                 m.content.replace("\n", " ").take(140)
         }
         val perConv = mutableMapOf<String, Int>()
@@ -923,7 +1016,7 @@ class BriefingPipeline(
             val used = perConv[m.appSource + ":" + m.peerId] ?: 0
             if (used >= 6) continue
             val line = formatLine(m)
-            if (chars + line.length > 12_000) break
+            if (chars + line.length + 1 > 12_000) continue
             perConv[m.appSource + ":" + m.peerId] = used + 1
             picked += m
             chars += line.length + 1

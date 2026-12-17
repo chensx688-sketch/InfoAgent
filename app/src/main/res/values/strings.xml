@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">信息小agent</string>
+    <string name="app_name">for you</string>
+    <string name="app_update_title">%1$s 有新版本 %2$s</string>
+    <string name="app_about">关于 %1$s</string>
     <string name="nav_messages">消息</string>
     <string name="nav_memos">备忘</string>
     <string name="nav_agent">Agent</string>

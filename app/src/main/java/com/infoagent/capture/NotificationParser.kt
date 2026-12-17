@@ -10,6 +10,7 @@ data class RawMessage(
     val text: String,
     val time: Long,
     val isSelf: Boolean = false,
+    val hasReportedTime: Boolean = true,
 )
 
 /** 通知的原始快照（由 NotificationListenerService 组装，便于纯逻辑测试） */
@@ -32,6 +33,7 @@ data class RawNotification(
     val isGroupConversation: Boolean = false,
     /** A platform MessagingStyle can explicitly declare a named conversation non-group. */
     val explicitGroupConversation: Boolean? = null,
+    val hasStructuredPayload: Boolean = false,
 )
 
 sealed interface ParseOutcome {

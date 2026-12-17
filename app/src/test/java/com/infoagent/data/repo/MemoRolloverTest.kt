@@ -41,6 +41,34 @@ class MemoRolloverTest {
     }
 
     @Test
+    fun archiveBrowserListsDistinctStoredDaysAndDoesNotMixLiveMemoState() = runBlocking {
+        val name = "memo-history-browser.db"
+        db = InfoAgentDatabase.build(context, name)
+        val repo = MemoRepository(db)
+        suspend fun add(day: String, text: String, done: Long) = db.memoDao().insert(MemoItemEntity(
+            kind = "DAILY", text = text, cycleDate = day, done = done, sortOrder = 0L,
+            createdAt = 1L, updatedAt = 1L,
+        ))
+        assertTrue(db.memoDao().observeArchiveDates().first().isEmpty())
+        val archivedDone = add(day1, "完成历史", 1L)
+        add(day1, "未完成历史", 0L)
+        add(day2, "另一天", 1L)
+        val today = "2026-11-06"
+        val notArchived = add(today, "今日仍在", 1L)
+        assertEquals(3, repo.archiveBefore(today))
+        db.close()
+        db = InfoAgentDatabase.build(context, name)
+        val dao = db.memoDao()
+        assertEquals(listOf(day2, day1), dao.observeArchiveDates().first())
+        val snapshot = dao.observeArchive(day1).first()
+        assertEquals(mapOf("完成历史" to 1L, "未完成历史" to 0L), snapshot.associate { it.text to it.done })
+        assertEquals(listOf("另一天"), dao.observeArchive(day2).first().map { it.text })
+        assertTrue(dao.observeArchive(today).first().isEmpty())
+        assertEquals(0L, dao.byId(archivedDone)?.done)
+        assertEquals(1L, dao.byId(notArchived)?.done)
+    }
+
+    @Test
     fun reorderUsesVisibleCohortAndPersistsWithoutCrossingCategoryOrDay() = runBlocking {
         val name = "memo-reorder-cohort.db"
         db = InfoAgentDatabase.build(context, name)
@@ -250,7 +278,7 @@ class MemoRolloverTest {
         assertTrue(repo.archiveOf(ancient).none { it.memoId == oldElapsed || it.memoId == oldUndated })
         val tomorrow = DayBoundary.dayRange(today)[1] + 1
         val agendaIds = dao.agenda(today, tomorrow).first().map { it.id }.toSet()
-        assertTrue(setOf(oldUndated, recentUndated).all { it in agendaIds })
+        assertTrue(recentUndated in agendaIds && oldUndated !in agendaIds)
         assertTrue(dao.missingReminders(DayBoundary.dayRange(today)[0]).none { it == oldUndated || it == recentUndated })
         repo.toggleDone(beforeMidnight, true)
         repo.toggleDone(recentUndated, true)

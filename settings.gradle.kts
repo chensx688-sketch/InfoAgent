@@ -34,5 +34,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "InfoAgent"
+rootProject.name = "for you"
 include(":app")

@@ -29,8 +29,15 @@ class AgentWindowSwitchTest {
     private val app: Application get() = ApplicationProvider.getApplicationContext()
     private var db: InfoAgentDatabase? = null
 
+    @org.junit.Before
+    fun resetTestDatabase() {
+        InfoAgentDatabase.resetSingletonForTest()
+        app.deleteDatabase("info_agent.db")
+    }
+
     @After
     fun tearDown() {
+        InfoAgentDatabase.resetSingletonForTest()
         db?.close()
         app.getDatabasePath("window-switch.db").delete()
     }

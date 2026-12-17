@@ -251,13 +251,20 @@ internal fun CloudSettingsSection(context: android.content.Context) {
             LiquidButton(
                 enabled = !busy,
                 onClick = {
-                    when (val r = updater.install(file)) {
-                        InstallResult.Started -> hint = "已拉起系统安装器，请确认安装"
-                        InstallResult.NeedPermission -> {
-                            hint = "需要允许「安装未知应用」，已打开设置；授权后回来再点安装"
-                            updater.openInstallPermissionSettings()
+                    scope.launch {
+                        busy = true
+                        try {
+                            when (val r = updater.install(file, info)) {
+                                InstallResult.Started -> hint = "已拉起系统安装器，请确认安装"
+                                InstallResult.NeedPermission -> {
+                                    hint = "需要允许「安装未知应用」，已打开设置；授权后回来再点安装"
+                                    updater.openInstallPermissionSettings()
+                                }
+                                is InstallResult.Failed -> hint = r.reason
+                            }
+                        } finally {
+                            busy = false
                         }
-                        is InstallResult.Failed -> hint = r.reason
                     }
                 },
                 modifier = Modifier.padding(top = 8.dp),
@@ -268,32 +275,35 @@ internal fun CloudSettingsSection(context: android.content.Context) {
             onClick = {
                 scope.launch {
                     busy = true
-                    progress = 0
-                    hint = "正在下载 ${info.versionName}…（直连失败会自动换镜像）"
-                    val file = withContext(Dispatchers.IO) {
-                        ApkUpdater(context.applicationContext, token = settings.savedUpdateRequest().second).download(info) { progress = it }
-                    }
-                    busy = false
-                    file.fold(
-                        onSuccess = { done ->
-                            hint = if (done.mirrored) "已通过镜像下载并校验通过" else "下载完成，校验通过"
-                            pending = done.file
-                            when (val r = updater.install(done.file)) {
-                                InstallResult.Started -> hint += "，已拉起系统安装器"
-                                InstallResult.NeedPermission -> {
-                                    hint += "；需要允许「安装未知应用」，已打开设置"
-                                    updater.openInstallPermissionSettings()
+                    try {
+                        progress = 0
+                        hint = "正在下载 ${info.versionName}…（直连失败会自动换镜像）"
+                        val file = withContext(Dispatchers.IO) {
+                            ApkUpdater(context.applicationContext, token = settings.savedUpdateRequest().second).download(info) { progress = it }
+                        }
+                        file.fold(
+                            onSuccess = { done ->
+                                hint = if (done.mirrored) "已通过镜像下载并校验通过" else "下载完成，校验通过"
+                                pending = done.file
+                                when (val r = updater.install(done.file, info)) {
+                                    InstallResult.Started -> hint += "，已拉起系统安装器"
+                                    InstallResult.NeedPermission -> {
+                                        hint += "；需要允许「安装未知应用」，已打开设置"
+                                        updater.openInstallPermissionSettings()
+                                    }
+                                    is InstallResult.Failed -> hint = r.reason
                                 }
-                                is InstallResult.Failed -> hint = r.reason
-                            }
-                        },
-                        onFailure = { e ->
-                            if (e is SignatureChangedException) {
-                                keyChanged = e.detail
-                            }
-                            hint = e.message?.take(160) ?: "下载失败"
-                        },
-                    )
+                            },
+                            onFailure = { e ->
+                                if (e is SignatureChangedException) {
+                                    keyChanged = e.detail
+                                }
+                                hint = e.message?.take(160) ?: "下载失败"
+                            },
+                        )
+                    } finally {
+                        busy = false
+                    }
                 }
             },
             modifier = Modifier.padding(top = 8.dp),

@@ -35,8 +35,8 @@ class SignatureChangedException(val detail: String) : Exception(detail)
  *
  * 不做静默安装：Android 必须由用户确认，本模块只负责把**正确的包**送到安装器。三道校验：
  * 1. SHA-256 与清单一致；
- * 2. 包名一致且 versionCode 大于当前（防"清单写错导致装成别的应用/降级失败"）；
- * 3. 签名证书与**已安装应用**一致（升级安装的硬性要求）。
+ * 2. 包名与本机一致，版本号精确匹配清单且高于当前已安装版本；
+ * 3. 当前签名证书集合与**已安装应用**完全相同，身份无法读取时不交给安装器。
  *
  * 第 3 条以「当前已安装应用的签名」为准，而不是写死某个哈希：换机器、自建 keystore 的
  * fork 也能正常升级；写死哈希只会在换签名那天变成"怎么都装不上"。
@@ -50,10 +50,6 @@ class ApkUpdater(
 ) {
 
     companion object {
-        /** 官方发布证书 SHA-256；只在读不到当前安装签名时兜底 */
-        const val EXPECTED_CERT_SHA256 =
-            "a24eaec36e6c5a13b46404c32da93530a1e8bbcfe3b01650f94e03ff9e00de31"
-
         private const val DIR = "updates"
 
         /** 下载客户端：连接 10s / 读 30s / 整次 15 分钟；清单检查仍用短超时 */
@@ -68,8 +64,9 @@ class ApkUpdater(
     }
 
     /** 已下好且校验通过的包（切走页面/重启后能直接点安装，不用重下） */
-    fun pendingFile(info: UpdateInfo): File? = fileFor(context, info)
-        .takeIf { it.isFile && it.length() > 0 && verifySha(it, info.sha256) }
+    suspend fun pendingFile(info: UpdateInfo): File? = withContext(Dispatchers.IO) {
+        fileFor(context, info).takeIf { validationIssue(it, info) == null }
+    }
 
     /**
      * 按 [UpdateInfo.apkUrls] 顺序下载：直连被掐就换加速镜像。
@@ -155,30 +152,11 @@ class ApkUpdater(
                 }
             }
         }
-        if (!verifySha(tmp, info.sha256)) {
+        val issue = validationIssue(tmp, info)
+        if (issue != null) {
             tmp.delete()
-            error("APK 校验失败（SHA-256 不一致），已丢弃")
-        }
-        if (!verifySigner(tmp)) {
-            // 先把两边的指纹取出来（删了文件就读不到了）再抛，界面上能直接给人看
-            val installed = installedCertSha256()?.take(12) ?: "读不到"
-            val incoming = certSha256Of(tmp)?.take(12) ?: "读不到"
-            tmp.delete()
-            throw SignatureChangedException(
-                "新版本换了签名证书（已装 $installed… / 新包 $incoming…），系统不允许跨签名覆盖安装。",
-            )
-        }
-        val archive = archiveInfo(tmp) ?: run {
-            tmp.delete()
-            error("APK 无法解析，可能下载不完整")
-        }
-        if (archive.packageName != context.packageName) {
-            tmp.delete()
-            error("包名不一致（${archive.packageName}），拒绝安装")
-        }
-        if (archive.versionCode <= BuildConfig.VERSION_CODE) {
-            tmp.delete()
-            error("清单版本号未高于当前（${archive.versionCode} ≤ ${BuildConfig.VERSION_CODE}），拒绝安装")
+            if (issue == UpdatePackageIssue.SIGNER) throw SignatureChangedException(reason(issue))
+            error(reason(issue))
         }
         if (!tmp.renameTo(target)) error("APK 落盘失败")
         onProgress(100)
@@ -235,71 +213,48 @@ class ApkUpdater(
             expected.lowercase()
     }.getOrDefault(false)
 
-    /** 与「本机已安装应用」的签名比对；读不到时退回官方证书哈希 */
-    fun verifySigner(file: File): Boolean {
-        val expected = installedCertSha256() ?: EXPECTED_CERT_SHA256
-        val actual = certSha256Of(file) ?: return false
-        return actual == expected
+    private fun validationIssue(file: File, info: UpdateInfo): UpdatePackageIssue? {
+        val hashMatches = file.isFile && file.length() > 0 && verifySha(file, info.sha256)
+        if (!hashMatches) return UpdatePackageIssue.HASH
+        val pm = context.packageManager
+        @Suppress("DEPRECATION")
+        val flag = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
+        val installed = runCatching { pm.getPackageInfo(context.packageName, flag).trustedIdentity() }.getOrNull()
+        val incoming = runCatching { pm.getPackageArchiveInfo(file.absolutePath, flag)?.trustedIdentity() }.getOrNull()
+        return updatePackageIssue(context.packageName, info.versionCode, true, installed, incoming)
     }
 
-    private fun installedCertSha256(): String? = runCatching {
-        val pm = context.packageManager
-        @Suppress("DEPRECATION")
-        val info = if (Build.VERSION.SDK_INT >= 28) {
-            pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
-        } else {
-            pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES)
-        }
-        @Suppress("DEPRECATION")
-        val sig = if (Build.VERSION.SDK_INT >= 28) {
-            info.signingInfo?.apkContentsSigners
-        } else {
-            info.signatures
-        }?.firstOrNull()
-        sig?.let { sha256(it.toByteArray()) }
-    }.getOrNull()
+    @Suppress("DEPRECATION")
+    private fun android.content.pm.PackageInfo.trustedIdentity(): UpdatePackageIdentity? {
+        val name = packageName ?: return null
+        val code = if (Build.VERSION.SDK_INT >= 28) longVersionCode else versionCode.toLong()
+        val raw = if (Build.VERSION.SDK_INT >= 28) signingInfo?.apkContentsSigners else signatures
+        return UpdatePackageIdentity(name, code, raw.orEmpty().mapTo(hashSetOf()) {
+            MessageDigest.getInstance("SHA-256").digest(it.toByteArray()).joinToString("") { byte ->
+                (byte.toInt() and 0xff).toString(16).padStart(2, '0')
+            }
+        })
+    }
 
-    private fun certSha256Of(file: File): String? = runCatching {
-        val pm = context.packageManager
-        @Suppress("DEPRECATION")
-        val info = if (Build.VERSION.SDK_INT >= 28) {
-            pm.getPackageArchiveInfo(file.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES)
-        } else {
-            pm.getPackageArchiveInfo(file.absolutePath, PackageManager.GET_SIGNATURES)
-        }
-        @Suppress("DEPRECATION")
-        val sig = if (Build.VERSION.SDK_INT >= 28) {
-            info?.signingInfo?.apkContentsSigners
-        } else {
-            info?.signatures
-        }?.firstOrNull()
-        sig?.let { sha256(it.toByteArray()) }
-    }.getOrNull()
-
-    private fun sha256(bytes: ByteArray): String =
-        MessageDigest.getInstance("SHA-256").digest(bytes)
-            .joinToString("") { (it.toInt() and 0xff).toString(16).padStart(2, '0') }
-
-    private data class Archive(val packageName: String, val versionCode: Long)
-
-    private fun archiveInfo(file: File): Archive? = runCatching {
-        @Suppress("DEPRECATION")
-        val info = context.packageManager.getPackageArchiveInfo(file.absolutePath, 0) ?: return null
-        val name = info.packageName ?: return null
-        val code = if (Build.VERSION.SDK_INT >= 28) {
-            info.longVersionCode
-        } else {
-            @Suppress("DEPRECATION")
-            info.versionCode.toLong()
-        }
-        Archive(name, code)
-    }.getOrNull()
+    private fun reason(issue: UpdatePackageIssue): String = when (issue) {
+        UpdatePackageIssue.HASH -> "APK 校验失败（SHA-256 不一致）"
+        UpdatePackageIssue.UNKNOWN_IDENTITY -> "无法确认本机或更新包的身份，未打开安装器"
+        UpdatePackageIssue.PACKAGE -> "包名与当前应用不一致，拒绝安装"
+        UpdatePackageIssue.VERSION -> "更新包版本与清单不一致，或不高于当前安装版本"
+        UpdatePackageIssue.SIGNER -> "更新包与当前应用的签名不一致，无法覆盖安装"
+    }
 
     /** Android 8+ 需要「允许安装未知应用」 */
     fun canInstall(): Boolean =
         Build.VERSION.SDK_INT < 26 || context.packageManager.canRequestPackageInstalls()
 
-    fun install(file: File): InstallResult {
+    suspend fun install(file: File, info: UpdateInfo): InstallResult {
+        val validFile = withContext(Dispatchers.IO) {
+            runCatching { file.canonicalFile == fileFor(context, info).canonicalFile }.getOrDefault(false)
+        }
+        if (!validFile) return InstallResult.Failed("更新文件不在预期位置")
+        val issue = withContext(Dispatchers.IO) { validationIssue(file, info) }
+        if (issue != null) return InstallResult.Failed(reason(issue))
         if (!canInstall()) return InstallResult.NeedPermission
         return runCatching {
             val uri: Uri = FileProvider.getUriForFile(

@@ -3,7 +3,7 @@ package com.infoagent.agent
 /**
  * 领域层对外的“结果展示”出口。
  *
- * 为什么需要它：自动整理在 agent 里，但“怎么弹通知/灵动岛”属于外层实现。
+ * 为什么需要它：自动整理在 agent 里，但“怎么发 Android 标准通知”属于外层实现。
  * 之前 AutoMemoWorker 直接依赖 Android 通知工厂，形成
  * agent → island 的方向倒置，也让 agent ⇄ remind 互相依赖。
  * 现在 agent 只认这个接口，具体实现由 app 启动时注入（见 InfoAgentApp）。

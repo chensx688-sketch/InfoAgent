@@ -60,6 +60,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -132,9 +133,9 @@ internal fun MessageDetail(
         mutableStateOf(anchorMessageId != null)
     }
     val activeAnchor = anchorMessageId.takeIf { viewingAnchor }
-    val loadedMessages: List<WechatMessageEntity>? by remember(peerId, appSource, origin, activeAnchor) {
-        vm.messages(peerId, appSource, origin, activeAnchor)
-    }.collectAsState(initial = null)
+    val loadedMessages: List<WechatMessageEntity>? by androidx.compose.runtime.key(peerId, appSource, origin, activeAnchor) {
+        remember { vm.messages(peerId, appSource, origin, activeAnchor) }.collectAsState(initial = null)
+    }
     val messages = loadedMessages.orEmpty()
     val mayOpenLatest = origin == "notification" && appSource in setOf("wechat", "qq")
     val color = avatarColor(peerName)
@@ -199,9 +200,15 @@ internal fun MessageDetail(
         val id = hits.getOrNull(cursor) ?: return@LaunchedEffect
         rowIndexOf[id]?.let { listState.animateScrollToItem(it) }
     }
-    val summary = remember(displayMessages) {
+    val paneActive = com.infoagent.ui.nav.LocalWorkspacePaneActive.current
+    val summary = remember(displayMessages, loadedMessages == null, paneActive) {
         val last = displayMessages.maxByOrNull { it.ts }
-        if (last == null) "还没有消息" else "已加载 ${displayMessages.size} 条 · 最近 ${TimeFormat.clock(last.ts)}"
+        when {
+            last != null -> "已加载 ${displayMessages.size} 条 · 最近 ${TimeFormat.clock(last.ts)}"
+            !paneActive -> ""
+            loadedMessages == null -> "正在读取聊天…"
+            else -> "还没有消息"
+        }
     }
     var pointExpanded by remember(point) { mutableStateOf(false) }
 
@@ -397,13 +404,14 @@ internal fun MessageDetail(
                             pos = row.pos,
                             showSender = row.showSender,
                             highlight = localQuery.trim(),
+                            readLocalHint = vm::manualActionRelevance,
                             onLongPress = { haptic.performHapticFeedback(HapticFeedbackType.LongPress) },
                             onCopy = { onCopy(row.message.content); onToast("已复制") },
                             onDelete = { vm.deleteMessage(row.message.id, onToast) },
                             onFlag = { m, flag ->
                                 onFlag(m, flag)
                                 onToast(
-                                    if (m.flagged == flag) "已取消标记"
+                                    if ((m.flagged and flag) != 0L) "已取消标记"
                                     else if (flag == 1L) "已标为重要 ⭐" else "已加进稍后看 📌",
                                 )
                             },
@@ -500,6 +508,7 @@ private fun MessageBubble(
     onCopy: () -> Unit,
     onDelete: () -> Unit,
     onFlag: (WechatMessageEntity, Long) -> Unit = { _, _ -> },
+    readLocalHint: (suspend (Long) -> String?)? = null,
     onTodo: (WechatMessageEntity) -> Unit = {},
 ) {
     // 撤回：整条换成一行动作说明，不留读不清的空泡
@@ -582,7 +591,7 @@ private fun MessageBubble(
                         // 标过的消息在气泡角上留个记号，回头扫一眼就知道哪句是重要的
                         if (message.flagged != 0L) {
                             Text(
-                                if (message.flagged == 1L) "⭐ 重要" else "📌 稍后看",
+                                when (message.flagged) { 1L -> "⭐ 重要"; 2L -> "📌 稍后看"; else -> "⭐ 重要 · 📌 稍后看" },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
                                 modifier = Modifier.padding(top = 2.dp),
@@ -591,6 +600,16 @@ private fun MessageBubble(
                     }
                 }
                 if (menu) {
+                    var localHint by remember(message.id, message.content) { mutableStateOf<String?>(null) }
+                    LaunchedEffect(message.id, message.content) {
+                        localHint = try {
+                            readLocalHint?.invoke(message.id)
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            null
+                        }
+                    }
                     ModalBottomSheet(onDismissRequest = { menu = false }) {
                         // 先给上下文（谁·什么时候），再给动作：长按是为了「对这句话做点什么」，不是改设置
                         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 18.dp)) {
@@ -612,22 +631,30 @@ private fun MessageBubble(
                                     modifier = Modifier.padding(top = 4.dp),
                                 )
                             }
+                            localHint?.let { hint ->
+                                Text(
+                                    hint,
+                                    modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                             Column(Modifier.padding(top = 8.dp, bottom = 24.dp)) {
                                 // 快捷反应排：长按一句话最常见的三个念头，一步到位（不用先想「用哪个功能」）
                                 FlowRow(
                                     Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    ReactionPill("⭐ 重要", active = message.flagged == 1L) {
+                                    ReactionPill("⭐ 重要", active = (message.flagged and 1L) != 0L) {
                                         menu = false
                                         onFlag(message, 1L)
                                     }
-                                    ReactionPill("📌 稍后看", active = message.flagged == 2L) {
+                                    ReactionPill("📌 稍后看", active = (message.flagged and 2L) != 0L) {
                                         menu = false
                                         onFlag(message, 2L)
                                     }
                                 }
-                                SheetAction("整理为备忘", Icons.AutoMirrored.Outlined.List) {
+                                SheetAction("转为待办", Icons.AutoMirrored.Outlined.List) {
                                     menu = false
                                     onTodo(message)
                                 }

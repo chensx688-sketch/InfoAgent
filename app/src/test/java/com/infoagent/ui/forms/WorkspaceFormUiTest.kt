@@ -168,4 +168,31 @@ class WorkspaceFormUiTest {
         second.performClick()
         assertEquals(2, chosen)
     }
+
+    @Test fun weeklyRulesInShortNarrowViewportHaveDistinctAccessibleStopActions() {
+        var stopped = 0
+        val firstRule = "每周一 · 合成样本：需要完整阅读的第一条每周规则"
+        val secondRule = "每周二 · 第二条规则"
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale = 1.5f)) {
+                InfoAgentTheme(darkTheme = true) {
+                    Box(Modifier.width(280.dp).height(176.dp)) {
+                        WorkspaceForm("每周重复", "保存", true, {}, {}) {
+                            com.infoagent.ui.memos.WeeklyRuleRow("每周一", firstRule.substringAfter(" · "), false) { stopped = 1 }
+                            com.infoagent.ui.memos.WeeklyRuleRow("每周二", secondRule.substringAfter(" · "), false) { stopped = 2 }
+                        }
+                    }
+                }
+            }
+        }
+        val title = compose.onNodeWithText(firstRule).performScrollTo()
+        val first = compose.onNodeWithContentDescription("停止重复：$firstRule").performScrollTo()
+            .assertIsDisplayed().assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
+        assertTrue(first.fetchSemanticsNode().boundsInRoot.top >= title.fetchSemanticsNode().boundsInRoot.bottom)
+        first.performClick()
+        assertEquals(1, stopped)
+        compose.onNodeWithContentDescription("停止重复：$secondRule").performScrollTo()
+            .assertIsDisplayed().assertHeightIsAtLeast(48.dp).performClick()
+        assertEquals(2, stopped)
+    }
 }

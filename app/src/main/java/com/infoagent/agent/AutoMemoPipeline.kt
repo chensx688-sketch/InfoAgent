@@ -1,7 +1,7 @@
 package com.infoagent.agent
 
-import android.database.sqlite.SQLiteException
 import androidx.room.withTransaction
+import android.database.sqlite.SQLiteException
 import com.infoagent.agent.model.AutoMemoItem
 import com.infoagent.data.db.AgentTraceEntity
 import com.infoagent.data.db.AutoMemoJobEntity
@@ -9,6 +9,7 @@ import com.infoagent.data.db.ConversationEntity
 import com.infoagent.capture.Attention
 import com.infoagent.capture.NotificationRelevance
 import com.infoagent.data.db.InfoAgentDatabase
+import com.infoagent.data.db.StoredContentEpoch
 import com.infoagent.data.db.MemoItemEntity
 import com.infoagent.data.db.MemoSourceEntity
 import com.infoagent.data.db.WechatMessageEntity
@@ -21,6 +22,8 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.IOException
 import java.util.UUID
+
+private class AutoMemoDispatchRevoked(val paused: Boolean = false) : RuntimeException()
 
 /**
  * 自动整理入备忘（FR-06 / §8.2）：
@@ -94,7 +97,13 @@ class AutoMemoPipeline(
     }
 
     // 后台任务和定时简报都从这里进入，选消息、检查额度和提交结果共用一把锁。
-    suspend fun run(batchLimit: Int = MAX_BATCH_SIZE): Outcome {
+    suspend fun run(batchLimit: Int = MAX_BATCH_SIZE): Outcome = try {
+        StoredContentEpoch.scoped(db) { runInGeneration(batchLimit) }
+    } catch (_: StoredContentEpoch.Changed) {
+        Outcome.Skipped("本机内容已清理")
+    }
+
+    private suspend fun runInGeneration(batchLimit: Int): Outcome {
         if (isPaused()) return Outcome.Skipped(AutoMemoPause.Reason)
         if (batchLimit <= 0) return Outcome.Nothing
         return try {
@@ -113,12 +122,16 @@ class AutoMemoPipeline(
         val batch = pendingBatch(batchLimit) ?: return@withContext Outcome.Nothing
         // Re-check ignore after selecting; a request already sent cannot be recalled.
         val ignoredBeforePrompt = db.messageDao().ignoredPeerIds().toSet()
-        val messages = batch.messages.filterNot { it.peerId in ignoredBeforePrompt }
+        val ambiguousBeforePrompt = db.messageDao().ambiguousNotificationPeers().toSet()
+        val messages = batch.messages.filter { msg ->
+            msg.peerId !in ignoredBeforePrompt &&
+                isEligibleOwner(msg, db.messageDao().conversation(msg.peerId), msg.peerId in ambiguousBeforePrompt)
+        }
         if (isPaused()) return@withContext Outcome.Skipped(AutoMemoPause.Reason)
         val batchMaxId = batch.throughId
         val batchFromId = batch.fromId
         if (messages.isEmpty()) {
-            db.agentDao().advanceAutoMemoProgress(batchMaxId)
+            StoredContentEpoch.write(db) { db.agentDao().advanceAutoMemoProgress(batchMaxId) }
             return@withContext Outcome.Nothing
         }
         if (!budget.canSpend(BudgetGuard.USE_AUTO_MEMO)) {
@@ -131,13 +144,13 @@ class AutoMemoPipeline(
         val batchHash = CanonicalHasher.batchHash(refs, config.model)
         val existingJob = db.agentDao().jobByHash(batchHash)
         if (existingJob?.state == "DONE") {
-            db.agentDao().advanceAutoMemoProgress(batchMaxId)
+            StoredContentEpoch.write(db) { db.agentDao().advanceAutoMemoProgress(batchMaxId) }
             return@withContext Outcome.Nothing
         }
         val previousAttempts = existingJob?.resultJson?.let {
             runCatching { JSONObject(it).optInt("attempts", 0) }.getOrDefault(0)
         } ?: 0
-        val jobId = existingJob?.id ?: db.agentDao().insertJob(
+        val jobId = existingJob?.id ?: StoredContentEpoch.write(db) { db.agentDao().insertJob(
             AutoMemoJobEntity(
                 batchHash = batchHash,
                 contractVersion = SafeParser.AUTO_MEMO_CONTRACT,
@@ -147,12 +160,12 @@ class AutoMemoPipeline(
                 createdAt = clock(),
                 updatedAt = clock(),
             ),
-        )
+        ) }
         val attemptNow = previousAttempts + 1
 
         suspend fun fail(reason: String, detail: String): Outcome {
             val payload = JSONObject().put("reason", detail).put("attempts", attemptNow)
-            db.withTransaction {
+            StoredContentEpoch.write(db) {
                 if (attemptNow >= MAX_ATTEMPTS) {
                     payload.put("dead", true).put("maxMsgId", batchMaxId).put("fromMsgId", batchFromId)
                     db.agentDao().advanceAutoMemoProgress(batchMaxId)
@@ -164,6 +177,7 @@ class AutoMemoPipeline(
 
         val zone = DayBoundary.zone
         val requestNow = clock()
+        val requestDate = dateProvider()
         val lines = messages.map { m ->
             // 通知记录时间和粘贴导入时间来源不同，明确标记以免拿导入时刻当发送时间。
             val sent = java.time.Instant.ofEpochMilli(m.ts).atZone(zone)
@@ -175,7 +189,7 @@ class AutoMemoPipeline(
         val prompt = listOf(
             ChatMessage(
                 "system",
-                Prompts.autoMemoSystem(dateProvider(), zone, requestNow) +
+                Prompts.autoMemoSystem(requestDate, zone, requestNow) +
                     "\n只提取明确由这位通知接收者本人执行的行动。发件人自述、指派他人、群里的普通问句、已完成的事，以及无法确定执行人时，全部跳过。",
             ),
             ChatMessage("user", Prompts.autoMemoUserPrompt(lines)),
@@ -184,20 +198,48 @@ class AutoMemoPipeline(
         val started = clock()
         if (isPaused()) {
             if (existingJob == null) {
-                db.agentDao().updateJob(jobId, "PAUSED",
-                    JSONObject().put("reason", AutoMemoPause.Reason).toString(), clock())
+                StoredContentEpoch.write(db) {
+                    db.agentDao().updateJob(jobId, "PAUSED",
+                        JSONObject().put("reason", AutoMemoPause.Reason).toString(), clock())
+                }
             }
             return@withContext Outcome.Skipped(AutoMemoPause.Reason)
         }
+        suspend fun ensureDispatch() {
+            StoredContentEpoch.ensure(db)
+            if (isPaused()) throw AutoMemoDispatchRevoked(paused = true)
+            if (configProvider() != config) throw AutoMemoDispatchRevoked()
+            val stillValid = db.withTransaction {
+                val current = currentSourceSnapshots(messages)
+                val now = clock()
+                current.size == messages.size && DayBoundary.zone == zone && requestDate == dateProvider() &&
+                    messages.all { evidenceFor(it, now, zone) != null }
+            }
+            if (!stillValid) throw AutoMemoDispatchRevoked()
+        }
         val result = try {
-            client.complete(config, prompt)
+            // The real transport repeats this guard on each wire attempt, including
+            // its compatibility variants. Synthetic clients use the same entry check.
+            ensureDispatch()
+            withContext(ModelWireGuard(::ensureDispatch)) {
+                client.complete(config, prompt)
+            }
+        } catch (e: AutoMemoDispatchRevoked) {
+            StoredContentEpoch.write(db) {
+                db.agentDao().updateJob(jobId, "PAUSED",
+                    JSONObject().put("reason", "source_or_route_changed").put("attempts", previousAttempts).toString(),
+                    clock())
+            }
+            // Rescan the live rows with the cursor unchanged: valid neighboring messages
+            // and a replacement notification may still need to be evaluated.
+            return@withContext if (e.paused) Outcome.Skipped(AutoMemoPause.Reason) else Outcome.Busy
         } catch (e: CancellationException) {
             throw e
         } catch (e: ApiHttpException) {
             // 限流由 Worker 限次退避；认证失败停止，等待用户修正设置。两者都不消耗批次失败次数。
             if (e.code == 401 || e.code == 403 || e.code == 429) {
                 val payload = JSONObject().put("reason", "http_${e.code}").put("attempts", previousAttempts)
-                db.agentDao().updateJob(jobId, "FAILED", payload.toString(), clock())
+                StoredContentEpoch.write(db) { db.agentDao().updateJob(jobId, "FAILED", payload.toString(), clock()) }
                 return@withContext if (e.code == 429) Outcome.RateLimited else Outcome.Skipped("请检查 API 凭证和权限")
             }
             return@withContext fail("接口异常：HTTP ${e.code}", "http_${e.code}")
@@ -211,7 +253,7 @@ class AutoMemoPipeline(
         budget.record(BudgetGuard.USE_AUTO_MEMO, result.tokensIn, result.tokensOut)
         val parsed = SafeParser.parseAutoMemo(result.content)
         try {
-            db.agentDao().insertTrace(
+            StoredContentEpoch.write(db) { db.agentDao().insertTrace(
                 AgentTraceEntity(
                     callId = UUID.randomUUID().toString(),
                     useCase = BudgetGuard.USE_AUTO_MEMO,
@@ -224,14 +266,14 @@ class AutoMemoPipeline(
                     parseResult = if (parsed is SafeParser.Result.Ok) "ok" else "failed",
                     createdAt = finished,
                 ),
-            )
+            ) }
         } catch (_: SQLiteException) {
             // 诊断记录写入失败不应丢弃已返回的结果。
         }
         when (parsed) {
             is SafeParser.Result.Failed -> fail(parsed.reason, "parse")
             is SafeParser.Result.Ok -> {
-                val created = db.withTransaction {
+                val created = StoredContentEpoch.write(db) {
                     val inserted = insertItems(parsed.value, messages, zone)
                     db.agentDao().updateJob(
                         jobId,
@@ -302,6 +344,7 @@ class AutoMemoPipeline(
         val sinceTs = now - SCAN_WINDOW_DAYS * 24L * 60 * 60 * 1000
         val candidates = ArrayList<WechatMessageEntity>(limit)
         val conversations = mutableMapOf<String, ConversationEntity?>()
+        val ambiguous = db.messageDao().ambiguousNotificationPeers().toSet()
         while (cursor < end) {
             val page = db.messageDao().autoMemoCandidates(cursor, end, sinceTs, PAGE_SIZE)
             for (message in page) {
@@ -310,7 +353,7 @@ class AutoMemoPipeline(
                 val conversation = if (conversations.containsKey(message.peerId)) conversations[message.peerId] else {
                     db.messageDao().conversation(message.peerId).also { conversations[message.peerId] = it }
                 }
-                if (!isEligibleOwner(message, conversation)) continue
+                if (!isEligibleOwner(message, conversation, message.peerId in ambiguous)) continue
                 candidates.add(message)
                 // 到达上限后不能跳到页尾，余下的有效消息还未发送。
                 if (candidates.size == limit) return Batch(candidates, message.id, start)
@@ -331,21 +374,7 @@ class AutoMemoPipeline(
         if (items.isEmpty()) return InsertResult(emptyList(), 0)
         val today = dateProvider()
         val now = clock()
-        val sentIds = messages.mapTo(mutableSetOf()) { it.id }
-        val live = db.messageDao().byIds(sentIds.toList()).associateBy { it.id }
-        // The model round trip can race group/mute edits. Classify against the current DB
-        // snapshot inside the same transaction as the task and its source links.
-        val conversations = messages.map { it.peerId }.distinct().associateWith {
-            db.messageDao().conversation(it)
-        }
-        val ignoredNow = db.messageDao().ignoredPeerIds().toSet()
-        val byId = messages.filter { sent ->
-            val current = live[sent.id]
-            current != null && current.peerId !in ignoredNow && current.peerId == sent.peerId && current.appSource == sent.appSource &&
-                current.content == sent.content && current.ts == sent.ts && current.sender == sent.sender &&
-                current.source == sent.source && current.direction == sent.direction && current.msgType == sent.msgType &&
-                isEligibleOwner(current, conversations[sent.peerId])
-        }.associateBy { it.id }
+        val byId = currentSourceSnapshots(messages)
         val temp = db.memoDao().list(today, "TEMP")
         val existingTitles = (db.memoDao().list(today, "DAILY") + temp.filter { it.done == 0L })
             .mapTo(mutableSetOf()) { normalize(it.text) }
@@ -401,8 +430,31 @@ class AutoMemoPipeline(
         return InsertResult(ids, dropped)
     }
 
-    private fun isEligibleOwner(message: WechatMessageEntity, conversation: ConversationEntity?): Boolean =
-        conversation?.muted != 1L && NotificationRelevance.evaluate(
+    /** Use from a Room snapshot before provider dispatch or memo writes. */
+    private suspend fun currentSourceSnapshots(messages: List<WechatMessageEntity>): Map<Long, WechatMessageEntity> {
+        val sentIds = messages.mapTo(mutableSetOf()) { it.id }
+        val live = db.messageDao().byIds(sentIds.toList()).associateBy { it.id }
+        // The model round trip can race group/mute edits. Classify against the current DB
+        // snapshot inside the same transaction as the task and its source links.
+        val conversations = messages.map { it.peerId }.distinct().associateWith {
+            db.messageDao().conversation(it)
+        }
+        val ignoredNow = db.messageDao().ignoredPeerIds().toSet()
+        val ambiguousNow = db.messageDao().ambiguousNotificationPeers().toSet()
+        return messages.filter { sent ->
+            val current = live[sent.id]
+            current != null && current.peerId !in ignoredNow && current.peerId == sent.peerId && current.appSource == sent.appSource &&
+                current.content == sent.content && current.ts == sent.ts && current.sender == sent.sender &&
+                current.peerName == sent.peerName && current.dedupKey == sent.dedupKey &&
+                current.source == sent.source && current.direction == sent.direction && current.msgType == sent.msgType &&
+                isEligibleOwner(current, conversations[sent.peerId], sent.peerId in ambiguousNow)
+        }.associateBy { it.id }
+    }
+
+    private fun isEligibleOwner(
+        message: WechatMessageEntity, conversation: ConversationEntity?, ambiguous: Boolean,
+    ): Boolean =
+        !ambiguous && conversation?.muted != 1L && NotificationRelevance.evaluate(
             message,
             group = conversation?.isGroup != 0L,
         ).autoMemoEligible

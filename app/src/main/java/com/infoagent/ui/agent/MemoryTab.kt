@@ -30,10 +30,13 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -57,6 +60,7 @@ internal fun MemoryTab(
     onEdit: (Long, String) -> Unit,
     onRemember: (String) -> Unit,
     onClearMessage: () -> Unit,
+    onDelete: ((Long) -> Unit)? = null,
     editorHost: MemoryEditorHost = { dismiss, title, body, confirm, cancel ->
         AlertDialog(
             onDismissRequest = dismiss, title = title,
@@ -64,13 +68,38 @@ internal fun MemoryTab(
             confirmButton = confirm, dismissButton = cancel, modifier = Modifier.imePadding(),
         )
     },
+    onExpire: ((Long) -> Unit)? = null,
+    onRestore: ((Long) -> Unit)? = null,
+    onFeedback: ((Long, Boolean) -> Unit)? = null,
+    showTitle: Boolean = true,
 ) {
     val paneActive = com.infoagent.ui.nav.LocalWorkspacePaneActive.current
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
+    val consent = remember(context) {
+        com.infoagent.agent.MemoryExtractionConsent(context, com.infoagent.data.db.InfoAgentDatabase.get(context))
+    }
+    var generation by remember(consent) { mutableStateOf(consent.current()) }
+    var configuring by remember { mutableStateOf(false) }
+    var selecting by remember { mutableStateOf(false) }
+    var consentError by remember { mutableStateOf(false) }
+    val selectedGeneration = generation?.takeIf { paneActive && configuring && selecting }
+    val (localCandidates, approvedFingerprints) = if (selectedGeneration != null) {
+        val day = com.infoagent.data.util.DayBoundary.today()
+        val candidateFlow = remember(consent, day) { consent.candidates(day) }
+        val approvalFlow = remember(consent, selectedGeneration) { consent.observe(selectedGeneration) }
+        val local = candidateFlow.collectAsState(initial = emptyList()).value
+        val approved = androidx.compose.runtime.key(selectedGeneration) {
+            approvalFlow.collectAsState(initial = emptyList()).value.associate { it.memoId to it.fingerprint }
+        }
+        local to approved
+    } else emptyList<com.infoagent.data.db.MemoItemEntity>() to emptyMap<Long, String>()
     var editingId by rememberSaveable { mutableStateOf<Long?>(null) }
     var writing by rememberSaveable { mutableStateOf(false) }
     var writingDraft by rememberSaveable { mutableStateOf("") }
     var editingDraft by rememberSaveable { mutableStateOf("") }
     var pendingDismiss by rememberSaveable { mutableStateOf<Long?>(null) }
+    var pendingDelete by rememberSaveable { mutableStateOf<Long?>(null) }
     fun startWriting() { writingDraft = ""; writing = true }
     if (paneActive && writing) {
         val draft = writingDraft
@@ -96,12 +125,14 @@ internal fun MemoryTab(
     val active = remember(facts) { facts.filter(::isActiveMemory) }
     val history = remember(facts) { facts.filterNot(::isActiveMemory) }
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().testTag("memory-list"),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = LocalDockInset.current + 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item("memory-header") {
-            WorkspaceHeader(
+            if (!showTitle) {
+                LiquidTextButton(onClick = ::startWriting) { Text("添加偏好") }
+            } else WorkspaceHeader(
                 title = "长期记忆",
             ) {
                 WorkspaceToolbarAction("添加偏好", onClick = ::startWriting) {
@@ -147,6 +178,76 @@ internal fun MemoryTab(
                         onClick = { pendingDismiss = fact.id },
                         modifier = Modifier.sizeIn(minWidth = 64.dp, minHeight = 48.dp),
                     ) { Text("停用", color = MaterialTheme.colorScheme.error) }
+                    if (onExpire != null) LiquidTextButton(onClick = { onExpire(fact.id) }) {
+                        Text("标为过期")
+                    }
+                    MemoryFeedbackActions(fact.id, onFeedback)
+                    if (onDelete != null) LiquidTextButton(
+                        onClick = { pendingDelete = fact.id },
+                        modifier = Modifier.sizeIn(minWidth = 64.dp, minHeight = 48.dp).testTag("memory-delete:${fact.id}"),
+                    ) { Text("删除", color = MaterialTheme.colorScheme.error) }
+                }
+            }
+        }
+        item("memory-nightly-consent") {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                WorkspaceRow(title = "夜间提炼", supportingText = if (generation != null) "已开启 · 仅限你当日逐条允许"
+                    else "未开启 · 不发送备忘", onClick = { configuring = !configuring })
+                if (configuring) {
+                    Text(
+                        "默认关闭。开启后，仅你在下方明确选择的当日手写临时备忘可能发送到已配置的模型，并消耗额度。" +
+                            "不读取聊天、消息转来的待办或归档；记忆页添加偏好不需要开启。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    com.infoagent.ui.design.LiquidSwitch(
+                        label = if (generation != null) "夜间提炼已开启" else "夜间提炼已关闭",
+                        checked = generation != null,
+                        onCheckedChange = { enabled ->
+                            scope.launch {
+                                consentError = !updateConsent { consent.setEnabled(enabled) }
+                                generation = consent.current()
+                                if (!enabled) selecting = false
+                            }
+                        },
+                    )
+                    if (consentError) Text("没能保存权限选择，请重试。", style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error)
+                    if (generation != null) {
+                        LiquidTextButton(onClick = { selecting = !selecting }) {
+                            Text(if (selecting) "收起可授权备忘" else "选择允许提炼的备忘")
+                        }
+                        if (selecting && localCandidates.isEmpty()) {
+                            Text("没有可选的临时备忘。", style = MaterialTheme.typography.bodySmall)
+                        }
+                        localCandidates.forEach { memo ->
+                            androidx.compose.runtime.key(memo.id, memo.createdAt, memo.text) {
+                                val exactGeneration = requireNotNull(generation)
+                                val approved = approvedFingerprints[memo.id] == consent.fingerprint(memo)
+                                var saving by remember(exactGeneration, memo.id) { mutableStateOf(false) }
+                                Text(memo.text, style = MaterialTheme.typography.bodyMedium)
+                                com.infoagent.ui.design.LiquidSwitch(
+                                    label = if (approved) "允许已开启：此备忘" else "允许提炼此备忘",
+                                    checked = approved,
+                                    enabled = !saving,
+                                    onCheckedChange = { newValue ->
+                                        if (!saving) {
+                                            saving = true
+                                            scope.launch {
+                                                try {
+                                                    consentError = !updateConsent {
+                                                        consent.setApproved(exactGeneration, memo, newValue)
+                                                    }
+                                                } finally {
+                                                    saving = false
+                                                }
+                                            }
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -154,7 +255,19 @@ internal fun MemoryTab(
             item("memory-history") { WorkspaceSectionHeading("历史记录", detail = "${history.size} 条") }
             items(history, key = { "history:${it.id}" }) { fact ->
                 val state = if (fact.status == "DISMISSED") "已停用" else "已结束"
-                WorkspaceRow(title = fact.factText.orEmpty(), supportingText = "${memoryLabel(fact)} · $state")
+                Column {
+                    WorkspaceRow(title = fact.factText.orEmpty(), supportingText = "${memoryLabel(fact)} · $state")
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (onRestore != null && fact.validTo != null && fact.status != "DISMISSED") {
+                            LiquidTextButton(onClick = { onRestore(fact.id) }) { Text("恢复有效") }
+                        }
+                        if (fact.validTo != null) MemoryFeedbackActions(fact.id, onFeedback)
+                    }
+                    if (onDelete != null) LiquidTextButton(
+                        onClick = { pendingDelete = fact.id },
+                        modifier = Modifier.sizeIn(minWidth = 64.dp, minHeight = 48.dp).testTag("memory-delete:${fact.id}"),
+                    ) { Text("删除", color = MaterialTheme.colorScheme.error) }
+                }
             }
         }
     }
@@ -190,10 +303,44 @@ internal fun MemoryTab(
         )
     }
 
+    val deleting = facts.firstOrNull { it.id == pendingDelete }
+    if (paneActive && deleting != null && onDelete != null) {
+        editorHost(
+            { pendingDelete = null },
+            { Text("永久删除这条记忆？") },
+            {
+                Text("删除后无法从历史记录恢复。已知旧来源不会再用于自动提炼；原备忘、既有简报和其他记忆仍保留。来源不明的旧记录或新的独立来源，无法识别为同一条。")
+            },
+            {
+                LiquidTextButton(
+                    onClick = { pendingDelete = null; onDelete(deleting.id) },
+                    modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
+                ) { Text("永久删除", color = MaterialTheme.colorScheme.error) }
+            },
+            { LiquidTextButton(onClick = { pendingDelete = null }, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) { Text("取消") } },
+        )
+    }
+
+}
+
+private suspend fun updateConsent(action: suspend () -> Boolean): Boolean = try {
+    action()
+} catch (e: kotlinx.coroutines.CancellationException) {
+    throw e
+} catch (_: Exception) {
+    false
 }
 
 internal fun isActiveMemory(fact: MemoryFactEntity): Boolean =
     fact.validTo == null && (fact.status == "ACTIVE" || fact.status == "EDITED")
+
+@Composable
+private fun MemoryFeedbackActions(id: Long, onFeedback: ((Long, Boolean) -> Unit)?) {
+    if (onFeedback != null) {
+        LiquidTextButton(onClick = { onFeedback(id, true) }) { Text("有用") }
+        LiquidTextButton(onClick = { onFeedback(id, false) }) { Text("不太对") }
+    }
+}
 
 private fun memoryLabel(fact: MemoryFactEntity): String =
     if (fact.sourceRefs == "user") "你添加的偏好" else {

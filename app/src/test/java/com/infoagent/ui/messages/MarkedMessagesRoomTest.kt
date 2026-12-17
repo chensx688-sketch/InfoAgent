@@ -57,6 +57,25 @@ class MarkedMessagesRoomTest {
             assertEquals(1, dao.clearMark(later, 2))
             assertEquals(emptyList<Long>(), dao.observeMarked(2, 10).first().map { it.id })
             assertEquals(listOf(starred), dao.observeMarked(1, 10).first().map { it.id })
+            dao.toggleMark(later, 1)
+            dao.toggleMark(later, 2)
+            assertEquals(3L, dao.observeExactMessage(later).first().single().flagged)
+            assertEquals(listOf(starred, later), dao.observeMarked(1, 10).first().map { it.id })
+            assertEquals(listOf(later), dao.observeMarked(2, 10).first().map { it.id })
+            val exported = com.infoagent.data.export.ExportService(db).export()
+            val restoredFile = "marked-synthetic-restore.db"
+            context.deleteDatabase(restoredFile)
+            val restored = InfoAgentDatabase.build(context, restoredFile)
+            try {
+                com.infoagent.data.export.ImportService(restored).restore(exported)
+                assertEquals(listOf(3L), restored.messageDao().observeMarked(2, 10).first().map { it.flagged })
+                assertEquals(listOf(1L, 3L), restored.messageDao().observeMarked(1, 10).first().map { it.flagged })
+            } finally {
+                restored.close()
+                context.deleteDatabase(restoredFile)
+            }
+            assertEquals(1, dao.clearMark(later, 1))
+            assertEquals(2L, dao.observeExactMessage(later).first().single().flagged)
         } finally {
             db.close()
             context.deleteDatabase(file)

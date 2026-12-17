@@ -17,6 +17,12 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -672,6 +678,71 @@ class AutoMemoPipelineTest {
         assertEquals("发送测量报告", db.memoDao().list("2026-11-04", "TEMP").single().text)
         assertEquals(3, db.messageDao().byIds(listOf(before, during, allowed)).size)
     }
+    @Test
+    fun recalledAfterPromptSelectionIsNeverDisclosedAndLiveNeighborIsNotLost() = runBlocking {
+        db = InfoAgentDatabase.build(context, "automemo-recall-before-dispatch.db")
+        val recalled = message("preflight-recalled", "麻烦你今天15:30前发送旧图纸", "待撤回联系人")
+        val other = message("preflight-valid", "请把测量报告发给我", "仍有效联系人")
+        val fake = FakeClient("""{"items":[{"title":"发送测量报告","source_msg_ids":[$other]}]}""")
+        var configReads = 0
+        val pipeline = AutoMemoPipeline(db, fake, {
+            if (++configReads == 2) db.messageDao().updateRecalled(recalled, 1)
+            ApiConfig("https://fixture.invalid", apiKey = "fixture", model = "fixture")
+        }, clock = { fixtureNow }, dateProvider = { "2026-11-04" })
+        val cursor = db.agentDao().autoMemoProgress()
+        assertEquals(AutoMemoPipeline.Outcome.Busy, pipeline.run())
+        assertEquals(0, fake.calls)
+        assertEquals(cursor, db.agentDao().autoMemoProgress())
+        assertTrue(db.memoDao().list("2026-11-04", "TEMP").isEmpty())
+        assertTrue(pipeline.run() is AutoMemoPipeline.Outcome.Created)
+        assertEquals(1, fake.calls)
+        assertFalse(fake.prompts.single().contains("[#$recalled]"))
+        assertTrue(fake.prompts.single().contains("[#$other]"))
+    }
+
+    @Test
+    fun compatibilityRerequestMustNotDiscloseNewlyMutedOrExpiredSources() = runBlocking {
+        db = InfoAgentDatabase.build(context, "automemo-compatible-expiry.db")
+        val expired = message("compat-expired", "记得今天中午12:01前发给我旧测量表", "即将到期联系人")
+        val muted = message("compat-muted", "请把模型图纸发给我", "即将暂停联系人")
+        val other = message("compat-valid", "请把实训报告发给我", "保留联系人")
+        var now = fixtureNow
+        val prompts = mutableListOf<String>()
+        val intercepted = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val buffer = Buffer()
+            requireNotNull(request.body).writeTo(buffer)
+            prompts.add(buffer.readUtf8())
+            val status = if (prompts.size == 1) {
+                runBlocking {
+                    db.messageDao().insertWatchRule(WatchRuleEntity(
+                        ruleType = "PEER", value = "即将暂停联系人", action = "IGNORE", createdAt = now,
+                    ))
+                }
+                now += 120_000
+                400
+            } else 200
+            val text = if (status == 400) """{"error":"unsupported response_format"}"""
+                else """{"choices":[{"message":{"content":"{\"items\":[]}"}}]}"""
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(status)
+                .message("intercepted").body(text.toResponseBody("application/json".toMediaType())).build()
+        }.build()
+        val pipeline = AutoMemoPipeline(db, OpenAiCompatibleClient(intercepted, transportRetry = false),
+            { ApiConfig("https://fixture.invalid", apiKey = "fixture", model = "fixture") },
+            clock = { now }, dateProvider = { "2026-11-04" })
+        val cursor = db.agentDao().autoMemoProgress()
+        assertEquals(AutoMemoPipeline.Outcome.Busy, pipeline.run())
+        assertEquals(1, prompts.size)
+        assertTrue(prompts.single().contains("[#$expired]"))
+        assertTrue(prompts.single().contains("[#$muted]"))
+        assertEquals(cursor, db.agentDao().autoMemoProgress())
+        assertEquals(AutoMemoPipeline.Outcome.Nothing, pipeline.run())
+        assertEquals(2, prompts.size)
+        assertFalse(prompts.last().contains("[#$expired]"))
+        assertFalse(prompts.last().contains("[#$muted]"))
+        assertTrue(prompts.last().contains("[#$other]"))
+    }
+
     @Test
     fun pauseBeforeDispatchPreservesCursorAndAllowsResume() = runBlocking {
         db = InfoAgentDatabase.build(context, "automemo-paused-before-dispatch.db")

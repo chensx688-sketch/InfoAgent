@@ -33,22 +33,28 @@ internal enum class QuerySource(val label: String, val app: String?) {
     All("全部来源", null), Wechat("微信", "wechat"), Qq("QQ", "qq"),
 }
 
+internal data class AiProcessingRecord(val id: Long, val updatedAt: Long, val attempts: Int)
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AiInbox(
+    loadHistory: suspend () -> List<AiProcessingRecord>,
     memos: List<MemoItemEntity>,
     expanded: Boolean,
     onToggle: () -> Unit,
     onOpenAiMemos: (() -> Unit)?,
     onOriginals: (Long) -> Unit,
 ) {
+    var showHistory by remember { mutableStateOf(false) }
+    if (showHistory) AiProcessingHistory(loadHistory) { showHistory = false }
     AppCard(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
         Column(Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
             Text("AI 整理", style = MaterialTheme.typography.titleMedium)
-            Text(memos.first().text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            memos.firstOrNull()?.let { Text(it.text, maxLines = 1, overflow = TextOverflow.Ellipsis) }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                LiquidTextButton(onClick = onToggle) { Text(if (expanded) "收起" else "已生成的待办") }
-                if (onOpenAiMemos != null) LiquidTextButton(onClick = onOpenAiMemos) { Text("去备忘") }
+                LiquidTextButton(onClick = { showHistory = true }) { Text("处理记录") }
+                if (memos.isNotEmpty()) LiquidTextButton(onClick = onToggle) { Text(if (expanded) "收起" else "已生成的待办") }
+                if (memos.isNotEmpty() && onOpenAiMemos != null) LiquidTextButton(onClick = onOpenAiMemos) { Text("去备忘") }
             }
             if (expanded) LazyColumn(Modifier.fillMaxWidth().heightIn(max = 180.dp)) {
                 items(memos, key = { it.id }) { memo ->
@@ -58,6 +64,50 @@ internal fun AiInbox(
             }
         }
     }
+}
+
+@Composable
+internal fun AiProcessingHistory(
+    load: suspend () -> List<AiProcessingRecord>,
+    onClose: () -> Unit,
+) {
+    var reload by remember { mutableStateOf(0) }
+    var result by remember { mutableStateOf<Result<List<AiProcessingRecord>>?>(null) }
+    LaunchedEffect(reload) {
+        result = null
+        result = try {
+            Result.success(load())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            Result.failure(IllegalStateException("History unavailable"))
+        }
+    }
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("AI 整理处理记录") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("仅显示近期已记录的失败批次，不显示原话，也不代表某条消息正在处理。旧批次不支持安全重发。")
+                val current = result
+                val records = current?.getOrNull()
+                when {
+                    current == null -> Text("正在读取处理记录…")
+                    current.isFailure -> Text("读取失败，请重新读取。")
+                    records.isNullOrEmpty() -> Text("没有读到近期已记录的失败批次。")
+                    else -> LazyColumn(Modifier.heightIn(max = 240.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(records, key = { it.id }) { row ->
+                            Text("批次 #${row.id} · ${TimeFormat.listTime(row.updatedAt)}" +
+                                if (row.attempts > 0) " · 失败 ${row.attempts} 次" else " · 已记录失败")
+                        }
+                    }
+                }
+            }
+        },
+        dismissButton = { LiquidTextButton(onClick = { reload++ }) { Text("重新读取") } },
+        confirmButton = { LiquidTextButton(onClick = onClose) { Text("关闭") } },
+    )
 }
 
 @Composable

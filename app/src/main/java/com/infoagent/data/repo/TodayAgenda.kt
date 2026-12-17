@@ -35,39 +35,45 @@ object TodayAgenda {
         conversations: List<ConversationEntity>,
         focus: Set<String> = emptySet(),
         ignored: Set<String> = emptySet(),
+        ambiguous: Set<String> = emptySet(),
     ): List<Receipt> {
         val peers = conversations.associateBy { it.peerId }
         return messages.mapNotNull { msg ->
             val peer = peers[msg.peerId]
             if (peer?.muted == 1L) return@mapNotNull null
             val hidden = msg.peerId in ignored
-            val group = peer?.let { it.isGroup == 1L } ?: true
+            val shared = msg.peerId in ambiguous
+            val group = shared || peer?.isGroup != 0L
             // Legacy descriptions retain their local log labels, not their authority to surface.
             val historyKind = Attention.classify(msg, group = group)
             val kind = when {
                 historyKind == Attention.Kind.INACTIVE || historyKind == Attention.Kind.HIDDEN -> historyKind
-                // A deliberate star is a local user action; it doesn't authorize model input.
-                msg.flagged == 1L -> Attention.Kind.IMPORTANT
-                else -> when (NotificationRelevance.evaluate(msg, group)) {
-                    NotificationRelevance.Kind.DIRECT_ASK -> Attention.Kind.REPLY
-                    NotificationRelevance.Kind.DIRECT_UPDATE,
-                    NotificationRelevance.Kind.GROUP_NOTICE -> Attention.Kind.IMPORTANT
-                    NotificationRelevance.Kind.LOCAL_ONLY -> when (historyKind) {
-                        Attention.Kind.AD, Attention.Kind.QUIET -> historyKind
+                else -> {
+                    val relevance = if (shared) NotificationRelevance.Kind.LOCAL_ONLY else NotificationRelevance.evaluate(msg, group)
+                    when {
+                        // A mark is independent of a reply requirement, not an acknowledgement.
+                        relevance == NotificationRelevance.Kind.DIRECT_ASK -> Attention.Kind.REPLY
+                        (msg.flagged and 1L) != 0L ||
+                            relevance == NotificationRelevance.Kind.DIRECT_UPDATE ||
+                            relevance == NotificationRelevance.Kind.GROUP_NOTICE -> Attention.Kind.IMPORTANT
+                        historyKind == Attention.Kind.AD || historyKind == Attention.Kind.QUIET -> historyKind
                         else -> Attention.Kind.NORMAL
                     }
                 }
             }
             Receipt(msg, kind, hiddenFromAgenda = hidden,
-                focused = !hidden && (msg.peerId in focus || peer?.priority == 1L))
+                focused = !hidden && !shared && (msg.peerId in focus || peer?.priority == 1L))
         }
     }
 
-    fun rank(receipts: List<Receipt>, memos: List<MemoItemEntity>, now: Long): List<AgendaItem> {
+    fun rank(receipts: List<Receipt>, memos: List<MemoItemEntity>, now: Long,
+        dispositions: List<com.infoagent.data.db.ReplyDisposition> = emptyList()): List<AgendaItem> {
+        val replyById = dispositions.associateBy { it.messageId }
         val tasks = memos.filter { it.done == 0L }
         val represented = memos.mapNotNull { it.sourceMsgId }.toSet()
         val notes = receipts.filter { receipt ->
             !receipt.hiddenFromAgenda && receipt.message.id !in represented &&
+                !(receipt.kind == Attention.Kind.REPLY && replyById[receipt.message.id]?.hides(receipt.message, now) == true) &&
                 receipt.kind in setOf(Attention.Kind.REPLY, Attention.Kind.IMPORTANT)
         }.map { AgendaItem.Note(it) }
         return (tasks.map { AgendaItem.Task(it, now) } + notes)

@@ -7,6 +7,12 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.assertIsNotDisplayed
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.printToString
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -23,6 +29,8 @@ import com.infoagent.ui.nav.DeepLink
 import com.infoagent.ui.theme.InfoAgentTheme
 import kotlinx.coroutines.runBlocking
 import org.junit.Rule
+import org.junit.Assert.assertTrue
+import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -33,6 +41,13 @@ import org.robolectric.annotation.SQLiteMode
 @Config(sdk = [34], application = Application::class, qualifiers = "w320dp-h740dp-xhdpi")
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class BriefDetailSpaceUiTest {
+    @org.junit.Before
+    fun resetTestDatabase() {
+        val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<Application>()
+        InfoAgentDatabase.resetSingletonForTest()
+        app.deleteDatabase("info_agent.db")
+    }
+
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
     @Test fun realNotificationDestinationOpensCitedOriginalAtLargeFont() {
@@ -58,6 +73,10 @@ class BriefDetailSpaceUiTest {
                 """.trimIndent(),
             ))
         }
+        assertEquals(text, runBlocking {
+            com.infoagent.data.repo.RefFocusBuilder.load(db.messageDao(), listOf(evidenceId))
+                .rows.single { it.focused }.msg.content
+        })
         compose.setContent {
             val density = LocalDensity.current.density
             CompositionLocalProvider(LocalDensity provides Density(density, 1.35f)) {
@@ -65,9 +84,29 @@ class BriefDetailSpaceUiTest {
             }
         }
         compose.waitUntil(15_000) { compose.onAllNodes(hasText("怎么办")).fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithTag("brief-timeline-list").performScrollToNode(hasText("看原文"))
-        compose.onNodeWithText("看原文").assertIsDisplayed().assertHeightIsAtLeast(48.dp).performClick()
-        compose.waitUntil(15_000) { compose.onAllNodes(hasText(text)).fetchSemanticsNodes().isNotEmpty() }
+        val timeline = compose.onNodeWithTag("brief-timeline-list")
+        val matcher = hasText("看原文") and hasClickAction()
+        timeline.performScrollToNode(matcher)
+        val original = compose.onNode(matcher)
+        val dockTop = compose.onNodeWithTag("liquid-dock").fetchSemanticsNode().boundsInRoot.top
+        val hitBottom = original.fetchSemanticsNode().boundsInRoot.bottom
+        if (hitBottom >= dockTop) {
+            // Instrumentation's lazy-list matcher can stop behind the deliberately floating dock.
+            // Put the whole action in clear space before doing a real touch, as a person would.
+            timeline.performSemanticsAction(SemanticsActions.ScrollBy) { scroll ->
+                assertTrue(scroll(0f, hitBottom - dockTop + 64))
+            }
+        }
+        original.assertIsDisplayed().assertHeightIsAtLeast(48.dp)
+        assertTrue("Original button must not be behind the lower dock",
+            original.fetchSemanticsNode().boundsInRoot.bottom < dockTop)
+        original.performClick()
+        try {
+            compose.waitUntil(15_000) { compose.onAllNodes(hasText(text)).fetchSemanticsNodes().isNotEmpty() }
+        } catch (error: androidx.compose.ui.test.ComposeTimeoutException) {
+            throw AssertionError("Original route failed after a visible touch:\n" + compose.onRoot().printToString(), error)
+        }
+        timeline.assertIsNotDisplayed()
         compose.onNodeWithText(text).assertIsDisplayed()
         compose.onNodeWithText("简报依据").assertIsDisplayed()
     }

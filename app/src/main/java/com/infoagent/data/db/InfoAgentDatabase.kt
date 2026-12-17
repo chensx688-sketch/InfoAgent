@@ -9,6 +9,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 @Database(
     entities = [
         WechatMessageEntity::class,
+        ReplyDisposition::class,
         ConversationEntity::class,
         WatchRuleEntity::class,
         AttachItemEntity::class,
@@ -16,10 +17,12 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         MemoSourceEntity::class,
         MemoArchiveEntity::class,
         RepeatRuleEntity::class,
+        ManualWeeklyMemo::class,
         AutoMemoJobEntity::class,
         AutoMemoProgressEntity::class,
         AgentRunEntity::class,
         FollowupChatEntity::class,
+        SavedBriefFollowup::class,
         AgentTraceEntity::class,
         BriefFeedbackEntity::class,
         BudgetCounterEntity::class,
@@ -28,12 +31,16 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ScheduledRunEntity::class,
         ReminderEntity::class,
         MemoryFactEntity::class,
+        MemoryForgetMarkerEntity::class,
+        MemoryMemoApproval::class,
         StreakEntity::class,
         RecycleEntity::class,
         MessageArchiveEntity::class,
         AgentLockEntity::class,
         NotificationIdMapEntity::class,
         BriefSliceEntity::class,
+        BriefOverflow::class,
+        StoredContentGeneration::class,
         EnrichCacheEntity::class,
     ],
     version = DbSchema.VERSION,
@@ -42,11 +49,19 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 abstract class InfoAgentDatabase : RoomDatabase() {
 
     abstract fun messageDao(): MessageDao
+    abstract fun replyDispositionDao(): ReplyDispositionDao
     abstract fun memoDao(): MemoDao
+    abstract fun manualWeeklyMemoDao(): ManualWeeklyMemoDao
     abstract fun agentDao(): AgentDao
     abstract fun scheduleDao(): ScheduleDao
     abstract fun memoryDao(): MemoryDao
+    abstract fun memoryForgetDao(): MemoryForgetDao
+    abstract fun memoryMemoApprovalDao(): MemoryMemoApprovalDao
     abstract fun briefSliceDao(): BriefSliceDao
+    abstract fun briefFollowupHistoryDao(): BriefFollowupHistoryDao
+    abstract fun briefOverflowDao(): BriefOverflowDao
+
+    abstract fun storedContentGenerationDao(): StoredContentGenerationDao
 
     abstract fun enrichDao(): EnrichDao
 
@@ -406,6 +421,75 @@ abstract class InfoAgentDatabase : RoomDatabase() {
         }
 
         /** 统一入口：任何 builder 都必须挂 FTS 建表 Callback（P0-1） */
+        val MIGRATION_14_15 = object : androidx.room.migration.Migration(14, 15) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS memory_forget_marker (" +
+                        "kind TEXT NOT NULL, local_id INTEGER NOT NULL, PRIMARY KEY(kind,local_id))",
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS memory_memo_approval (" +
+                        "memo_id INTEGER NOT NULL PRIMARY KEY, generation TEXT NOT NULL, fingerprint TEXT NOT NULL, " +
+                        "FOREIGN KEY(memo_id) REFERENCES memo_item(id) ON DELETE CASCADE)",
+                )
+            }
+        }
+
+        /** Only future, deliberately deferred material gets ledger rows. Never infer old coverage. */
+        val MIGRATION_15_16 = object : androidx.room.migration.Migration(15, 16) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS brief_overflow (" +
+                        "message_id INTEGER NOT NULL PRIMARY KEY, fingerprint TEXT NOT NULL, " +
+                        "queued_at INTEGER NOT NULL, state TEXT NOT NULL, offer TEXT, " +
+                        "FOREIGN KEY(message_id) REFERENCES wechat_message(id) ON DELETE CASCADE)",
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_brief_overflow_state_queued_at_message_id " +
+                    "ON brief_overflow(state, queued_at, message_id)")
+            }
+        }
+
+        val MIGRATION_19_20 = object : androidx.room.migration.Migration(19, 20) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE stored_content_epoch ADD COLUMN capture_cutoff INTEGER NOT NULL DEFAULT 0")
+                // Prior clears did not persist a time. Use the upgrade instant conservatively
+                // only for stores known to have been cleared.
+                db.execSQL("UPDATE stored_content_epoch SET capture_cutoff = ? WHERE generation > 0",
+                    arrayOf(System.currentTimeMillis().coerceAtLeast(1L)))
+            }
+        }
+
+        val MIGRATION_18_19 = object : androidx.room.migration.Migration(18, 19) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS brief_followup_saved (" +
+                    "slice_id INTEGER NOT NULL, turn_id TEXT NOT NULL, revision TEXT NOT NULL, " +
+                    "question TEXT NOT NULL, answer TEXT NOT NULL, saved_at INTEGER NOT NULL, " +
+                    "PRIMARY KEY(slice_id, turn_id), FOREIGN KEY(slice_id) REFERENCES brief_slice(id) " +
+                    "ON UPDATE NO ACTION ON DELETE CASCADE)")
+                BriefFollowupHistory.installRevisionTrigger(db)
+            }
+        }
+
+        val MIGRATION_17_18 = object : androidx.room.migration.Migration(17, 18) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS reply_disposition (" +
+                    "message_id INTEGER NOT NULL, dedup_key TEXT NOT NULL, app_source TEXT NOT NULL, " +
+                    "status TEXT NOT NULL, operation_token TEXT NOT NULL, resume_at INTEGER, PRIMARY KEY(message_id), " +
+                    "FOREIGN KEY(message_id) REFERENCES wechat_message(id) ON UPDATE NO ACTION ON DELETE CASCADE)")
+            }
+        }
+
+        val MIGRATION_16_17 = object : androidx.room.migration.Migration(16, 17) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE memo_item ADD COLUMN reminder_lead_minutes INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("CREATE TABLE IF NOT EXISTS manual_weekly_memo (" +
+                    "id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, title TEXT NOT NULL, weekday INTEGER NOT NULL, " +
+                    "start_after TEXT NOT NULL, last_emitted TEXT, enabled INTEGER NOT NULL)")
+                db.execSQL("CREATE TABLE IF NOT EXISTS stored_content_epoch (id INTEGER NOT NULL PRIMARY KEY, generation INTEGER NOT NULL)")
+            }
+        }
+
+        /** Shared opening path, including the external FTS initialization callback. */
         fun build(context: Context, name: String): InfoAgentDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
@@ -415,7 +499,7 @@ abstract class InfoAgentDatabase : RoomDatabase() {
                 .addMigrations(
                     MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6,
                     MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11,
-                    MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14,
+                    MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20,
                 )
                 .addCallback(Callback)
                 .build()
@@ -447,6 +531,7 @@ abstract class InfoAgentDatabase : RoomDatabase() {
 
             override fun onOpen(db: SupportSQLiteDatabase) {
                 super.onOpen(db)
+                BriefFollowupHistory.installRevisionTrigger(db)
                 // 幂等：仅不存在则建，绝不 DROP（P0-1）
                 MessageFtsStore.ensureTable(db)
             }

@@ -1,5 +1,7 @@
 package com.infoagent.remind
 
+import com.infoagent.data.db.ContentDispatchBoundary
+import com.infoagent.data.db.StoredContentEpoch
 import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.Context
@@ -14,9 +16,9 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.workDataOf
-import androidx.work.await
 import com.infoagent.data.db.InfoAgentDatabase
 import com.infoagent.data.db.ReminderEntity
+import com.infoagent.data.db.MemoScheduleTime
 import java.util.concurrent.TimeUnit
 
 /**
@@ -26,36 +28,42 @@ import java.util.concurrent.TimeUnit
 object ReminderScheduler {
 
     private const val ACTION = "com.infoagent.action.REMINDER"
-    private const val KEY_ID = "reminder_id"
+    internal const val KEY_ID = "reminder_id"
+    internal const val KEY_EPOCH = "content_epoch"
+    internal fun workName(id: Long, generation: Long) =
+        if (generation == 0L) "reminder_$id" else "reminder_v1:$generation:$id"
+    internal fun acceptsGeneration(sent: Long?, current: Long) =
+        if (sent == null) current == 0L else sent >= 0L && sent == current
     private val mutation = Mutex()
+    private suspend fun <T> mutate(run: suspend () -> T): T =
+        ContentDispatchBoundary.dispatch { mutation.withLock { run() } }
 
+    /** Compatibility: use persisted memo state, not a possibly stale passed title/time. */
+    @Suppress("UNUSED_PARAMETER")
     suspend fun schedule(context: Context, memoId: Long, title: String, fireAt: Long): Long? =
-        mutation.withLock { replace(context, memoId, title, fireAt) }
+        sync(context, memoId)
 
     suspend fun cancel(context: Context, memoId: Long) {
-        mutation.withLock { replace(context, memoId, "", null) }
+        mutate { replace(context, memoId, cancel = true) }
     }
 
-    /** 修改时间、勾选、撤销完成共用这个入口，按最新落库状态决定是否需要提醒。 */
-    suspend fun sync(context: Context, memoId: Long) = mutation.withLock {
-        val memo = InfoAgentDatabase.get(context).memoDao().byId(memoId)
-        replace(context, memoId, memo?.text.orEmpty(), memo?.assignedTime?.takeIf { memo.done == 0L })
-    }
+    suspend fun sync(context: Context, memoId: Long): Long? = mutate { replace(context, memoId) }
 
     /** Explicit UI action. These are scheduling receipts, never delivery guarantees. */
-    suspend fun confirmAiReminder(context: Context, memoId: Long): ReminderReceipt = mutation.withLock {
+    suspend fun confirmAiReminder(context: Context, memoId: Long): ReminderReceipt = mutate {
         val db = InfoAgentDatabase.get(context)
         val (prior, next) = persistAiConfirmation(db, memoId, System.currentTimeMillis())
-            ?: return@withLock ReminderReceipt(saved = false)
-        if (prior != null && prior.id != next.id) disarm(context, prior)
+            ?: return@mutate ReminderReceipt(saved = false)
+        val generation = StoredContentEpoch.current(db)
+        if (prior != null && prior.id != next.id) disarm(context, prior, generation)
         try { NotificationChannels.ensure(context) } catch (_: RuntimeException) { /* report actual unknown/missing */ }
         val channel = runCatching { keyTimeChannel(context) }.getOrDefault(ReminderChannel.UNKNOWN)
         val disposition = if (channel == ReminderChannel.APP_BLOCKED || channel == ReminderChannel.CHANNEL_BLOCKED)
-            ReminderSchedule.NOT_ACCEPTED else arm(context, next.id, next.fireAt)
+            ReminderSchedule.NOT_ACCEPTED else arm(context, next.id, next.fireAt, generation)
         val stillCurrent = db.scheduleDao().reminderOfMemo(memoId)?.let {
             it.id == next.id && it.fireAt == next.fireAt && it.fired == 0L &&
                 db.memoDao().byId(memoId)?.let { memo ->
-                    memo.origin == "AI_CONFIRMED" && memo.assignedTime == next.fireAt && memo.done == 0L
+                    memo.origin == "AI_CONFIRMED" && MemoScheduleTime.at(memo) == next.fireAt && memo.done == 0L
                 } == true
         } == true
         ReminderReceipt(stillCurrent, disposition, channel)
@@ -66,7 +74,7 @@ object ReminderScheduler {
     ): Pair<ReminderEntity?, ReminderEntity>? = db.withTransaction {
         val memos = db.memoDao()
         val memo = memos.byId(memoId) ?: return@withTransaction null
-        val fireAt = memo.assignedTime?.takeIf { it > now } ?: return@withTransaction null
+        val fireAt = (if (memo.origin == "AI") memo.assignedTime else MemoScheduleTime.at(memo))?.takeIf { it > now } ?: return@withTransaction null
         if (memo.done != 0L || memo.origin !in setOf("AI", "AI_CONFIRMED")) return@withTransaction null
         if (memo.origin == "AI" && memos.confirmAiReminder(memoId, fireAt, now) != 1) {
             return@withTransaction null
@@ -82,34 +90,30 @@ object ReminderScheduler {
         old to next.copy(id = dao.insertReminder(next))
     }
 
-    private fun disarm(context: Context, reminder: ReminderEntity) {
-        runCatching { context.getSystemService(AlarmManager::class.java)?.cancel(alarmIntent(context, reminder.id)) }
-        runCatching { WorkManager.getInstance(context).cancelUniqueWork("reminder_" + reminder.id) }
+    private fun disarm(context: Context, reminder: ReminderEntity, generation: Long) {
+        runCatching { alarmIntent(context, reminder.id, generation, existingOnly = true)?.let { context.getSystemService(AlarmManager::class.java)?.cancel(it) } }
+        runCatching { WorkManager.getInstance(context).cancelUniqueWork(workName(reminder.id, generation)) }
     }
 
-    private suspend fun replace(context: Context, memoId: Long, title: String, fireAt: Long?): Long? {
+    private suspend fun replace(context: Context, memoId: Long, cancel: Boolean = false): Long? {
         val db = InfoAgentDatabase.get(context)
         val dao = db.scheduleDao()
         val (prior, next) = db.withTransaction {
             val old = dao.reminderOfMemo(memoId)
             val memo = db.memoDao().byId(memoId)
-            if (fireAt != null && memo?.origin == "AI") {
-                // Existing matching legacy alarm may survive; a deadline is not new consent.
-                if (memo.done == 0L && memo.assignedTime == fireAt && old?.fireAt == fireAt && old.fired == 0L) {
-                    return@withTransaction null to old.id
-                }
-                dao.deleteRemindersOfMemo(memoId)
-                return@withTransaction old to null
-            }
+            val fireAt = if (cancel) null else memo?.let(MemoScheduleTime::at)
+            if (fireAt != null && old?.fireAt == fireAt) return@withTransaction null to old
             dao.deleteRemindersOfMemo(memoId)
-            val id = fireAt?.takeIf { it > System.currentTimeMillis() }?.let {
-                dao.insertReminder(ReminderEntity(kind = "MEMO", memoId = memoId, title = title, fireAt = it))
+            val next = fireAt?.takeIf { it > System.currentTimeMillis() && memo?.origin != "AI" }?.let {
+                val row = ReminderEntity(kind = "MEMO", memoId = memoId, title = memo?.text.orEmpty(), fireAt = it)
+                row.copy(id = dao.insertReminder(row))
             }
-            old to id
+            old to next
         }
-        prior?.let { disarm(context, it) }
-        if (next != null && fireAt != null) arm(context, next, fireAt)
-        return next
+        val generation = StoredContentEpoch.current(db)
+        prior?.let { disarm(context, it, generation) }
+        next?.takeIf { it.fired == 0L }?.let { arm(context, it.id, it.fireAt, generation) }
+        return next?.id
     }
 
     /** 日界顺延、恢复备份和回收站还原后，补齐未来的提醒。 */
@@ -122,19 +126,29 @@ object ReminderScheduler {
         syncMissing(context)
         val db = InfoAgentDatabase.get(context)
         val dao = db.scheduleDao()
-        val now = System.currentTimeMillis()
-        dao.pendingReminders(now).forEach {
-            val memo = it.memoId?.let { id -> db.memoDao().byId(id) }
-            if (memo?.origin != "AI" || (memo.done == 0L && memo.assignedTime == it.fireAt)) {
-                arm(context, it.id, it.fireAt)
+        val snapshotAt = System.currentTimeMillis()
+        val (generation, pending, due) = db.withTransaction {
+            Triple(StoredContentEpoch.current(db), dao.pendingReminders(snapshotAt), dao.dueReminders(snapshotAt))
+        }
+        // Release both gates between rows. A slow WorkManager cannot multiply its ack
+        // deadline by the size of a boot/restore backlog while blocking capture or clear.
+        for (item in pending) {
+            mutate {
+                if (StoredContentEpoch.current(db) != generation || dao.reminder(item.id) != item) return@mutate
+                val memo = item.memoId?.let { db.memoDao().byId(it) }
+                if (item.memoId == null || memo?.let(MemoScheduleTime::at) == item.fireAt) {
+                    arm(context, item.id, item.fireAt, generation)
+                }
             }
         }
-        dao.dueReminders(now).forEach {
-            // 重启只补发最近错过的提醒，不在开机时轰炸用户。
-            if (now - it.fireAt <= TimeUnit.MINUTES.toMillis(30)) {
-                queue(context, it.id, 0)
-            } else {
-                dao.deleteReminder(it.id)
+        for (item in due) {
+            mutate {
+                if (StoredContentEpoch.current(db) != generation || dao.reminder(item.id) != item) return@mutate
+                if (System.currentTimeMillis() - item.fireAt <= TimeUnit.MINUTES.toMillis(30)) {
+                    queue(context, item.id, 0, generation)
+                } else {
+                    dao.deleteReminder(item.id)
+                }
             }
         }
     }
@@ -146,9 +160,9 @@ object ReminderScheduler {
         return am.canScheduleExactAlarms()
     }
 
-    private suspend fun arm(context: Context, reminderId: Long, fireAt: Long): ReminderSchedule {
+    private suspend fun arm(context: Context, reminderId: Long, fireAt: Long, generation: Long): ReminderSchedule {
         val am = context.getSystemService(AlarmManager::class.java)
-        val pending = if (am != null && fireAt > System.currentTimeMillis()) alarmIntent(context, reminderId) else null
+        val pending = if (am != null && fireAt > System.currentTimeMillis()) alarmIntent(context, reminderId, generation) else null
         return attemptReminderSchedule(
             exact = {
                 am != null && pending != null && runCatching {
@@ -162,41 +176,42 @@ object ReminderScheduler {
                     am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, fireAt, pending)
                 }.isSuccess
             },
-            work = { queue(context, reminderId, (fireAt - System.currentTimeMillis()).coerceAtLeast(0)) },
+            work = { queue(context, reminderId, (fireAt - System.currentTimeMillis()).coerceAtLeast(0), generation) },
         )
     }
 
-    private suspend fun queue(context: Context, id: Long, delay: Long): Boolean {
+    private suspend fun queue(context: Context, id: Long, delay: Long, generation: Long): Boolean {
         val request = OneTimeWorkRequestBuilder<ReminderWorker>()
-            .setInputData(workDataOf(KEY_ID to id))
+            .setInputData(workDataOf(KEY_ID to id, KEY_EPOCH to generation))
             .setInitialDelay(delay, TimeUnit.MILLISECONDS)
             .build()
-        return try {
-            WorkManager.getInstance(context).enqueueUniqueWork("reminder_$id", ExistingWorkPolicy.KEEP, request).await()
-            true
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            false
+        return awaitReminderWorkAcknowledgement {
+            val operation = WorkManager.getInstance(context).enqueueUniqueWork(workName(id, generation), ExistingWorkPolicy.KEEP, request)
+            awaitOwnedWorkResult(operation.result)
         }
     }
 
-    private fun alarmIntent(context: Context, reminderId: Long): PendingIntent {
+    internal fun alarmIntent(context: Context, reminderId: Long, generation: Long, existingOnly: Boolean = false): PendingIntent? {
         val intent = Intent(context, ReminderReceiver::class.java).apply {
             action = ACTION
             putExtra(KEY_ID, reminderId)
+            putExtra(KEY_EPOCH, generation)
+            if (generation > 0L) data = android.net.Uri.Builder().scheme("infoagent-reminder")
+                .authority(context.packageName).appendPath(generation.toString()).appendPath(reminderId.toString()).build()
             setPackage(context.packageName)
         }
         return PendingIntent.getBroadcast(
-            context, reminderId.toInt(), intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            context, if (generation == 0L) reminderId.toInt() else 0, intent,
+            (if (existingOnly) PendingIntent.FLAG_NO_CREATE else PendingIntent.FLAG_UPDATE_CURRENT) or PendingIntent.FLAG_IMMUTABLE,
         )
     }
 }
 
 class ReminderWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result = try {
-        deliverReminder(applicationContext, inputData.getLong("reminder_id", 0L))
+        val key = ReminderScheduler.KEY_EPOCH
+        val generation = if (inputData.keyValueMap.containsKey(key)) inputData.getLong(key, -1L) else null
+        deliverReminderForGeneration(applicationContext, inputData.getLong(ReminderScheduler.KEY_ID, 0L), generation)
         Result.success()
     } catch (e: kotlinx.coroutines.CancellationException) {
         throw e

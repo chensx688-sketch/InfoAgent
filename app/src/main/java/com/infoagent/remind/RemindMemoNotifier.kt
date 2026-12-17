@@ -19,7 +19,7 @@ class RemindMemoNotifier(private val context: Context) : MemoNotifier {
     override suspend fun onMemoCreated(memoId: Long, count: Int, conversation: String) {
         if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
         val db = InfoAgentDatabase.get(context)
-        val factory = NotificationFactory(context, db.scheduleDao())
+        val factory = NotificationFactory(context, db)
         val (id, builder) = factory.buildAutoMemo(memoId, count, conversation)
         NotificationManagerCompat.from(context).notify(id, builder.build())
     }

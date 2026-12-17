@@ -43,9 +43,34 @@ data class WindowInfoUi(
 )
 
 /** v3 时间轴：当前选中日期 + 该日片段 + 展开/生成状态 */
-class AgentViewModel(app: Application) : AndroidViewModel(app) {
+class AgentViewModel internal constructor(
+    app: Application,
+    private val db: InfoAgentDatabase,
+    briefClient: com.infoagent.agent.AgentClient,
+    configProvider: suspend () -> com.infoagent.agent.ApiConfig?,
+) : AndroidViewModel(app) {
+    constructor(app: Application) : this(
+        app, InfoAgentDatabase.get(app), OpenAiCompatibleClient(), { SettingsRepository(app).config(com.infoagent.data.settings.ModelTask.BRIEF) },
+    )
 
-    private val db = InfoAgentDatabase.get(app)
+    private val followupBudget = com.infoagent.agent.BudgetGuard(db.agentDao())
+    internal val followup = BriefFollowup(
+        configured = configProvider,
+        load = db.briefSliceDao()::byId,
+        summaryOf = { TimelineSummary.of(briefOf(it)) },
+        client = OpenAiCompatibleClient.forScheduledRequests {},
+        canSpend = { followupBudget.canSpend(com.infoagent.agent.BudgetGuard.USE_FOLLOWUP) },
+        record = { input, output -> followupBudget.record(com.infoagent.agent.BudgetGuard.USE_FOLLOWUP, input, output) },
+        generation = { com.infoagent.data.db.StoredContentEpoch.current(db) },
+        requestScope = { run -> com.infoagent.data.db.StoredContentEpoch.scoped(db, run) },
+        history = com.infoagent.data.db.BriefFollowupHistory(db),
+    )
+
+    private val suggestionMemos = BriefSuggestionMemo(db)
+    internal suspend fun prepareSuggestionMemo(id: Long, payload: String, index: Int, createdAt: Long) =
+        suggestionMemos.prepare(id, payload, index, createdAt)
+    internal suspend fun saveSuggestionMemo(draft: BriefSuggestionDraft, text: String) = suggestionMemos.save(draft, text)
+
     private val briefMemos = com.infoagent.data.repo.MemoRepository(db)
     internal fun openBriefMemos(date: String) = kotlinx.coroutines.flow.combine(
         db.memoDao().observe(date, "DAILY"),
@@ -61,11 +86,10 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private val settings = SettingsRepository(app)
-    private val client = OpenAiCompatibleClient()
     private val pipeline = BriefingPipeline(
         db,
-        client,
-        { settings.config() },
+        briefClient,
+        configProvider,
         boundsProvider = { bounds() },
     )
     private val _selectedDate = MutableStateFlow(com.infoagent.data.util.DayBoundary.today())
@@ -335,6 +359,19 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun deleteFact(id: Long) {
+        viewModelScope.launch {
+            try {
+                val deleted = com.infoagent.data.repo.MemoryForgetStore(db).forget(id)
+                _memoryMessage.value = if (deleted) "已永久删除这条记忆" else "这条记忆已不存在"
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _memoryMessage.value = "删除失败，记忆未被删除，请重试"
+            }
+        }
+    }
+
     fun editFact(id: Long, text: String) {
         viewModelScope.launch {
             _memoryMessage.value = if (db.memoryDao().editFact(id, text, System.currentTimeMillis())) {
@@ -344,6 +381,16 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
     }
+
+    internal suspend fun recommendationReceipts(sliceId: Long, payload: String): Map<Int, String> =
+        try {
+            com.infoagent.data.repo.BriefVoteStore.receipts(db, sliceId, payload)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // A failed read cannot imply there is no vote; the write path independently re-checks.
+            emptyMap()
+        }
 
     internal suspend fun voteRecommendation(sliceId: Long, payload: String, index: Int, up: Boolean): String = try {
         val result = com.infoagent.data.repo.BriefVoteStore.record(
@@ -509,4 +556,32 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
     fun clearToast() {
         _toast.value = null
     }
+    /** 用户说「这条过期了」：只标记失效，不删历史（DB v6 起） */
+    fun expireFact(id: Long) = viewModelScope.launch {
+        db.memoryDao().supersede(id, System.currentTimeMillis())
+    }
+
+    /** 标错了可以恢复 */
+    fun restoreFact(id: Long) = viewModelScope.launch {
+        db.memoryDao().restore(id, System.currentTimeMillis())
+    }
+
+    /** 👍/👎：直接用记忆模块自己的规则调置信度，别在 UI 里另写一套公式 */
+    fun feedbackFact(id: Long, up: Boolean) = viewModelScope.launch {
+        db.withTransaction {
+            val dao = db.memoryDao()
+            val fact = dao.factById(id) ?: return@withTransaction
+            val now = System.currentTimeMillis()
+            val next = fact.feedbackSum + if (up) 2 else -5
+            val days = fact.lastSeen?.let { ((now - it) / 86_400_000L).toDouble() } ?: 0.0
+            dao.updateConfidence(
+                id,
+                com.infoagent.agent.MemoryMath.confidence(fact.evidenceCount.toInt(), next.toInt(), days).toLong(),
+                next,
+                fact.status,
+                now,
+            )
+        }
+    }
+
 }

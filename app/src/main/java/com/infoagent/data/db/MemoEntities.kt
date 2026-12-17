@@ -27,6 +27,7 @@ data class MemoItemEntity(
     @ColumnInfo(name = "calendar_event_id") val calendarEventId: Long? = null,
     @ColumnInfo(name = "created_at") val createdAt: Long,
     @ColumnInfo(name = "updated_at") val updatedAt: Long,
+    @ColumnInfo(name = "reminder_lead_minutes", defaultValue = "0") val reminderLeadMinutes: Int = 0,
 )
 
 // AI 备忘多来源回跳（D17，唯一事实源）

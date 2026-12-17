@@ -65,7 +65,10 @@ class TodayReceiptsRoomTest {
             dao.updateRecalled(recalled, 1)
             dao.markArchived(archived)
 
+            dao.toggleMark(direct, 1)
+            dao.toggleMark(direct, 2)
             val rows = dao.observeInbox(now - 1, now + 1).first()
+            assertEquals(3L, rows.single { it.id == direct }.flagged)
             val peers = dao.observeConversations().first()
             val focus = dao.observeFocusPeers().first().toSet()
             val ignore = dao.observeIgnoredPeers().first().toSet()

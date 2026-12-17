@@ -6,6 +6,10 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import kotlinx.coroutines.flow.Flow
 
+private const val AMBIGUOUS_NOTIFICATION_PEERS =
+    "SELECT peer_id FROM wechat_message WHERE source = 'notification' GROUP BY peer_id " +
+        "HAVING COUNT(DISTINCT app_source) > 1"
+
 @Dao
 interface MessageDao {
 
@@ -47,14 +51,14 @@ interface MessageDao {
     @Query("UPDATE wechat_message SET flagged = :flag WHERE id = :id")
     suspend fun updateFlagged(id: Long, flag: Long)
 
-    @Query("SELECT * FROM wechat_message WHERE flagged = :flag AND recalled = 0 ORDER BY ts DESC, id DESC LIMIT :limit")
+    @Query("SELECT * FROM wechat_message WHERE :flag IN (1, 2) AND flagged IN (:flag, 3) AND recalled = 0 ORDER BY ts DESC, id DESC LIMIT :limit")
     fun observeMarked(flag: Long, limit: Int): Flow<List<WechatMessageEntity>>
 
-    @Query("UPDATE wechat_message SET flagged = CASE WHEN flagged = :flag THEN 0 ELSE :flag END " +
+    @Query("UPDATE wechat_message SET flagged = CASE WHEN (flagged & :flag) != 0 THEN (flagged & ~:flag) ELSE (flagged | :flag) END " +
         "WHERE id = :id AND recalled = 0 AND :flag IN (1, 2)")
     suspend fun toggleMark(id: Long, flag: Long): Int
 
-    @Query("UPDATE wechat_message SET flagged = 0 WHERE id = :id AND flagged = :expected AND recalled = 0")
+    @Query("UPDATE wechat_message SET flagged = (flagged & ~:expected) WHERE id = :id AND :expected IN (1, 2) AND (flagged & :expected) != 0 AND recalled = 0")
     suspend fun clearMark(id: Long, expected: Long): Int
 
     @Query("UPDATE wechat_message SET archived = 1 WHERE id = :id")
@@ -305,6 +309,13 @@ interface MessageDao {
     /** B2：历史发送者（sender 列，过滤掉等于会话名的） */
     @Query("SELECT DISTINCT sender FROM wechat_message WHERE peer_id = :peer AND sender != :peer AND sender != '' LIMIT 30")
     suspend fun senderNames(peer: String): List<String>
+
+    @Query(AMBIGUOUS_NOTIFICATION_PEERS)
+    suspend fun ambiguousNotificationPeers(): List<String>
+
+    @Query(AMBIGUOUS_NOTIFICATION_PEERS)
+    fun observeAmbiguousNotificationPeers(): Flow<List<String>>
+
 
     @Query("UPDATE conversation SET is_group = :isGroup WHERE peer_id = :peerId")
     suspend fun setConversationGroup(peerId: String, isGroup: Long)

@@ -94,13 +94,23 @@ import com.infoagent.ui.theme.WeChatGreen
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
-fun MemosScreen(vm: MemosViewModel = viewModel()) {
-    val daily by vm.daily.collectAsState(initial = emptyList())
-    val stage by vm.stage.collectAsState(initial = emptyList())
-    val temp by vm.temp.collectAsState(initial = emptyList())
-    val crossDayOpenTemp by vm.crossDayOpenTemp.collectAsState(initial = emptyList())
-    val facts by vm.facts.collectAsState(initial = emptyList())
-    var showExpired by rememberSaveable { mutableStateOf(false) }
+fun MemosScreen(vm: MemosViewModel = viewModel(), onOwnHeader: (Boolean) -> Unit = {}, initialAiOnly: Boolean = false, onOpenMemory: () -> Unit = {}) {
+    val allDaily by vm.daily.collectAsState(initial = emptyList())
+    val allStage by vm.stage.collectAsState(initial = emptyList())
+    val allTemp by vm.temp.collectAsState(initial = emptyList())
+    val allCrossDayOpenTemp by vm.crossDayOpenTemp.collectAsState(initial = CrossDayOpenMemos())
+    val allUpcoming by vm.upcomingTemp.collectAsState(initial = emptyList())
+    var showOlderUndated by rememberSaveable { mutableStateOf(false) }
+    var visibleKind by rememberSaveable(initialAiOnly) { mutableStateOf(if (initialAiOnly) "AI" else "ALL") }
+    val aiOnly = visibleKind == "AI"
+    fun filterMemos(items: List<MemoItemEntity>) = if (aiOnly) items.filter { isAiMemo(it.origin) } else items
+    val daily = filterMemos(allDaily)
+    val stage = filterMemos(allStage)
+    val temp = filterMemos(allTemp)
+    val upcoming = filterMemos(allUpcoming)
+    val crossDayOpenTemp = allCrossDayOpenTemp.let {
+        CrossDayOpenMemos(filterMemos(it.nearby), filterMemos(it.olderUndated))
+    }
     // P4：已完成的默认折叠——一屏里最该看的是「还没做的」
     var showDailyDone by rememberSaveable { mutableStateOf(false) }
     var showStageDone by rememberSaveable { mutableStateOf(false) }
@@ -112,13 +122,20 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
     var editingId by remember { mutableStateOf<Long?>(null) }
     var editingText by remember { mutableStateOf("") }
     var editingTime by remember { mutableStateOf("") }
+    var editingFutureDate by remember { mutableStateOf<String?>(null) }
+    var editingLead by rememberSaveable { mutableStateOf(-1) }
+    var originalLead by rememberSaveable { mutableStateOf(-1) }
     var editingAssignedTime by remember { mutableStateOf<Long?>(null) }
     var editingAiDeadline by remember { mutableStateOf(false) }
 
     fun openEditor(kind: String, item: MemoItemEntity? = null) {
+        if (item == null && aiOnly) visibleKind = "ALL"
         editingKind = kind
         editingId = item?.id
         editingText = item?.text.orEmpty()
+        editingFutureDate = item?.cycleDate?.takeIf { it > vm.today }
+        editingLead = item?.reminderLeadMinutes?.takeIf { item.assignedTime != null } ?: -1
+        originalLead = editingLead
         editingAssignedTime = item?.assignedTime
         editingTime = vm.timeText(editingAssignedTime)
         editingAiDeadline = item?.origin == "AI"
@@ -128,8 +145,8 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
     val dock = com.infoagent.ui.design.LocalDockInset.current
     val memoListState = androidx.compose.foundation.lazy.rememberLazyListState()
     val filterScope = androidx.compose.runtime.rememberCoroutineScope()
-    var visibleKind by rememberSaveable { mutableStateOf("ALL") }
     var sourceItem by remember { mutableStateOf<MemoItemEntity?>(null) }
+    androidx.compose.runtime.SideEffect { onOwnHeader(sourceItem != null) }
     sourceItem?.let { item ->
         var focus by remember(item.id) { mutableStateOf<com.infoagent.data.repo.RefFocus?>(null) }
         androidx.compose.runtime.LaunchedEffect(item.id) {
@@ -150,20 +167,30 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
         return
     }
 
+    var historyOpen by rememberSaveable { mutableStateOf(false) }
+    if (historyOpen) MemoHistoryDialog(onClose = { historyOpen = false })
+
+    var weeklyOpen by rememberSaveable { mutableStateOf(false) }
+    if (weeklyOpen) WeeklyMemoDialog(onClose = { weeklyOpen = false })
+
     val doneCount = daily.count { it.done == 1L }
 
-    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize().testTag("memo-library")) {
         LazyColumn(Modifier.fillMaxSize(), state = memoListState, contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = dock)) {
             item("memo-top") {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp)) {
                     MemoOverview(
                         pending = daily.count { it.done == 0L } + stage.count { it.done == 0L } +
-                            temp.count { it.done == 0L } + crossDayOpenTemp.size,
-                        onAdd = { openEditor(if (visibleKind == "ALL") "TEMP" else visibleKind) },
+                            temp.count { it.done == 0L } + crossDayOpenTemp.nearby.size,
+                        onAdd = { openEditor(if (visibleKind == "ALL" || aiOnly) "TEMP" else visibleKind) },
                     )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        LiquidTextButton(onClick = { historyOpen = true }) { Text("备忘归档") }
+                        LiquidTextButton(onClick = { weeklyOpen = true }) { Text("每周重复") }
+                    }
                     Spacer(Modifier.height(6.dp))
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        for ((kind, name) in listOf("ALL" to "全部", "TEMP" to "临时", "DAILY" to "每日", "STAGE" to "阶段")) {
+                        for ((kind, name) in listOf("ALL" to "全部", "AI" to "仅 AI 整理", "TEMP" to "临时", "DAILY" to "每日", "STAGE" to "阶段")) {
                             LiquidFilterChip(visibleKind == kind, onClick = {
                                 visibleKind = kind
                                 filterScope.launch { memoListState.scrollToItem(0) }
@@ -172,7 +199,7 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
                     }
                 }
             }
-            if (visibleKind == "ALL" || visibleKind == "DAILY") {
+            if (visibleKind == "ALL" || aiOnly || visibleKind == "DAILY") {
             item {
                 SectionHeader(
                     title = "每日必做",
@@ -194,14 +221,14 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
                         onToggle = { vm.toggle(item.id, it) },
                         onEdit = { openEditor("DAILY", item) },
                         onDelete = { vm.delete(item.id) },
-                        onMoveUp = pending.getOrNull(index - 1)?.id?.let { neighbor -> { vm.move(item.id, -1, neighbor); Unit } },
-                        onMoveDown = pending.getOrNull(index + 1)?.id?.let { neighbor -> { vm.move(item.id, 1, neighbor); Unit } },
+                        onMoveUp = if (aiOnly) null else pending.getOrNull(index - 1)?.id?.let { neighbor -> { vm.move(item.id, -1, neighbor); Unit } },
+                        onMoveDown = if (aiOnly) null else pending.getOrNull(index + 1)?.id?.let { neighbor -> { vm.move(item.id, 1, neighbor); Unit } },
                         onUpgrade = null,
                         onSource = { sourceItem = item },
                         timeLabel = vm.timeText(item.assignedTime),
                         onConfirmReminder = if (canRequestAiReminder(item, System.currentTimeMillis())) { { vm.confirmAiReminder(item.id) } } else null,
                         onDragStep = { delta ->
-                            pending.getOrNull(index + delta)?.let { vm.move(item.id, delta, it.id) }
+                            if (!aiOnly) pending.getOrNull(index + delta)?.let { vm.move(item.id, delta, it.id) }
                         },
                     )
                 }
@@ -228,7 +255,7 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
                 }
             }
             }
-            if (visibleKind == "ALL" || visibleKind == "STAGE") {
+            if (visibleKind == "ALL" || aiOnly || visibleKind == "STAGE") {
             item {
                 SectionHeader(
                     title = "阶段事件",
@@ -249,14 +276,14 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
                         onToggle = { vm.toggle(item.id, it) },
                         onEdit = { openEditor("STAGE", item) },
                         onDelete = { vm.delete(item.id) },
-                        onMoveUp = pending.getOrNull(index - 1)?.id?.let { neighbor -> { vm.move(item.id, -1, neighbor); Unit } },
-                        onMoveDown = pending.getOrNull(index + 1)?.id?.let { neighbor -> { vm.move(item.id, 1, neighbor); Unit } },
+                        onMoveUp = if (aiOnly) null else pending.getOrNull(index - 1)?.id?.let { neighbor -> { vm.move(item.id, -1, neighbor); Unit } },
+                        onMoveDown = if (aiOnly) null else pending.getOrNull(index + 1)?.id?.let { neighbor -> { vm.move(item.id, 1, neighbor); Unit } },
                         onUpgrade = null,
                         onSource = { sourceItem = item },
                         timeLabel = vm.timeText(item.assignedTime),
                         onConfirmReminder = if (canRequestAiReminder(item, System.currentTimeMillis())) { { vm.confirmAiReminder(item.id) } } else null,
                         onDragStep = { delta ->
-                            pending.getOrNull(index + delta)?.let { vm.move(item.id, delta, it.id) }
+                            if (!aiOnly) pending.getOrNull(index + delta)?.let { vm.move(item.id, delta, it.id) }
                         },
                     )
                 }
@@ -283,7 +310,7 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
                 }
             }
             }
-            if (visibleKind == "ALL" || visibleKind == "TEMP") {
+            if (visibleKind == "ALL" || aiOnly || visibleKind == "TEMP") {
             item {
                 SectionHeader(
                     title = "临时事件",
@@ -304,15 +331,15 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
                         onToggle = { vm.toggle(item.id, it) },
                         onEdit = { openEditor("TEMP", item) },
                         onDelete = { vm.delete(item.id) },
-                        onMoveUp = pending.getOrNull(index - 1)?.id?.let { neighbor -> { vm.move(item.id, -1, neighbor); Unit } },
-                        onMoveDown = pending.getOrNull(index + 1)?.id?.let { neighbor -> { vm.move(item.id, 1, neighbor); Unit } },
+                        onMoveUp = if (aiOnly) null else pending.getOrNull(index - 1)?.id?.let { neighbor -> { vm.move(item.id, -1, neighbor); Unit } },
+                        onMoveDown = if (aiOnly) null else pending.getOrNull(index + 1)?.id?.let { neighbor -> { vm.move(item.id, 1, neighbor); Unit } },
                         onUpgrade = { vm.upgrade(item.id) },
                         onPromoteToStage = { vm.promoteToStage(item.id) },
                         onSource = { sourceItem = item },
                         timeLabel = vm.timeText(item.assignedTime),
                         onConfirmReminder = if (canRequestAiReminder(item, System.currentTimeMillis())) { { vm.confirmAiReminder(item.id) } } else null,
                         onDragStep = { delta ->
-                            pending.getOrNull(index + delta)?.let { vm.move(item.id, delta, it.id) }
+                            if (!aiOnly) pending.getOrNull(index + delta)?.let { vm.move(item.id, delta, it.id) }
                         },
                     )
                 }
@@ -338,11 +365,28 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
                     }
                 }
             }
-            if (crossDayOpenTemp.isNotEmpty()) {
+            if (upcoming.isNotEmpty()) {
+                item(key = "future-temp-header") {
+                    SectionHeaderPlain("以后要做", "到了所选日期才进入今日；只选日期不会提醒")
+                }
+                items(upcoming, key = { "future-${it.id}" }) { item ->
+                    MemoRow(
+                        item = item,
+                        onToggle = { vm.toggle(item.id, it) },
+                        onEdit = { openEditor("TEMP", item) },
+                        onDelete = { vm.delete(item.id) },
+                        onMoveUp = null, onMoveDown = null, onUpgrade = null,
+                        onSource = { sourceItem = item },
+                        timeLabel = vm.datedTimeText(item.assignedTime).ifBlank { item.cycleDate },
+                        onDragStep = {},
+                    )
+                }
+            }
+            if (crossDayOpenTemp.nearby.isNotEmpty()) {
                 item(key = "cross-day-temp-header") {
                     SectionHeaderPlain("跨日待办", "之前记下、仍未完成的待办")
                 }
-                items(crossDayOpenTemp, key = { "cross-day-${it.id}" }) { item ->
+                items(crossDayOpenTemp.nearby, key = { "cross-day-${it.id}" }) { item ->
                     MemoRow(
                         item = item,
                         onToggle = { vm.toggle(item.id, it) },
@@ -360,64 +404,49 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
                     )
                 }
             }
-            // ---- 长期记忆（DB v6：只增 + 时间有效性）----
+            val older = crossDayOpenTemp.olderUndated
+            if (older.isNotEmpty()) {
+                item(key = "older-temp-header") {
+                    LiquidTextButton(
+                        onClick = { showOlderUndated = !showOlderUndated },
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).testTag("memos-older-tasks"),
+                    ) {
+                        Text("较早未完成 · ${older.size} 条", modifier = Modifier.weight(1f))
+                        Text(if (showOlderUndated) "收起" else "展开")
+                    }
+                }
+                if (showOlderUndated) {
+                    items(older, key = { "older-temp-${it.id}" }) { item ->
+                        MemoRow(
+                            item = item,
+                            onToggle = { vm.toggle(item.id, it) },
+                            onEdit = { openEditor("TEMP", item) },
+                            onDelete = { vm.delete(item.id) },
+                            onMoveUp = null,
+                            onMoveDown = null,
+                            onUpgrade = null,
+                            onSource = { sourceItem = item },
+                            onPlaceOnToday = { vm.moveOlderUndatedToToday(item.id) },
+                            timeLabel = item.cycleDate,
+                            onDragStep = {},
+                        )
+                    }
+                }
+            }
             }
             if (visibleKind == "ALL") {
-            item {
-                val active = facts.count { it.validTo == null && it.status != "DISMISSED" }
-                SectionHeaderPlain(
-                    title = "长期记忆",
-                    subtitle = if (active == 0) "暂无有效记忆" else "$active 条有效 · 仅你主动添加的偏好供简报参考",
-                )
-            }
-            run {
-                val active = facts.filter { it.validTo == null && it.status != "DISMISSED" }
-                if (active.isEmpty()) {
-                    item { SectionEmpty("给简报中的建议反馈，帮助助理了解你的偏好。") }
+                item("memory-shortcut") {
+                    LiquidTextButton(onClick = onOpenMemory,
+                        modifier = Modifier.padding(horizontal = 16.dp)) { Text("管理长期记忆") }
                 }
-                items(active, key = { "m-${it.id}" }) { fact ->
-                    MemoryRow(
-                        fact = fact,
-                        onExpire = { vm.expireFact(fact.id) },
-                        onUp = { vm.feedbackFact(fact.id, true) },
-                        onDown = { vm.feedbackFact(fact.id, false) },
-                    )
-                }
-            }
-            run {
-                val expired = facts.filter { it.validTo != null }
-                if (expired.isNotEmpty()) {
-                    item {
-                        LiquidTextButton(
-                            onClick = { showExpired = !showExpired },
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                        ) {
-                            Text(
-                                if (showExpired) "已过期 ${expired.size} 条 · 收起" else "已过期 ${expired.size} 条 · 展开",
-                                style = MaterialTheme.typography.labelMedium,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                    }
-                    if (showExpired) {
-                        items(expired, key = { "e-${it.id}" }) { fact ->
-                            MemoryRow(
-                                fact = fact,
-                                expired = true,
-                                onExpire = { vm.restoreFact(fact.id) },
-                                onUp = { vm.feedbackFact(fact.id, true) },
-                                onDown = { vm.feedbackFact(fact.id, false) },
-                            )
-                        }
-                    }
-                }
-            }
             }
             item { Spacer(Modifier.height(28.dp)) }
         }
     }
 
-    if (editorVisible) {
+    if (editorVisible && editingId == null && editingKind == "TEMP") {
+        PlannedTempMemoDialog("新增临时事件", { editorVisible = false }, vm::addPlannedTemp)
+    } else if (editorVisible) {
         MemoEditorDialog(
             title = when {
                 editingId == null && editingKind == "DAILY" -> "新增每日必做"
@@ -428,15 +457,23 @@ fun MemosScreen(vm: MemosViewModel = viewModel()) {
             text = editingText,
             time = editingTime,
             aiDeadline = editingAiDeadline,
-            dateLabel = editingAssignedTime?.let { com.infoagent.data.util.DayBoundary.dayOf(it) },
+            reminderControl = if (editingAiDeadline) null else ({ MemoReminderChoice(editingLead, true) { editingLead = it } }),
+            dateLabel = editingAssignedTime?.let { com.infoagent.data.util.DayBoundary.dayOf(it) } ?: editingFutureDate,
             onDismiss = { editorVisible = false },
             onConfirm = confirm@{ text, timeText ->
-                val ts = vm.parseEditedTime(timeText, editingAssignedTime)
+                val ts = if (editingAssignedTime == null && editingFutureDate != null)
+                    vm.parseTime(timeText, requireNotNull(editingFutureDate))
+                else vm.parseEditedTime(timeText, editingAssignedTime)
                 if (timeText.isNotBlank() && ts == null) {
                     android.widget.Toast.makeText(editorContext, "时间无效，请重新选择", android.widget.Toast.LENGTH_SHORT).show()
                     return@confirm
                 }
-                if (editingId == null) vm.add(editingKind, text, ts) else vm.update(editingId!!, text, ts)
+                val lead = if (editingAiDeadline) null else editingLead
+                if (lead != null && lead >= 0 && (ts != editingAssignedTime || lead != originalLead) && !validReminderTime(ts, lead)) {
+                    android.widget.Toast.makeText(editorContext, "提醒时间须晚于现在，或选不提醒", android.widget.Toast.LENGTH_SHORT).show()
+                    return@confirm
+                }
+                if (editingId == null) vm.add(editingKind, text, ts, lead ?: -1) else vm.update(editingId!!, text, ts, lead)
                 editorVisible = false
             },
         )
@@ -534,6 +571,7 @@ internal fun MemoRow(
     onMoveDown: (() -> Unit)?,
     onUpgrade: (() -> Unit)?,
     onPromoteToStage: (() -> Unit)? = null,
+    onPlaceOnToday: (() -> Unit)? = null,
     onSource: () -> Unit,
     timeLabel: String,
     onDragStep: (Int) -> Unit,
@@ -701,6 +739,9 @@ internal fun MemoRow(
                     if (onMoveDown != null) {
                         LiquidMenuItem(text = { Text("下移") }, onClick = { menu = false; onMoveDown() })
                     }
+                    if (onPlaceOnToday != null) {
+                        LiquidMenuItem(text = { Text("放到今日") }, onClick = { menu = false; onPlaceOnToday() })
+                    }
                     if (onUpgrade != null) {
                         LiquidMenuItem(text = { Text("升级为每日必做") }, onClick = { menu = false; onUpgrade() })
                     }
@@ -788,6 +829,8 @@ internal fun MemoEditorDialog(
     showTime: Boolean = true,
     busy: Boolean = false,
     feedback: String? = null,
+    reminderControl: (@Composable () -> Unit)? = null,
+    saveNote: String? = null,
 ) {
     LocalMemoEditorHost.current(onDismiss) {
         var visible by remember { mutableStateOf(false) }
@@ -800,6 +843,8 @@ internal fun MemoEditorDialog(
             showTime = showTime,
             busy = busy,
             feedback = feedback,
+            reminderControl = reminderControl,
+            saveNote = saveNote,
             modifier = Modifier.graphicsLayer {
                 alpha = progress.coerceIn(0f, 1f)
                 scaleX = 0.94f + 0.06f * progress
@@ -820,6 +865,9 @@ internal fun MemoEditorForm(
     showTime: Boolean = true,
     busy: Boolean = false,
     feedback: String? = null,
+    dateControl: (@Composable () -> Unit)? = null,
+    reminderControl: (@Composable () -> Unit)? = null,
+    saveNote: String? = null,
 ) {
     // A pasted/edited message draft can be large; do not put it in Android saved-instance state.
     val textState = if (showTime) rememberSaveable(text) { mutableStateOf(text) }
@@ -841,13 +889,14 @@ internal fun MemoEditorForm(
             modifier = Modifier.testTag("memo-draft"),
             enabled = !busy,
         )
-        if (showTime && !dateLabel.isNullOrBlank() && timeValue.isNotBlank()) {
+        dateControl?.invoke()
+        if (showTime && !dateLabel.isNullOrBlank() && (!aiDeadline || timeValue.isNotBlank())) {
             Text("日期 · $dateLabel", color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.labelMedium)
         }
         if (showTime) BoxWithConstraints(Modifier.fillMaxWidth()) {
             val stack = maxWidth / LocalDensity.current.fontScale < 256.dp
-            val label = if (aiDeadline) "截止时间（不自动提醒）" else "提醒时间"
+            val label = if (aiDeadline) "截止时间（不自动提醒）" else if (reminderControl != null) "截止时间" else "提醒时间"
             if (stack) {
                 Column(Modifier.fillMaxWidth()) {
                     com.infoagent.ui.util.TimeField(label, timeValue, { timeValue = it }, Modifier.fillMaxWidth())
@@ -860,8 +909,9 @@ internal fun MemoEditorForm(
                 }
             }
         }
+        reminderControl?.invoke()
         feedback?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-        Text(when {
+        Text(saveNote ?: when {
             !showTime -> "保存会关联这条原消息，不会设置提醒。"
             aiDeadline -> "保存只会更改截止时间。需要通知，在备忘里点「确认设置提醒」。"
             timeValue.isBlank() -> "只保存待办，不会设置提醒。"
@@ -885,80 +935,4 @@ private fun SectionHeaderPlain(title: String, subtitle: String) {
             modifier = Modifier.padding(top = 2.dp),
         )
     }
-}
-
-/**
- * 一条长期记忆。
- *
- * 简洁的取舍：只显示「分类 + 事实 + 从哪天起」，证据条数放在第二行的浅灰里，
- * 三个动作（过期/有用/不对）收进 ⋮ 菜单，不占正文视线。
- */
-@Composable
-private fun MemoryRow(
-    fact: com.infoagent.data.db.MemoryFactEntity,
-    expired: Boolean = false,
-    onExpire: () -> Unit,
-    onUp: () -> Unit,
-    onDown: () -> Unit,
-) {
-    var menu by remember { mutableStateOf(false) }
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 2.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .padding(horizontal = 8.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.Top,
-    ) {
-        Text(
-            memoryCategoryLabel(fact.category),
-            style = MaterialTheme.typography.labelSmall,
-            color = if (expired) MaterialTheme.colorScheme.onSurfaceVariant
-            else MaterialTheme.colorScheme.primary,
-            modifier = Modifier
-                .padding(top = 2.dp)
-                .clip(RoundedCornerShape(6.dp))
-                .padding(horizontal = 6.dp, vertical = 1.dp),
-        )
-        Column(Modifier.weight(1f).padding(start = 8.dp)) {
-            Text(
-                fact.factText.orEmpty(),
-                style = MaterialTheme.typography.bodyMedium,
-                color = if (expired) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
-                else MaterialTheme.colorScheme.onSurface,
-                textDecoration = if (expired) androidx.compose.ui.text.style.TextDecoration.LineThrough else null,
-            )
-            Text(
-                buildString {
-                    append(if (expired) "已失效" else "自 ${TimeFormat.dayLabel(fact.validFrom)} 起")
-                    if (fact.evidenceCount > 1) append(" · 出现 ${fact.evidenceCount} 次")
-                    if (fact.confidence in 1..100) append(" · 可信 ${fact.confidence}")
-                },
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 2.dp),
-            )
-        }
-        Box {
-            WorkspaceToolbarAction("更多记忆操作", onClick = { menu = true }) {
-                Icon(Icons.Outlined.MoreVert, contentDescription = null, modifier = Modifier.size(20.dp))
-            }
-            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                LiquidMenuItem(
-                    text = { Text(if (expired) "恢复（其实还有效）" else "这条过期了") },
-                    onClick = { menu = false; onExpire() },
-                )
-                LiquidMenuItem(text = { Text("有用") }, onClick = { menu = false; onUp() })
-                LiquidMenuItem(text = { Text("不太对") }, onClick = { menu = false; onDown() })
-            }
-        }
-    }
-}
-
-private fun memoryCategoryLabel(category: String): String = when (category) {
-    "PREFERENCE" -> "偏好"
-    "HABIT" -> "习惯"
-    "PATTERN" -> "规律"
-    "RELATION" -> "关系"
-    else -> "记忆"
 }

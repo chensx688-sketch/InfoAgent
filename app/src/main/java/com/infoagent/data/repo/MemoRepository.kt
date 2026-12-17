@@ -24,6 +24,15 @@ class MemoRepository(private val db: InfoAgentDatabase) {
 
     fun crossDayOpenTempFlow(date: String): Flow<List<MemoItemEntity>> = dao.observeCrossDayOpenTemp(date)
 
+    /** User action only. Keep the same memo, provenance and deadline (no reminder is created). */
+    internal suspend fun moveOlderUndatedToToday(
+        id: Long, today: String = DayBoundary.today(), now: Long = System.currentTimeMillis(),
+    ): Boolean = db.withTransaction {
+        dao.moveOlderUndatedToToday(
+            id, today, DayBoundary.shift(today, -1), dao.nextTempOrder(today), now,
+        ) == 1
+    }
+
     fun tempFlow(date: String = DayBoundary.today()): Flow<List<MemoItemEntity>> = dao.observe(date, "TEMP")
 
     fun stageFlow(): Flow<List<MemoItemEntity>> = dao.observeKind("STAGE")
@@ -34,18 +43,19 @@ class MemoRepository(private val db: InfoAgentDatabase) {
 
     suspend fun stage(): List<MemoItemEntity> = dao.listKind("STAGE")
 
-    suspend fun add(kind: String, text: String, assignedTime: Long? = null): Long {
-        val today = DayBoundary.today()
+    suspend fun add(kind: String, text: String, assignedTime: Long? = null, cycleDate: String = DayBoundary.today(), reminderLeadMinutes: Int = 0): Long {
+        require(DayBoundary.isValid(cycleDate))
+        require(kind == "TEMP" || cycleDate == DayBoundary.today())
         val now = System.currentTimeMillis()
-        val order = (if (kind == "STAGE") dao.listKind(kind) else dao.list(today, kind))
+        val order = (if (kind == "STAGE") dao.listKind(kind) else dao.list(cycleDate, kind))
             .maxOfOrNull { it.sortOrder }?.plus(1L) ?: 1L
         return dao.insert(
             MemoItemEntity(
                 kind = kind,
                 text = text.trim(),
                 sortOrder = order,
-                cycleDate = today,
-                assignedTime = assignedTime,
+                cycleDate = cycleDate,
+                assignedTime = assignedTime, reminderLeadMinutes = reminderLeadMinutes,
                 createdAt = now,
                 updatedAt = now,
             ),
@@ -104,8 +114,8 @@ class MemoRepository(private val db: InfoAgentDatabase) {
         return RefFocusBuilder.load(db.messageDao(), ids)
     }
 
-    suspend fun updateText(id: Long, text: String, assignedTime: Long?) =
-        dao.updateTextAndTime(id, text.trim(), assignedTime, System.currentTimeMillis())
+    suspend fun updateText(id: Long, text: String, assignedTime: Long?, lead: Int? = null) =
+        dao.updateTextAndTime(id, text.trim(), assignedTime, System.currentTimeMillis(), lead)
 
     suspend fun toggleDone(id: Long, done: Boolean) =
         dao.setDone(id, if (done) 1 else 0, System.currentTimeMillis())
@@ -133,6 +143,7 @@ class MemoRepository(private val db: InfoAgentDatabase) {
                 .put("done", item.done)
                 .put("cycle_date", item.cycleDate)
                 .put("assigned_time", item.assignedTime)
+                .put("reminder_lead_minutes", item.reminderLeadMinutes)
                 .put("origin", item.origin)
                 .put("source_app", item.sourceApp)
                 .put("source_conv", item.sourceConv)
@@ -185,6 +196,7 @@ class MemoRepository(private val db: InfoAgentDatabase) {
 
     /** 日界：DAILY 顺延（留档 + 重置勾选），已完成 TEMP 超 30 天归档；STAGE 永不清 */
     suspend fun archiveBefore(today: String = DayBoundary.today()): Int = db.withTransaction {
+        WeeklyMemoRepository(db).emitToday(java.time.LocalDate.parse(today))
         var archived = 0
         val now = System.currentTimeMillis()
 

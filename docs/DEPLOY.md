@@ -24,7 +24,7 @@ $adb = "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe"
 | 通知使用权 | 已登记且系统已绑定（live listener） | `settings put secure enabled_notification_listeners <原值>:com.infoagent/com.infoagent.capture.NotifyCaptureService` |
 | 电池优化白名单 | 已在白名单 | `dumpsys deviceidle whitelist +com.infoagent` |
 | 精确闹钟 | 已尝试 allow（`appops set com.infoagent SCHEDULE_EXACT_ALARM allow`） | — |
-| HyperOS 自启动 | **无法经 adb 设置**（系统无该 appops），需手动：设置 → 应用设置 → 信息小agent → 自启动/后台运行 | — |
+| HyperOS 自启动 | **无法经 adb 设置**（系统无该 appops），需手动：设置 → 应用设置 → for you → 自启动/后台运行 | — |
 
 ## 验证命令
 

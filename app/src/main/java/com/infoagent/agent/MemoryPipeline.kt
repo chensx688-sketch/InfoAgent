@@ -3,7 +3,10 @@ package com.infoagent.agent
 import android.content.Context
 import com.infoagent.agent.model.MemoryItem
 import com.infoagent.data.db.InfoAgentDatabase
+import com.infoagent.data.db.StoredContentEpoch
+import com.infoagent.data.db.MemoItemEntity
 import com.infoagent.data.db.MemoryFactEntity
+import com.infoagent.data.repo.MemoryForgetStore
 import com.infoagent.data.util.DayBoundary
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -22,9 +25,14 @@ class MemoryPipeline(
     private val configProvider: suspend () -> ApiConfig?,
     private val clock: () -> Long = System::currentTimeMillis,
     private val dateProvider: () -> String = { DayBoundary.today() },
+    private val extractionAllowed: () -> Boolean = { false },
+    private val memoApproved: suspend (MemoItemEntity) -> Boolean = { false },
+    private val scheduledClientFactory: ((suspend () -> Unit) -> AgentClient)? = null,
+    private val commitWithConsent: suspend (suspend () -> Outcome) -> Outcome = { commit -> commit() },
 ) {
 
     private val normalizer = MemoryNormalizer(context)
+    private val forgotten = MemoryForgetStore(db)
     private val budget = BudgetGuard(db.agentDao())
 
     sealed interface Outcome {
@@ -34,7 +42,14 @@ class MemoryPipeline(
         data class Failed(val reason: String) : Outcome
     }
 
-    suspend fun run(): Outcome = withContext(Dispatchers.Default) {
+    suspend fun run(): Outcome = try {
+        StoredContentEpoch.scoped(db) { runInGeneration() }
+    } catch (_: StoredContentEpoch.Changed) {
+        Outcome.Skipped("本机内容已清理")
+    }
+
+    private suspend fun runInGeneration(): Outcome = withContext(Dispatchers.Default) {
+        if (!extractionAllowed()) return@withContext Outcome.Skipped("未开启夜间记忆提炼")
         val config = configProvider() ?: return@withContext Outcome.Skipped("未配置 API")
         val today = dateProvider()
         // B4：阶段事件也纳入记忆素材（跨天任务往往是长期习惯/偏好线索）
@@ -42,32 +57,41 @@ class MemoryPipeline(
             db.memoDao().list(today, "DAILY") +
             db.memoDao().list(today, "TEMP") +
             db.memoDao().listKind("STAGE"))
-            .filter { isAffirmedMemoOrigin(it.origin) &&
-                (it.origin != "MANUAL" || it.sourceMsgId == null && it.sourceConv.isNullOrBlank()) }
             .distinctBy { it.id }
-        val archived = (0..6).flatMap { offset ->
-            db.memoDao().archiveOf(DayBoundary.shift(today, -offset.toLong()))
-                .filter { isAffirmedMemoOrigin(it.origin) && (it.origin != "MANUAL" || it.sourceConv.isNullOrBlank()) }
-        }
-        // B3：用真实的卡片级反馈（brief_feedback），不再把 useCase 名当成"反馈"喂给模型
-        val feedbackLines = db.agentDao().recentBriefFeedback(20).map { f ->
-            val vote = if ((f.vote ?: 0L) >= 1L) "有用" else "没用"
-            "${f.section ?: "brief"}#${f.itemIndex ?: 0}: $vote"
-        }
-        if (memos.isEmpty() && archived.isEmpty()) return@withContext Outcome.Nothing
-
-        if (!budget.canSpend(BudgetGuard.USE_MEMORY)) return@withContext Outcome.Skipped("今日记忆提炼额度已用完")
-
-        val memoLines = (memos.map { "memo:${it.id} ${it.text}${if (it.done == 1L) " [已完成]" else ""}" } +
-            archived.map { "archive:${it.id} ${it.text}${if (it.done == 1L) " [已完成]" else ""}" })
-            .take(120)
+            .filter {
+                memoryCandidate(it) && memoApproved(it) && db.memoDao().sourcesOfMemo(it.id).isEmpty()
+            }
+        // Never include archives, feedback or unapproved context.
+        if (memos.isEmpty()) return@withContext Outcome.Nothing
+        val admission = forgotten.admission(memos.map { "memo:${it.id}" })
+        val selected = memos.filterNot { "memo:${it.id}" in admission.blocked }.take(120)
+        if (selected.isEmpty()) return@withContext Outcome.Nothing
+        if (!budget.canSpend(BudgetGuard.USE_MEMORY)) return@withContext Outcome.Skipped("今日本地记忆额度已用完")
+        val sentRefs = selected.mapTo(linkedSetOf()) { "memo:${it.id}" }
+        suspend fun approvalsStillCurrent(): Boolean = extractionAllowed() && selected.all { snapshot ->
+            val current = db.memoDao().byId(snapshot.id)
+            current != null && current.createdAt == snapshot.createdAt && current.text == snapshot.text &&
+                memoryCandidate(current) && memoApproved(current) && db.memoDao().sourcesOfMemo(current.id).isEmpty()
+        } && extractionAllowed()
+        val memoLines = selected.map { "memo:${it.id} ${it.text}${if (it.done == 1L) " [已完成]" else ""}" }
         val prompt = listOf(
             ChatMessage("system", Prompts.MEMORY_SYSTEM),
-            ChatMessage("user", Prompts.memoryUserPrompt(memoLines, feedbackLines)),
+            ChatMessage("user", Prompts.memoryUserPrompt(memoLines, emptyList())),
         )
 
+        suspend fun canSend(): Boolean = forgotten.withAllowedRefs(admission, sentRefs) {
+            StoredContentEpoch.ensure(db)
+            approvalsStillCurrent()
+        } == true
+        if (!canSend()) return@withContext Outcome.Skipped("记忆素材授权已变化")
+        // Recheck even for explicit endpoint compatibility fallbacks, before the request enqueues.
+        val guardedClient = scheduledClientFactory?.invoke {
+            if (!canSend()) throw ConsentChanged()
+        } ?: client
         val result = try {
-            client.complete(config, prompt)
+            guardedClient.complete(config, prompt)
+        } catch (_: ConsentChanged) {
+            return@withContext Outcome.Skipped("记忆素材授权已变化")
         } catch (e: IOException) {
             return@withContext Outcome.Failed("网络异常：${e.message?.take(80)}")
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -78,30 +102,36 @@ class MemoryPipeline(
 
         budget.record(BudgetGuard.USE_MEMORY, result.tokensIn, result.tokensOut)
 
+        if (!approvalsStillCurrent()) return@withContext Outcome.Skipped("记忆素材授权已变化")
         when (val parsed = SafeParser.parseMemory(result.content)) {
             is SafeParser.Result.Failed -> Outcome.Failed(parsed.reason)
             is SafeParser.Result.Ok -> {
-                var created = 0
-                var updated = 0
-                val sentRefs = memoLines.mapTo(hashSetOf()) { it.substringBefore(' ') }
-                for (fact in parsed.value) {
-                    val refs = fact.refs.distinct().filter { it in sentRefs }
-                    if (refs.isEmpty()) continue
-                    when (merge(fact.copy(refs = refs))) {
-                        MergeResult.CREATED -> created++
-                        MergeResult.UPDATED -> updated++
-                        MergeResult.SKIPPED -> Unit
-                    }
+                // A misleading citation cannot preserve a reply generated from forgotten text.
+                // Serialize user consent updates with this single atomic batch write.
+                commitWithConsent {
+                    forgotten.withAllowedRefs(admission, sentRefs) {
+                        // Same Room transaction as merging all facts.
+                        StoredContentEpoch.ensure(db)
+                        if (!approvalsStillCurrent()) return@withAllowedRefs Outcome.Skipped("记忆素材授权已变化")
+                        var created = 0
+                        var updated = 0
+                        for (fact in parsed.value) {
+                            val refs = fact.refs.distinct().filter { it in sentRefs }
+                            if (refs.isEmpty()) continue
+                            when (merge(fact.copy(refs = refs))) {
+                                MergeResult.CREATED -> created++
+                                MergeResult.UPDATED -> updated++
+                                MergeResult.SKIPPED -> Unit
+                            }
+                        }
+                        if (created == 0 && updated == 0) Outcome.Nothing else Outcome.Created(created, updated)
+                    } ?: Outcome.Nothing
                 }
-                if (created == 0 && updated == 0) Outcome.Nothing else Outcome.Created(created, updated)
             }
         }
     }
 
-    // A stored proposal or an archive missing provenance isn't permission to send its text.
-    // SHARE has no producer with an explicit user-approval contract in this app.
-    private fun isAffirmedMemoOrigin(origin: String?): Boolean =
-        origin == "MANUAL" || origin == "AI_CONFIRMED"
+    private class ConsentChanged : IOException()
 
     private enum class MergeResult { CREATED, UPDATED, SKIPPED }
 

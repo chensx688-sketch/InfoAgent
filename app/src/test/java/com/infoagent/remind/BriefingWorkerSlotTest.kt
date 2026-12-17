@@ -37,6 +37,63 @@ class BriefingWorkerSlotTest {
     private fun db(name: String) = InfoAgentDatabase.build(ApplicationProvider.getApplicationContext<Context>(), name)
     private fun time(t: ZonedDateTime) = t.toInstant().toEpochMilli()
 
+    @Test fun pauseFencesQueuedAndClaimedWorkAndResumeNeverReplaysPausedSlots() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val database = db("brief-pause-native.db")
+        try {
+            assertTrue(BriefingPrefs.scheduledEnabled(context))
+            var now = time(start)
+            val config = {
+                val saved = BriefingPrefs.snapshot(context)
+                BriefDurablePlanStore.Snapshot(saved.revision, start.zone, saved.slots, saved.enabled)
+            }
+            val tickets = mutableListOf<BriefingScheduler.Dispatch>()
+            BriefingScheduler.dispatchDurable(database, { now }, config, { tickets.add(it) })
+            val morning = tickets.single { it.window == "MORNING" }
+            val afternoon = tickets.single { it.window == "AFTERNOON" }
+            now = time(start.plusHours(1))
+            val claimed = requireNotNull(BriefDurablePlanStore.claim(database, morning.id, morning.window,
+                morning.ticket, "original", { now }, config))
+            val initialRevision = config().revision
+            assertTrue(BriefingPrefs.saveScheduledEnabled(context, false))
+            assertFalse(BriefingPrefs.scheduledEnabled(context))
+            assertTrue(initialRevision != config().revision)
+            val pausedRevision = config().revision
+            assertTrue(BriefingPrefs.saveScheduledEnabled(context, false))
+            assertEquals(pausedRevision, config().revision)
+            val configStub = ApiConfig("https://unused.invalid", apiKey = "fixture", model = "fixture")
+            var sent = 0
+            val guarded = GuardedScheduledBriefClient(object : AgentClient {
+                override suspend fun complete(config: ApiConfig, messages: List<ChatMessage>,
+                    onDelta: ((String) -> Unit)?): ChatResult {
+                    sent++
+                    return ChatResult("fixture")
+                }
+                override fun cancel() = Unit
+            }) { BriefDurablePlanStore.isCurrent(database, claimed, config) }
+            assertTrue(runCatching { guarded.complete(configStub, emptyList()) }.exceptionOrNull() is ObsoleteBriefTicket)
+            assertEquals(0, sent)
+            now = time(start.plusHours(5))
+            assertNull(BriefingWorker.executeTicket(database, afternoon.id, afternoon.window, afternoon.ticket,
+                "queued", { now }, config) { sent++; true })
+            val paused = BriefDurablePlanStore.health(database, config(), now)
+            assertNull(paused.nextPlanAt)
+            assertEquals(BriefDurablePlanStore.HealthPhase.PAUSED,
+                paused.slots.single { it.slot.window == "AFTERNOON" }.phase)
+            BriefingScheduler.dispatchDurable(database, { now }, config) { error("paused enqueue") }
+            assertTrue(BriefingPrefs.saveScheduledEnabled(context, true))
+            val resumed = mutableListOf<BriefingScheduler.Dispatch>()
+            BriefingScheduler.dispatchDurable(database, { now }, config, { resumed.add(it) })
+            assertTrue(resumed.isNotEmpty())
+            assertTrue(resumed.none { it.recovery || it.id == morning.id || it.id == afternoon.id })
+            assertFalse(BriefDurablePlanStore.updateClaim(database, claimed, "FIRED", null, null, { now }, config))
+            assertEquals(0, sent)
+        } finally {
+            BriefingPrefs.saveScheduledEnabled(context, true)
+            database.close()
+        }
+    }
+
     @Test fun processExitsBeforeEnqueueThenBootFindsOnlyRegisteredDueRowAndOneRunnerWins() = runBlocking {
         val name = "brief-durable-worker-process.db"
         var database = db(name)
@@ -85,6 +142,60 @@ class BriefingWorkerSlotTest {
             assertEquals(listOf(true), races.filterNotNull())
             assertEquals("FIRED", database.scheduleDao().scheduledRun(delayed.id)?.state)
             assertEquals("PENDING", database.scheduleDao().scheduledRun(legacy)?.state)
+        } finally {
+            database.close()
+        }
+    }
+
+    @Test fun earlyConcurrentWorkersReticketOnceAndFreshRequestSurvivesFailedEnqueue() = runBlocking {
+        val name = "brief-durable-worker-early.db"
+        var database = db(name)
+        var now = time(start)
+        try {
+            val plans = mutableListOf<BriefingScheduler.Dispatch>()
+            BriefingScheduler.dispatchDurable(database, { now }, { snapshot }, { plans.add(it) })
+            val old = plans.single { it.window == "MORNING" }
+            val expectedAt = time(start.plusHours(1))
+            suspend fun rearm(ticket: String = old.ticket, config: BriefDurablePlanStore.Snapshot = snapshot) =
+                BriefDurablePlanStore.rearmEarly(database, old.id, old.window, ticket, { now }, { config })
+            assertEquals(BriefDurablePlanStore.EarlyPlan.NOT_CURRENT, rearm(old.ticket + "invalid"))
+            assertEquals(BriefDurablePlanStore.EarlyPlan.NOT_CURRENT, rearm(config = snapshot.copy(revision = "different")))
+            assertEquals(BriefDurablePlanStore.EarlyPlan.NOT_CURRENT, rearm(config = snapshot.copy(zone = java.time.ZoneId.of("UTC"))))
+            now = expectedAt - 15 * 60_000
+            val races = List(2) { async(Dispatchers.Default) { rearm() } }.awaitAll()
+            assertEquals(1, races.count { it == BriefDurablePlanStore.EarlyPlan.ROTATED })
+            assertEquals(1, races.count { it == BriefDurablePlanStore.EarlyPlan.NOT_CURRENT })
+
+            val abandoned = runCatching {
+                BriefingScheduler.dispatchDurable(database, { now }, { snapshot }) {
+                    if (it.id == old.id) throw IOException("fixture enqueue failure")
+                }
+            }
+            assertTrue(abandoned.exceptionOrNull() is IOException)
+            database.close()
+            database = db(name)
+            val rediscovered = mutableListOf<BriefingScheduler.Dispatch>()
+            BriefingScheduler.dispatchDurable(database, { now }, { snapshot }, { rediscovered.add(it) })
+            val fresh = rediscovered.single { it.id == old.id }
+            assertTrue(fresh.ticket != old.ticket && fresh.uniqueName != old.uniqueName)
+            assertFalse(fresh.recovery)
+            assertEquals(15 * 60_000L, fresh.delayMs)
+            assertEquals(expectedAt, database.scheduleDao().scheduledRun(old.id)?.expectedAt)
+
+            now = expectedAt
+            assertEquals(BriefDurablePlanStore.EarlyPlan.NOW_DUE, rearm(ticket = fresh.ticket))
+            var calls = 0
+            suspend fun process(item: BriefingScheduler.Dispatch, owner: String) =
+                BriefingWorker.executeTicket(database, item.id, item.window, item.ticket, owner, { now }, { snapshot }) {
+                    calls++
+                    BriefDurablePlanStore.updateClaim(database, it, "FIRED", null, null, { now }, { snapshot })
+                }
+            assertNull(process(old, "abandoned-original"))
+            assertEquals(true, process(fresh, "fresh-request"))
+            assertNull(process(fresh, "another-request"))
+            assertEquals(1, calls)
+            now -= 60_000
+            assertEquals(BriefDurablePlanStore.EarlyPlan.NOT_CURRENT, rearm(ticket = fresh.ticket))
         } finally {
             database.close()
         }

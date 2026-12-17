@@ -74,9 +74,16 @@ interface ScheduleDao {
     @Query(
         "UPDATE reminder SET fired = 1, fired_at = :now WHERE id = :id AND fired = 0 AND fire_at <= :now " +
             "AND (memo_id IS NULL OR EXISTS (SELECT 1 FROM memo_item m WHERE m.id = reminder.memo_id " +
-            "AND m.done = 0 AND m.assigned_time = reminder.fire_at))",
+            "AND m.done = 0 AND (m.reminder_lead_minutes IN (0,15) AND m.assigned_time - m.reminder_lead_minutes * 60000 = reminder.fire_at)))",
     )
     suspend fun claimReminder(id: Long, now: Long): Int
+
+    @Query(
+        "SELECT EXISTS(SELECT 1 FROM reminder r WHERE r.id = :id AND r.fired = 1 AND r.fired_at = :claimedAt " +
+            "AND (r.memo_id IS NULL OR EXISTS (SELECT 1 FROM memo_item m WHERE m.id = r.memo_id AND m.done = 0 " +
+            "AND m.reminder_lead_minutes IN (0,15) AND m.assigned_time - m.reminder_lead_minutes * 60000 = r.fire_at)))",
+    )
+    suspend fun stillOwnsReminderClaim(id: Long, claimedAt: Long): Boolean
 
     @Query("UPDATE reminder SET fired = 0, fired_at = NULL WHERE id = :id AND fired_at = :now")
     suspend fun releaseReminder(id: Long, now: Long)

@@ -37,6 +37,26 @@ class ExportImportTest {
     private fun db(name: String): InfoAgentDatabase = InfoAgentDatabase.build(context, name).also { dbs.add(it) }
 
     @Test
+    fun reminderOffsetSurvivesBackupAndLegacyKeepsSameInstant() = runBlocking {
+        val source = db("reminder-lead-source.db")
+        val deadline = 2_000_000_000_000L
+        val id = com.infoagent.data.repo.MemoRepository(source).add("TEMP", "合成截止时间", deadline, reminderLeadMinutes = 15)
+        val backup = ExportService(source).export()
+        val restored = db("reminder-lead-v7.db")
+        ImportService(restored).restore(backup)
+        val memo = requireNotNull(restored.memoDao().byId(id))
+        assertEquals(deadline, memo.assignedTime)
+        assertEquals(15, memo.reminderLeadMinutes)
+        assertEquals(deadline - 900_000L, com.infoagent.data.db.MemoScheduleTime.at(memo))
+
+        val legacy = JSONObject(backup).put("schema_version", 6)
+        legacy.getJSONObject("tables").getJSONArray("memo_item").getJSONObject(0).remove("reminder_lead_minutes")
+        val legacyDb = db("reminder-lead-v6.db")
+        ImportService(legacyDb).restore(legacy.toString())
+        assertEquals(deadline, com.infoagent.data.db.MemoScheduleTime.at(requireNotNull(legacyDb.memoDao().byId(id))))
+    }
+
+    @Test
     fun recycleSnapshotFailureLeavesOriginalMessageAndMemoIntact() = runBlocking {
         val d = db("recycle-snapshot-failure.db")
         val repo = MessageRepository(d)
@@ -176,7 +196,7 @@ class ExportImportTest {
             ),
         )
         val backup = ExportService(src).export()
-        assertTrue("schema_version 应升到 6：$backup", backup.contains("\"schema_version\": 6"))
+        assertTrue("schema_version 应升到 7：$backup", backup.contains("\"schema_version\": 7"))
 
         val dst = db("exp-mem-dst.db")
         ImportService(dst).restore(backup)

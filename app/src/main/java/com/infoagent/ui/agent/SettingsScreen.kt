@@ -34,8 +34,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
-import com.infoagent.ui.design.WorkspaceHeader
 import com.infoagent.ui.design.WorkspaceToolbarAction
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material3.AlertDialog
@@ -78,7 +76,7 @@ fun SettingsScreen(
     val loading by vm.loading.collectAsState()
     val saving by vm.saving.collectAsState()
     Column(Modifier.fillMaxSize().imePadding()) {
-        WorkspaceHeader(
+        com.infoagent.ui.design.WorkspaceBackHeader(
             title = when (section) {
                 "model" -> "模型"
                 "capture" -> "消息采集"
@@ -90,14 +88,9 @@ fun SettingsScreen(
                 "about" -> "关于"
                 else -> "设置"
             },
+            onBack = onBack,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-        ) {
-            onBack?.let { back ->
-                WorkspaceToolbarAction("返回", onClick = back) {
-                    Icon(Icons.Filled.ArrowBack, contentDescription = null)
-                }
-            }
-        }
+        )
         if (loading) {
             com.infoagent.ui.design.AppSkeleton(lines = 6, label = "正在读取设置…", modifier = Modifier.padding(16.dp))
         } else if (section !in setOf("model", "capture", "brief", "enrich", "data", "cloud", "about", "permissions")) {
@@ -113,6 +106,10 @@ fun SettingsScreen(
                 toast = toast,
                 saving = saving,
                 onSave = vm::saveSettings,
+                modelControls = {
+                    if (section == "model") ModelPresetControls(vm, saving, draft.apiKeyPresent)
+                },
+                modelFormRevision = vm.modelFormRevision.collectAsState().value,
                 onToastClear = vm::clearToast,
                 onOpenSection = onOpenSection,
             )
@@ -128,6 +125,8 @@ private fun SettingsTab(
     saving: Boolean,
     onSave: (String, String, String, Double, Int, String) -> Unit,
     onToastClear: () -> Unit,
+    modelControls: @Composable () -> Unit,
+    modelFormRevision: Int,
     onOpenSection: ((String) -> Unit)?,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -209,12 +208,13 @@ private fun SettingsTab(
             scope.launch {
                 ioMessage = try {
                     val report = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        val data = requireNotNull(context.contentResolver.openInputStream(uri)).use { input ->
-                            com.infoagent.data.export.ImportService.readBackup(input)
+                        val db = com.infoagent.data.db.InfoAgentDatabase.get(context)
+                        com.infoagent.data.db.StoredContentEpoch.scoped(db) {
+                            val data = requireNotNull(context.contentResolver.openInputStream(uri)).use { input ->
+                                com.infoagent.data.export.ImportService.readBackup(input)
+                            }
+                            com.infoagent.data.export.ImportService(db).restore(data)
                         }
-                        com.infoagent.data.export.ImportService(
-                            com.infoagent.data.db.InfoAgentDatabase.get(context),
-                        ).restore(data)
                     }
                     val summary = "导入完成，新增消息 ${report.messagesImported} 条，跳过 ${report.messagesSkipped} 条，备忘 ${report.memosImported} 条"
                     try {
@@ -225,10 +225,14 @@ private fun SettingsTab(
                     } catch (_: Exception) {
                         "$summary。部分提醒未恢复，请检查系统权限"
                     }
+                } catch (_: com.infoagent.data.db.StoredContentEpoch.Changed) {
+                    "导入期间清理了本机数据；请重新选择备份文件"
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (_: com.infoagent.data.export.ImportService.TooLarge) {
                     "备份超过 12 MiB（12,582,912 字节），未导入"
+                } catch (e: com.infoagent.data.export.ImportService.ForgottenMemoryConflict) {
+                    e.message
                 } catch (e: com.infoagent.data.export.ImportService.RestoreConflict) {
                     e.message
                 } catch (e: com.infoagent.data.export.ImportService.UnsupportedSchema) {
@@ -242,7 +246,8 @@ private fun SettingsTab(
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)
             .background(MaterialTheme.colorScheme.surfaceContainerLow, RoundedCornerShape(22.dp)).padding(16.dp)) {
         if (show("model")) {
-            ModelConnectionForm(
+            modelControls()
+            androidx.compose.runtime.key(modelFormRevision) { ModelConnectionForm(
                 draft = draft,
                 saveFeedback = toast,
                 onSave = onSave,
@@ -251,7 +256,7 @@ private fun SettingsTab(
                     com.infoagent.agent.ModelCheck.test(context.applicationContext, address, path, model, key)
                 },
                 onClearSaveFeedback = onToastClear,
-            )
+            ) }
         }
         if (show("enrich")) {
             EnrichSettingsSection(context)
@@ -303,6 +308,42 @@ private fun SettingsTab(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 6.dp),
+        )
+        var scheduledBriefEnabled by remember {
+            mutableStateOf(com.infoagent.remind.BriefingPrefs.scheduledEnabled(context))
+        }
+        var savingScheduledBrief by remember { mutableStateOf(false) }
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+        ) {
+            Text("定时 AI 简报", Modifier.weight(1f))
+            LiquidSwitch(checked = scheduledBriefEnabled, label = "定时 AI 简报",
+                enabled = !savingScheduledBrief, onCheckedChange = { enabled ->
+                    if (!savingScheduledBrief) {
+                        savingScheduledBrief = true
+                        scope.launch {
+                            try {
+                                val saved = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    com.infoagent.remind.BriefingPrefs.saveScheduledEnabled(context, enabled)
+                                }
+                                scheduledBriefEnabled = com.infoagent.remind.BriefingPrefs.scheduledEnabled(context)
+                                if (saved) {
+                                    com.infoagent.remind.BriefingScheduler.scheduleAll(context)
+                                    briefConfigurationChanged++
+                                } else android.widget.Toast.makeText(context, "无法保存定时简报开关，请重试",
+                                    android.widget.Toast.LENGTH_SHORT).show()
+                            } finally {
+                                savingScheduledBrief = false
+                            }
+                        }
+                    }
+                })
+        }
+        Text(
+            "关闭后不再自动生成，也不补跑关闭期间的档期。已有简报和手动生成不受影响。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         val savedBriefingTimes = remember { com.infoagent.remind.BriefingPrefs.times(context) }
         val morningTime = remember { androidx.compose.runtime.mutableStateOf(savedBriefingTimes.morning.text()) }
@@ -615,7 +656,8 @@ private fun SettingsTab(
         Spacer(Modifier.height(20.dp))
         Text("关于", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
         Text(
-            "信息小agent ${com.infoagent.BuildConfig.VERSION_NAME} · 数据只存本机",
+            "${androidx.compose.ui.res.stringResource(com.infoagent.R.string.app_name)} " +
+                "${com.infoagent.BuildConfig.VERSION_NAME} · 数据只存本机",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -747,14 +789,14 @@ internal fun ModelConnectionForm(
                         checkJob?.start()
                     }
                 },
-                enabled = !checking,
+                enabled = !checking && !saving,
             ) { Text(if (checking) "测试中…" else "测试连接") }
         }
         checkText?.let { ConnectionFeedback(it, modelCheckFeedbackTone(it)) }
         saveFeedback?.let {
             ConnectionFeedback(
                 message = it,
-                tone = if (it == "已保存") ConnectionFeedbackTone.Success else ConnectionFeedbackTone.Error,
+                tone = if (it in setOf("已保存", "已保存当前配置", "已切换模型", "已移除预设", "已切换任务模型")) ConnectionFeedbackTone.Success else ConnectionFeedbackTone.Error,
                 onDismiss = onClearSaveFeedback,
             )
         }
