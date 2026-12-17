@@ -1,6 +1,9 @@
 package com.infoagent.agent
 
-import kotlinx.coroutines.suspendCancellableCoroutine
+import com.infoagent.data.db.AiConversationPrivacy
+import com.infoagent.data.db.AiConversationPrivacy.WirePermit
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ensureActive
 import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -11,7 +14,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.TimeUnit
-import kotlin.coroutines.resumeWithException
+import kotlin.coroutines.coroutineContext
 
 /** P1-2：配置模型下沉到 core；保留别名，agent 内现有代码无需改 import */
 typealias ApiConfig = com.infoagent.core.ApiConfig
@@ -39,7 +42,10 @@ interface AgentClient {
 }
 
 /** 对外只给状态码，兼容性判断在客户端内部处理，避免接口回显密钥或聊天正文。 */
-class ApiHttpException(val code: Int, message: String, internal val detail: String = "") : IOException(message)
+class ApiHttpException(val code: Int, message: String, internal val detail: String = "") : IOException(message) {
+    // Set only by the concrete transport after it observes an actual rejected response.
+    internal var rejectedAttempt: WirePermit? = null
+}
 
 /**
  * OpenAI 兼容客户端（§8.1）：SSE 流式；event-only 空 data 帧丢弃（D14）；
@@ -58,6 +64,8 @@ class OpenAiCompatibleClient(
                 .callTimeout(120, TimeUnit.SECONDS)
                 .connectTimeout(30, TimeUnit.SECONDS)
                 .readTimeout(60, TimeUnit.SECONDS)
+                // All provider retries must cross the explicit authorization guard again.
+                .retryOnConnectionFailure(false)
                 // A provider redirect is not permission to resend personal prompt data to another address.
                 .followRedirects(false)
                 .followSslRedirects(false)
@@ -96,9 +104,15 @@ class OpenAiCompatibleClient(
                 } // 流式成功直接返回
             } catch (e: IOException) {
                 // C5：已经吐字后失败不再回退非流式，否则半截流 + 完整结果会叠加
-                if (received || (e is ApiHttpException && e.code !in setOf(400, 406, 415, 422)) ||
+                if (e is AiConversationPrivacy.Revoked || e is MessageWireSources.Changed || received || (e is ApiHttpException && e.code !in setOf(400, 406, 415, 422)) ||
                     (!transportRetry && e !is ApiHttpException)
                 ) throw e
+                if (e is ApiHttpException && ProviderCompatibilityRejection.matches(
+                        e.detail, setOf("response_format", "stream_options", "max_tokens"),
+                    )
+                ) {
+                    e.rejectedAttempt?.settleCompatibilityRejection()
+                }
             }
         }
         return nonStreaming(config, messages)
@@ -135,20 +149,38 @@ class OpenAiCompatibleClient(
         return body.toString()
     }
 
-    private fun buildRequest(config: ApiConfig, body: String): Request {
+    private val guardedHttp: OkHttpClient by lazy {
+        val check = okhttp3.Interceptor { chain ->
+            chain.request().tag(WirePermit::class.java)?.ensure()
+            chain.proceed(chain.request())
+        }
+        // Application guard runs before connecting; network guard runs before writing headers.
+        http.newBuilder().apply {
+            interceptors().add(0, check)
+            networkInterceptors().add(0, check)
+            retryOnConnectionFailure(false)
+        }.build()
+    }
+
+    private fun buildRequest(config: ApiConfig, body: String, permit: WirePermit?): Request {
         val payload = body.toRequestBody("application/json".toMediaType())
-        val requestBody = if (transportRetry) payload else object : okhttp3.RequestBody() {
+        val requestBody = if (transportRetry && permit == null) payload else object : okhttp3.RequestBody() {
             override fun contentType() = payload.contentType()
             override fun contentLength() = payload.contentLength()
             // Also prevent automatic OkHttp follow-ups such as an HTTP 503 with Retry-After: 0.
             override fun isOneShot() = true
-            override fun writeTo(sink: okio.BufferedSink) = payload.writeTo(sink)
+            override fun writeTo(sink: okio.BufferedSink) {
+                permit?.beginBodyWrite()
+                payload.writeTo(sink)
+                permit?.ensure()
+            }
         }
         return Request.Builder()
             .url(endpointUrl(config))
             .addHeader("Authorization", "Bearer ${config.apiKey}")
             .addHeader("Content-Type", "application/json")
             .post(requestBody)
+            .tag(WirePermit::class.java, permit)
             .build()
     }
 
@@ -182,6 +214,9 @@ class OpenAiCompatibleClient(
                 if (e.code == 400 && maxKey == "max_tokens" && "max_tokens" in body &&
                     ("max_completion_tokens" in body || "unsupported" in body || "unknown parameter" in body)
                 ) {
+                    if (ProviderCompatibilityRejection.matches(e.detail, setOf(maxKey))) {
+                        e.rejectedAttempt?.settleCompatibilityRejection()
+                    }
                     needsCompletionTokens = true
                     return@forEachIndexed
                 }
@@ -189,6 +224,10 @@ class OpenAiCompatibleClient(
                     throw java.io.IOException("素材过长：超出模型上下文限制，请缩短素材或换更大上下文模型")
                 }
                 if (e.code != 400 || index == variants.lastIndex) throw e
+                val sentOptions = if (jsonMode) setOf(maxKey, "response_format") else setOf(maxKey)
+                if (ProviderCompatibilityRejection.matches(e.detail, sentOptions)) {
+                    e.rejectedAttempt?.settleCompatibilityRejection()
+                }
             }
         }
         throw last ?: java.io.IOException("请求失败")
@@ -207,7 +246,7 @@ class OpenAiCompatibleClient(
             } catch (e: InvalidModelResponse) {
                 throw e
             } catch (e: java.io.IOException) {
-                if (attempt >= 1) throw e
+                if (e is AiConversationPrivacy.Revoked || e is MessageWireSources.Changed || attempt >= 1) throw e
             }
             attempt++
             kotlinx.coroutines.delay(400L * attempt)
@@ -218,11 +257,12 @@ class OpenAiCompatibleClient(
         beforeRequest()
         ModelWireGuard.ensureIfScoped()
         com.infoagent.data.db.StoredContentEpoch.ensureIfScoped()
-        val call = http.newCall(buildRequest(config, body))
-        return call.readResponse { r ->
+        val permit = ModelWireGuard.permit()
+        val call = (if (permit == null) http else guardedHttp).newCall(buildRequest(config, body, permit))
+        return call.readResponse(permit) { r ->
             if (!r.isSuccessful) {
                 val detail = if (r.code == 400) runCatching { r.peekBody(2048).string() }.getOrDefault("") else ""
-                throw ApiHttpException(r.code, "HTTP ${r.code}", detail)
+                throw ApiHttpException(r.code, "HTTP ${r.code}", detail).also { it.rejectedAttempt = permit }
             }
             val text = r.body?.string().orEmpty()
             val obj = runCatching { JSONObject(text) }.getOrElse { throw InvalidModelResponse("响应非 JSON") }
@@ -246,9 +286,15 @@ class OpenAiCompatibleClient(
         beforeRequest()
         ModelWireGuard.ensureIfScoped()
         com.infoagent.data.db.StoredContentEpoch.ensureIfScoped()
-        val call = http.newCall(buildRequest(config, body))
-        return call.readResponse { r ->
-            if (!r.isSuccessful) throw ApiHttpException(r.code, "HTTP ${r.code}")
+        val permit = ModelWireGuard.permit()
+        val call = (if (permit == null) http else guardedHttp).newCall(buildRequest(config, body, permit))
+        return call.readResponse(permit) { r ->
+            if (!r.isSuccessful) {
+                val detail = if (r.code in setOf(400, 406, 415, 422)) {
+                    runCatching { r.peekBody(2048).string() }.getOrDefault("")
+                } else ""
+                throw ApiHttpException(r.code, "HTTP ${r.code}", detail).also { it.rejectedAttempt = permit }
+            }
             val source = r.body?.source() ?: throw IOException("空响应体")
             val buffer = StringBuilder()
             var tokensOut = 0L
@@ -297,16 +343,32 @@ class OpenAiCompatibleClient(
 private class InvalidModelResponse(message: String) : IOException(message)
 
 /** 读取正文也在 OkHttp 线程完成，超时或用户取消时可中断卡住的流式读取。 */
-private suspend fun <T> Call.readResponse(read: (Response) -> T): T = suspendCancellableCoroutine { cont ->
-    cont.invokeOnCancellation { cancel() }
-    enqueue(object : okhttp3.Callback {
-        override fun onFailure(call: Call, e: IOException) {
-            if (cont.isActive) cont.resumeWithException(e)
-        }
+private suspend fun <T> Call.readResponse(permit: WirePermit?, read: (Response) -> T): T {
+    val response = CompletableDeferred<T>()
+    try {
+        val context = coroutineContext
+        if (permit != null) permit.cancel = ::cancel
+        ModelWireGuard.enqueue(permit) {
+            context.ensureActive()
+            enqueue(object : okhttp3.Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    val failure = runCatching { permit?.ensure() }.exceptionOrNull() ?: e
+                    response.completeExceptionally(failure)
+                }
 
-        override fun onResponse(call: Call, response: Response) {
-            val result = runCatching { response.use(read) }
-            if (cont.isActive) cont.resumeWith(result)
+                override fun onResponse(call: Call, incoming: Response) {
+                    if (response.isCancelled) incoming.close()
+                    else runCatching { incoming.use { permit?.ensure(); read(it) } }
+                        .fold(response::complete, response::completeExceptionally)
+                }
+            })
         }
-    })
+        return response.await().also { permit?.ensure() }
+    } finally {
+        permit?.release()
+        if (!response.isCompleted) {
+            response.cancel()
+            cancel()
+        }
+    }
 }

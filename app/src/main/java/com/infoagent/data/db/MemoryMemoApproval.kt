@@ -42,7 +42,8 @@ interface MemoryMemoApprovalDao {
     suspend fun clearAll()
 
     @Query("SELECT m.* FROM memo_item m WHERE m.kind = 'TEMP' AND m.cycle_date = :date " +
-        "AND m.origin = 'MANUAL' AND m.source_msg_id IS NULL AND coalesce(m.source_app, '') = '' " +
+        "AND m.ai_origin_proof = " + MemoAiOrigin.USER + " AND m.origin = 'MANUAL' " +
+        "AND m.source_msg_id IS NULL AND coalesce(m.source_app, '') = '' " +
         "AND coalesce(m.source_conv, '') = '' AND m.calendar_event_id IS NULL AND trim(m.text) != '' " +
         "AND NOT EXISTS(SELECT 1 FROM memo_source s WHERE s.memo_id = m.id) " +
         "ORDER BY m.sort_order, m.id LIMIT 12")

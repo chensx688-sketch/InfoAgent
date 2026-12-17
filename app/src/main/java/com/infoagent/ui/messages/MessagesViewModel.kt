@@ -25,6 +25,8 @@ import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -73,6 +75,8 @@ data class CaptureUiState(
     val message: String? = null,
     val checked: Boolean = false,
 )
+
+internal data class OriginalVisibility<T>(val value: T? = null, val failed: Boolean = false)
 
 internal sealed interface ConversationListSnapshot {
     data object Loading : ConversationListSnapshot
@@ -243,7 +247,11 @@ class MessagesViewModel internal constructor(
                     emit(ConversationListSnapshot.Unavailable)
                 }
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ConversationListSnapshot.Loading)
+        // Keep the page through short transitions; after observers stop, reload from Room
+        // rather than replaying old text which could have been withdrawn off-screen.
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(
+            stopTimeoutMillis = 5_000, replayExpirationMillis = 0,
+        ), ConversationListSnapshot.Loading)
 
     internal fun retryConversationRead() {
         conversationReadEpoch.update { it + 1 }
@@ -339,6 +347,25 @@ class MessagesViewModel internal constructor(
         }
     }
 
+    /** Never publish a cached result until its exact hit and context rows are still visible. */
+    internal fun watchSearchResults(query: String, appSource: String?): Flow<List<SearchHit>> = flow {
+        val hits = searchWithContext(query, appSource)
+        val ids = hits.flatMap { listOfNotNull(it.hit.id, it.before?.id, it.after?.id) }.distinct()
+        if (ids.isEmpty()) {
+            emit(emptyList())
+        } else {
+            emitAll(db.messageDao().observeSearchVisibleIds(ids).map { retainedIds ->
+                val visible = retainedIds.toHashSet()
+                hits.filter { it.hit.id in visible }.map { row ->
+                    row.copy(
+                        before = row.before?.takeIf { it.id in visible },
+                        after = row.after?.takeIf { it.id in visible },
+                    )
+                }
+            }.distinctUntilChanged())
+        }
+    }
+
     /** 置顶 / 取消置顶（与「关注」互不影响：关注决定简报优先级，置顶决定列表位置） */
     fun togglePin(peerId: String, app: String, origin: String, pinned: Boolean) = viewModelScope.launch {
         preferenceGuard.update(peerId, app, origin) { dao ->
@@ -348,25 +375,54 @@ class MessagesViewModel internal constructor(
 
     internal data class DayCopy(val text: String, val count: Int, val verifiedScope: Boolean, val limited: Boolean)
 
-    /** Same trusted app + peer + real notification only; pasted snippets never expand to adjacent records. */
-    internal suspend fun copyDayText(
+    internal data class CopyRowIdentity(
+        val id: Long, val peer: String, val sourceApp: String, val origin: String, val ts: Long, val dedupKey: String,
+    )
+
+    internal data class DayCopySelection(
+        val day: String, val from: Long, val to: Long, val zone: java.time.ZoneId, val peer: String,
+        val sourceApp: String?, val peerName: String, val visibleRows: List<CopyRowIdentity>,
+    ) {
+        val verifiedScope: Boolean get() = sourceApp != null
+    }
+
+    /** Capture the day and identity only, never text that could outlive a recall. */
+    internal fun selectDayForCopy(
         loaded: List<WechatMessageEntity>, day: String, peerId: String,
         appSource: String?, origin: String?, peerName: String,
-    ): DayCopy {
-        val scopeVerified = origin == "notification" && appSource in setOf("wechat", "qq") && DayBoundary.isValid(day)
-        val (count, messages) = if (scopeVerified) {
-            val source = requireNotNull(appSource)
-            val range = DayBoundary.dayRange(day)
-            db.withTransaction {
-                val dao = db.messageDao()
-                dao.countTranscriptDay(peerId, source, range[0], range[1]) to
-                    dao.transcriptDay(peerId, source, range[0], range[1], 1500)
+    ): DayCopySelection? {
+        if (!DayBoundary.isValid(day)) return null
+        val zone = DayBoundary.zone
+        val date = java.time.LocalDate.parse(day)
+        val from = date.atStartOfDay(zone).toInstant().toEpochMilli()
+        val to = date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        val source = appSource.takeIf { origin == "notification" && it in setOf("wechat", "qq") }
+        val visibleRows = if (source != null) emptyList() else loaded
+            .filter { it.peerId == peerId && it.appSource == appSource && it.source == origin &&
+                it.recalled == 0L && it.ts >= from && it.ts < to }
+            .map { CopyRowIdentity(it.id, it.peerId, it.appSource, it.source, it.ts, it.dedupKey) }
+        return DayCopySelection(day, from, to, zone, peerId, source, peerName, visibleRows)
+    }
+
+    /** Re-read the exact same day/source, or just the exact originally shown pasted rows. */
+    internal suspend fun copyDayText(selection: DayCopySelection): DayCopy {
+        val source = selection.sourceApp
+        val scopeVerified = selection.verifiedScope
+        val (count, messages) = db.withTransaction {
+            val dao = db.messageDao()
+            if (source != null) {
+                dao.countTranscriptDay(selection.peer, source, selection.from, selection.to) to
+                    dao.transcriptDay(selection.peer, source, selection.from, selection.to, 1500)
+            } else {
+                val identities = selection.visibleRows.associateBy { it.id }
+                val stillVisible = identities.keys.chunked(500).flatMap { dao.visibleSearchHits(it) }
+                    .filter { row -> identities[row.id] ==
+                        CopyRowIdentity(row.id, row.peerId, row.appSource, row.source, row.ts, row.dedupKey) }
+                    .sortedWith(compareBy({ it.ts }, { it.id }))
+                stillVisible.size to stillVisible
             }
-        } else {
-            val visible = loaded.filter { it.recalled == 0L && DayBoundary.dayOf(it.ts) == day }
-            visible.size to visible
         }
-        val body = MessageTranscript.dayText(messages, day, peerName)
+        val body = MessageTranscript.dayText(messages, selection.day, selection.peerName, selection.zone)
         val limited = messages.size < count || body.length > MessageTranscript.MAX_CHARS
         val text = if (body.isNotEmpty() && (limited || !scopeVerified)) {
             val description = if (limited) "本次仅复制前段，未复制整天；本机共有 $count 条。" else "仅复制当前已显示的消息。"
@@ -383,6 +439,21 @@ class MessagesViewModel internal constructor(
     internal fun marked(flag: Long, limit: Int) = db.messageDao().observeMarked(flag, limit)
     internal fun markedOriginal(id: Long) = db.messageDao().observeExactMessage(id)
 
+    private fun <T> Flow<T>.guardOriginalRead(): Flow<OriginalVisibility<T>> = map { OriginalVisibility(value = it) }.catch { e ->
+        if (e is CancellationException) throw e
+        emit(OriginalVisibility(failed = true))
+    }
+
+    internal fun visibleOriginalIds(ids: List<Long>): Flow<OriginalVisibility<List<Long>>> =
+        (if (ids.isEmpty()) kotlinx.coroutines.flow.flowOf(emptyList())
+         else db.messageDao().observeSearchVisibleIds(ids)).guardOriginalRead()
+
+    internal fun readOriginalLive(id: Long): Flow<OriginalVisibility<List<WechatMessageEntity>>> =
+        markedOriginal(id).guardOriginalRead()
+
+    internal suspend fun copyableOriginal(id: Long): WechatMessageEntity? =
+        db.messageDao().findById(id)?.takeIf { it.recalled == 0L }
+
     internal fun clearMarked(id: Long, flag: Long, report: (String) -> Unit) = viewModelScope.launch {
         try {
             report(if (db.messageDao().clearMark(id, flag) == 1) "已取消标记" else "标记已变化，无需再取消")
@@ -395,8 +466,8 @@ class MessagesViewModel internal constructor(
 
     internal suspend fun prepareMessageMemo(sourceId: Long) = MemoRepository(db).prepareMessageMemo(sourceId)
 
-    internal suspend fun saveMessageMemo(sourceId: Long, draft: String) =
-        MemoRepository(db).saveMessageMemo(sourceId, draft)
+    internal suspend fun saveMessageMemo(source: com.infoagent.data.repo.MessageMemoDraftResult.Ready, draft: String?) =
+        MemoRepository(db).saveMessageMemo(source, draft)
 
     fun deleteMessage(id: Long, report: (String) -> Unit) = viewModelScope.launch {
         report(com.infoagent.ui.util.deleteWithFeedback { repo.deleteMessage(id) })

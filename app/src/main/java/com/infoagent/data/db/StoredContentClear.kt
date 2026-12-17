@@ -6,11 +6,11 @@ import androidx.room.withTransaction
 internal object StoredContentClear {
     internal val retained = setOf(
         "conversation", "watch_rule", "provider_config", "model_route", "budget_counter",
-        "memory_forget_marker", "agent_lock", "notification_id_map", "stored_content_epoch",
+        "ai_conversation_rule", "memory_forget_marker", "agent_lock", "notification_id_map", "stored_content_epoch",
     )
 
     internal val removed = listOf(
-        "attach_item", "memo_source", "reply_disposition", "wechat_message", "memo_item", "memo_archive", "repeat_rule", "manual_weekly_memo",
+        "brief_memo_link", "attach_item", "memo_source", "reply_disposition", "wechat_message", "memo_item", "memo_archive", "repeat_rule", "manual_weekly_memo",
         "auto_memo_job", "auto_memo_progress", "followup_chat", "brief_followup_saved", "agent_trace", "brief_feedback",
         "agent_run", "scheduled_run", "reminder", "memory_fact", "memory_memo_approval", "streak",
         "recycle", "message_archive", "brief_slice", "brief_overflow", "enrich_cache",
@@ -29,9 +29,11 @@ internal object StoredContentClear {
                 "UPDATE stored_content_epoch SET generation = ?, capture_cutoff = MAX(capture_cutoff, ?) WHERE id = 1",
                 arrayOf(next, clock().coerceAtLeast(1L)),
             )
+            BackupPrivacyRevision.advance(sql)
             removed.forEach { sql.execSQL("DELETE FROM $it") }
             // Preserve explicit preferences instead of reopening collection from muted chats.
-            sql.execSQL("DELETE FROM conversation WHERE muted=0 AND priority=0 AND pinned=0")
+            sql.execSQL("DELETE FROM conversation WHERE muted=0 AND priority=0 AND pinned=0 AND " +
+                "NOT EXISTS(SELECT 1 FROM ai_conversation_rule WHERE ai_conversation_rule.peer_id = conversation.peer_id)")
             sql.execSQL("UPDATE conversation SET last_ts=NULL WHERE last_ts IS NOT NULL")
             sql.execSQL("DELETE FROM ${MessageFtsStore.TABLE}")
         }

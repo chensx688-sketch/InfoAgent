@@ -133,25 +133,24 @@ private fun SettingsTab(
     val show = fun(name: String) = section == null || section == name
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     var ioMessage by remember { mutableStateOf<String?>(null) }
-    var stagedBackupName by rememberSaveable { mutableStateOf<String?>(null) }
+    var backupPickerPending by rememberSaveable { mutableStateOf(false) }
     var exportBusy by remember { mutableStateOf(false) }
     val backupContext = context.applicationContext
     val exportLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/json"),
     ) { uri ->
-        val staged = com.infoagent.data.export.BackupExportStage.file(backupContext.cacheDir, stagedBackupName)
-        stagedBackupName = null
-        if (uri == null) {
-            staged?.delete()
-        } else if (staged == null) {
-            ioMessage = "临时备份已过期，请重新导出"
-        } else {
+        backupPickerPending = false
+        if (uri != null) {
             exportBusy = true
             scope.launch {
                 try {
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        com.infoagent.data.export.BackupExportStage.publish(
-                            staged,
+                        val db = com.infoagent.data.db.InfoAgentDatabase.get(backupContext)
+                        val exporter = com.infoagent.data.export.ExportService(db)
+                        com.infoagent.data.export.BackupExportStage.publishFresh(
+                            cacheDir = backupContext.cacheDir,
+                            snapshot = { com.infoagent.data.export.BackupPrivacyStamp.capture(db) },
+                            write = { exporter.exportTo(it) },
                             openOutput = { requireNotNull(backupContext.contentResolver.openOutputStream(uri, "w")) },
                             openInput = { requireNotNull(backupContext.contentResolver.openInputStream(uri)) },
                         )
@@ -159,44 +158,43 @@ private fun SettingsTab(
                     ioMessage = "已导出并校验备份（不含 API Key）"
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
+                } catch (_: com.infoagent.data.export.BackupExportStage.PrivacyChanged) {
+                    ioMessage = "备份期间本地记录有变化，没有写入备份内容。请重新导出。"
+                } catch (_: com.infoagent.data.export.ImportService.TooLarge) {
+                    ioMessage = "备份已超过 12 MiB（12,582,912 字节），未写入所选文档。"
                 } catch (_: Exception) {
                     ioMessage = "备份未通过写入校验，请勿使用本次新建的文件，换个位置重试"
                 } finally {
-                    staged.delete()
                     exportBusy = false
                 }
             }
         }
     }
     fun prepareBackup() {
-        if (exportBusy || stagedBackupName != null) return
+        if (exportBusy || backupPickerPending) return
         exportBusy = true
         ioMessage = null
         scope.launch {
-            var staged: java.io.File? = null
-            var handedOff = false
             try {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    staged = com.infoagent.data.export.BackupExportStage.prepare(backupContext.cacheDir) { output ->
+                    com.infoagent.data.export.BackupExportStage.preflight { output ->
                         com.infoagent.data.export.ExportService(
                             com.infoagent.data.db.InfoAgentDatabase.get(backupContext),
                         ).exportTo(output)
                     }
                 }
-                stagedBackupName = requireNotNull(staged).name
+                backupPickerPending = true
                 exportLauncher.launch("infoagent-backup.json")
-                handedOff = true
             } catch (e: kotlinx.coroutines.CancellationException) {
+                backupPickerPending = false
                 throw e
             } catch (_: com.infoagent.data.export.ImportService.TooLarge) {
+                backupPickerPending = false
                 ioMessage = "备份超过本版本可恢复的上限 12 MiB（12,582,912 字节），未创建备份文件。"
             } catch (_: Exception) {
+                backupPickerPending = false
                 ioMessage = "未能准备备份，请检查剩余空间并重试"
             } finally {
-                if (!handedOff) {
-                    stagedBackupName = null
-                    staged?.delete()
-                }
                 exportBusy = false
             }
         }
@@ -304,7 +302,7 @@ private fun SettingsTab(
             fontWeight = FontWeight.SemiBold)
         var briefConfigurationChanged by remember { mutableStateOf(0) }
         Text(
-            "按保存的时间安排生成；系统可能延迟，通知关闭不影响在应用内查看。",
+            "系统可能延迟；通知关闭后仍可在应用内查看。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 6.dp),
@@ -407,25 +405,19 @@ private fun SettingsTab(
         if (show("data")) {
         Spacer(Modifier.height(16.dp))
         Text(
-            "导入会跳过重复数据。若备份与本地记录冲突，会停止导入并保留本地数据。",
+            "备份保存到你选的位置，含聊天正文，不含 API Key。导入冲突时保留本地记录。",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.height(4.dp))
         SettingsActions {
-            LiquidButton(enabled = !exportBusy && stagedBackupName == null, onClick = ::prepareBackup) {
+            LiquidButton(enabled = !exportBusy && !backupPickerPending, onClick = ::prepareBackup) {
                 Text(if (exportBusy) "正在处理备份…" else "导出备份")
             }
             LiquidOutlinedButton(onClick = { importLauncher.launch(arrayOf("application/json", "text/plain")) }) {
                 Text("导入恢复")
             }
         }
-        Text(
-            "备份为本地 JSON（不含 API Key）；导入会做 schema 版本校验，重复消息按 dedup_key 跳过。",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = 6.dp),
-        )
         ioMessage?.let {
             Text(it, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 4.dp))
             LiquidTextButton(onClick = { ioMessage = null }) { Text("知道了") }

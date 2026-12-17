@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.infoagent.data.db.InfoAgentDatabase
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.first
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -223,7 +224,9 @@ class MessageRepositoryTest {
             val parsed = com.infoagent.capture.NotificationParser.parse(
                 com.infoagent.capture.RawNotification(pkg, "同名班级", content, null, "ref-context", "msg", ts),
             ) as com.infoagent.capture.ParseOutcome.Messages
-            return parsed.messages.single().copy(source = origin)
+            return parsed.messages.single().copy(
+                source = origin, conversationToken = "stable/$pkg", reportedMessageTime = ts,
+            )
         }
 
         val qq = com.infoagent.capture.NotificationParser.QQ
@@ -237,11 +240,26 @@ class MessageRepositoryTest {
         val one = RefFocusBuilder.load(dao, listOf(wxRef))
         assertEquals(listOf(wxContext, wxRef), one.rows.map { it.msg.id })
         assertEquals(listOf(wxRef), one.rows.filter { it.focused }.map { it.msg.id })
+        assertEquals(listOf("stable/$wx", "stable/$wx"), one.rows.map { it.msg.conversationToken })
+        assertEquals(listOf(t, t + 3L), one.rows.map { it.msg.reportedMessageTime })
         assertEquals(listOf(qqContext, qqRef), RefFocusBuilder.load(dao, listOf(qqRef)).rows.map { it.msg.id })
         assertEquals(listOf(paste), RefFocusBuilder.load(dao, listOf(paste)).rows.map { it.msg.id })
         val explicit = RefFocusBuilder.load(dao, listOf(qqRef, wxRef))
         assertEquals(listOf(wxContext, wxRef, qqRef), explicit.rows.map { it.msg.id })
         assertEquals(listOf(wxRef, qqRef), explicit.rows.filter { it.focused }.map { it.msg.id })
+        val original = requireNotNull(dao.findById(wxRef))
+        dao.updateRecalled(wxRef, 1)
+        val afterRecall = RefFocusBuilder.observeDisplayed(dao, one).first()
+        assertEquals(listOf(wxContext, wxRef), afterRecall.rows.map { it.msg.id })
+        assertEquals("", afterRecall.rows.single { it.focused }.msg.content)
+        assertEquals(1L, afterRecall.rows.single { it.focused }.msg.recalled)
+        assertEquals("stable/$wx", afterRecall.rows.single { it.focused }.msg.conversationToken)
+        assertEquals(t + 3L, afterRecall.rows.single { it.focused }.msg.reportedMessageTime)
+        dao.deleteById(wxRef)
+        assertEquals(wxRef, dao.insert(original.copy(appSource = "qq", dedupKey = "swapped-other-app")))
+        val afterReplacement = RefFocusBuilder.observeDisplayed(dao, one).first()
+        assertEquals(listOf(wxContext), afterReplacement.rows.map { it.msg.id })
+        assertEquals(0, afterReplacement.focusedCount)
     }
 
     @Test

@@ -14,7 +14,7 @@ import org.json.JSONObject
 class ExportService(private val db: InfoAgentDatabase) {
 
     companion object {
-        const val CURRENT_SCHEMA = 7
+        const val CURRENT_SCHEMA = 8
 
         /** A10：版本号取构建产物，避免导出文件头永远是 0.1.0 */
         val APP_VERSION: String = com.infoagent.BuildConfig.VERSION_NAME
@@ -25,7 +25,7 @@ class ExportService(private val db: InfoAgentDatabase) {
             "conversation" to listOf("peer_id", "name", "is_group", "last_ts", "priority", "muted", "pinned"),
             "watch_rule" to listOf("id", "rule_type", "value", "action", "created_at"),
             "attach_item" to listOf("id", "msg_id", "type", "content", "ts"),
-            "memo_item" to listOf("id", "kind", "text", "sort_order", "done", "cycle_date", "assigned_time", "reminder_lead_minutes", "origin", "source_app", "source_conv", "source_msg_id", "repeat_rule_id", "calendar_event_id", "created_at", "updated_at"),
+            "memo_item" to listOf("id", "kind", "text", "sort_order", "done", "cycle_date", "assigned_time", "reminder_lead_minutes", "origin", "source_app", "source_conv", "source_msg_id", "repeat_rule_id", "calendar_event_id", "created_at", "updated_at", "ai_origin_proof"),
             "memo_source" to listOf("memo_id", "msg_id"),
             "memo_archive" to listOf("id", "memo_id", "archived_date", "text", "done", "origin", "source_conv"),
             "repeat_rule" to listOf("id", "memo_text", "freq", "weekdays", "active", "created_at"),
@@ -56,17 +56,40 @@ class ExportService(private val db: InfoAgentDatabase) {
     suspend fun exportTo(out: java.io.OutputStream, exportedAt: Long = System.currentTimeMillis()) {
         val writer = out.bufferedWriter(Charsets.UTF_8)
         writer.write("{\n  \"schema_version\": $CURRENT_SCHEMA,\n  \"app_version\": \"$APP_VERSION\",\n  \"exported_at\": $exportedAt,\n  \"tables\": {")
+        // Preserve identities for citations/dedup, never carry the payload of a tombstone.
+        // Remember only IDs we actually emitted as recalled. The attachment query also checks
+        // the current owning row, so a recall observed by either read suppresses its attachment.
+        val recalledInExport = mutableSetOf<Long>()
         TABLES.entries.forEachIndexed { tableIndex, (table, columns) ->
             if (tableIndex > 0) writer.write(",")
             writer.write("\n    \"$table\": [")
             var first = true
-            val sql = "SELECT ${columns.joinToString(",")} FROM $table"
+            val sql = when (table) {
+                "wechat_message" -> {
+                    val projection = columns.joinToString(",") {
+                        if (it == "content") "CASE WHEN recalled <> 0 THEN '' ELSE content END AS content"
+                        else it
+                    }
+                    "SELECT $projection FROM wechat_message"
+                }
+                "attach_item" -> {
+                    // Exact owner, not payload matching: another active message with the same
+                    // URL or quotation must still export its own attachment.
+                    val projection = columns.joinToString(",") { "a.$it" }
+                    "SELECT $projection FROM attach_item a INNER JOIN wechat_message m ON m.id = a.msg_id WHERE m.recalled = 0"
+                }
+                else -> "SELECT ${columns.joinToString(",")} FROM $table"
+            }
             db.openHelper.readableDatabase.query(sql).use { cursor ->
                 while (cursor.moveToNext()) {
-                    if (!first) writer.write(",")
-                    first = false
                     val row = JSONObject()
                     columns.forEachIndexed { i, col -> row.put(col, cursorValue(cursor, i)) }
+                    if (table == "wechat_message" && row.optLong("recalled") != 0L) {
+                        recalledInExport += row.getLong("id")
+                    }
+                    if (table == "attach_item" && row.optLong("msg_id") in recalledInExport) continue
+                    if (!first) writer.write(",")
+                    first = false
                     if (table == "wechat_message" && row.optLong("flagged") == 3L) {
                         // Older v6 readers retain important instead of silently losing both marks.
                         row.put("flagged", 1L).put("mark_bits", 3L)

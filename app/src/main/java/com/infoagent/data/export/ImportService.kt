@@ -117,7 +117,12 @@ class ImportService(private val db: InfoAgentDatabase) {
                 arrayOf(r.optLong("id"), r.optString("rule_type"), r.optString("value"), r.optString("action"), r.optLong("created_at")),
             )
         }
+        val privatePeers = db.aiConversationRuleDao().list().mapTo(hashSetOf()) { it.peerId }
         rows("conversation").forEach { r ->
+            // Clearing content retains a privacy-bearing conversation and its current
+            // preferences. Imported metadata cannot replace that local record.
+            val peer = r.optString("peer_id")
+            if (peer in privatePeers && db.messageDao().conversation(peer) != null) return@forEach
             // pinned 用 optLong 兜底：老备份里没有这一列，导入后当「未置顶」处理
             sqldb.insertPreserving(
                 "conversation", "peer_id,name,is_group,last_ts,priority,muted,pinned",
@@ -131,12 +136,21 @@ class ImportService(private val db: InfoAgentDatabase) {
         var imported = 0
         var skipped = 0
         val messageIdMap = mutableMapOf<Long, Long>()
+        val inaccessibleAttachmentOwners = mutableSetOf<Long>()
         rows("wechat_message").forEach { r ->
             val dedup = r.optString("dedup_key")
+            val oldId = r.optLong("id")
+            val recalled = r.optLong("recalled")
             val existing = dedup.takeIf { it.isNotEmpty() }?.let { db.messageDao().findByDedupKey(it) }
+            // A legacy active backup cannot recreate attachments for a local tombstone.
+            // A legacy tombstone also cannot add private attachments to an existing active row.
+            // In either case existing records are left unchanged, per the non-destructive import.
+            if (recalled != 0L || (existing != null && existing.recalled != 0L)) {
+                inaccessibleAttachmentOwners += oldId
+            }
             if (dedup.isEmpty() || existing != null) {
                 // 旧库的 id 可能恰好指向本机另一条消息，跳过重复也必须记录映射。
-                if (existing != null) messageIdMap[r.optLong("id")] = existing.id
+                if (existing != null) messageIdMap[oldId] = existing.id
                 skipped++
             } else {
                 val newId = db.messageDao().insert(
@@ -147,23 +161,34 @@ class ImportService(private val db: InfoAgentDatabase) {
                         sender = r.optString("sender"),
                         direction = r.optString("direction"),
                         msgType = r.optString("msg_type"),
-                        content = r.optString("content"),
+                        content = if (recalled == 0L) r.optString("content") else "",
                         ts = r.optLong("ts"),
                         firstTs = r.optLong("first_ts"),
                         lastTs = r.optLong("last_ts"),
-                        source = r.optString("source"),
+                        // A backup cannot recreate the permission attached to a real live
+                        // Android notification or make restored historical text model input.
+                        source = when (r.optString("source")) {
+                            "notification", "backup_notification" -> "backup_notification"
+                            else -> "backup"
+                        },
                         appSource = r.optString("app_source"),
                         dedupKey = dedup,
-                        recalled = r.optLong("recalled"),
+                        recalled = recalled,
                         archived = r.optLong("archived"),
                         flagged = if (r.optLong("flagged") == 1L && r.optLong("mark_bits") == 3L) 3L
                         else r.optLong("flagged").takeIf { it in 0L..2L } ?: 0L,
                     ),
                 )
-                messageIdMap[r.optLong("id")] = newId
+                messageIdMap[oldId] = newId
+                val peer = r.optString("peer_id")
+                if (peer in privatePeers) sqldb.execSQL(
+                    "UPDATE conversation SET last_ts=MAX(COALESCE(last_ts,0),?) WHERE peer_id=?",
+                    arrayOf(r.optLong("ts"), peer),
+                )
                 imported++
             }
         }
+        if (imported != 0) com.infoagent.data.db.BackupPrivacyRevision.advance(sqldb)
         // v3：时间轴片段，须等消息旧 id → 新 id 映射建立后恢复原话。
         rows("brief_slice").forEach { r ->
             sqldb.insertPreserving(
@@ -196,7 +221,7 @@ class ImportService(private val db: InfoAgentDatabase) {
         rows("attach_item").forEach { r ->
             val oldMsgId = r.optLong("msg_id")
             val newMsgId = messageIdMap[oldMsgId]
-            if (newMsgId != null) {
+            if (newMsgId != null && oldMsgId !in inaccessibleAttachmentOwners) {
                 sqldb.insertPreserving(
                     "attach_item", "msg_id,type,content,ts",
                     arrayOf(newMsgId, r.optString("type"), r.optString("content"), r.optLong("ts")),
@@ -214,7 +239,7 @@ class ImportService(private val db: InfoAgentDatabase) {
         }
         rows("memo_item").forEach { r ->
             val inserted = sqldb.insertPreserving(
-                "memo_item", "id,kind,text,sort_order,done,cycle_date,assigned_time,reminder_lead_minutes,origin,source_app,source_conv,source_msg_id,repeat_rule_id,calendar_event_id,created_at,updated_at",
+                "memo_item", "id,kind,text,sort_order,done,cycle_date,assigned_time,reminder_lead_minutes,origin,source_app,source_conv,source_msg_id,repeat_rule_id,calendar_event_id,created_at,updated_at,ai_origin_proof",
                 arrayOf(
                     r.optLong("id"), r.optString("kind"), r.optString("text"), r.optLong("sort_order"),
                     r.optLong("done"), r.optString("cycle_date"), r.optLongOrNull("assigned_time"),
@@ -222,9 +247,16 @@ class ImportService(private val db: InfoAgentDatabase) {
                     r.optString("origin"), r.optStringOrNull("source_app"), r.optStringOrNull("source_conv"),
                     r.optLongOrNull("source_msg_id")?.let { messageIdMap[it] }, r.optLongOrNull("repeat_rule_id"),
                     r.optLongOrNull("calendar_event_id"), r.optLong("created_at"), r.optLong("updated_at"),
+                    com.infoagent.data.db.MemoAiOrigin.fromBackup(r.optInt("ai_origin_proof")),
                 ),
+                localOnly = setOf("ai_origin_proof"),
             )
             if (inserted) memoCount++
+            else if (com.infoagent.data.db.MemoAiOrigin.fromBackup(r.optInt("ai_origin_proof")) ==
+                com.infoagent.data.db.MemoAiOrigin.BRIEF) {
+                sqldb.execSQL("UPDATE memo_item SET ai_origin_proof=? WHERE id=?",
+                    arrayOf(com.infoagent.data.db.MemoAiOrigin.BRIEF, r.optLong("id")))
+            }
         }
         rows("memo_source").forEach { r ->
             val oldMsg = r.optLong("msg_id")

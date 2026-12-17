@@ -23,6 +23,8 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         AgentRunEntity::class,
         FollowupChatEntity::class,
         SavedBriefFollowup::class,
+        BriefMemoLink::class,
+        AiConversationRule::class,
         AgentTraceEntity::class,
         BriefFeedbackEntity::class,
         BudgetCounterEntity::class,
@@ -57,6 +59,8 @@ abstract class InfoAgentDatabase : RoomDatabase() {
     abstract fun memoryDao(): MemoryDao
     abstract fun memoryForgetDao(): MemoryForgetDao
     abstract fun memoryMemoApprovalDao(): MemoryMemoApprovalDao
+    abstract fun briefMemoLinkDao(): BriefMemoLinkDao
+    abstract fun aiConversationRuleDao(): AiConversationRuleDao
     abstract fun briefSliceDao(): BriefSliceDao
     abstract fun briefFollowupHistoryDao(): BriefFollowupHistoryDao
     abstract fun briefOverflowDao(): BriefOverflowDao
@@ -449,6 +453,47 @@ abstract class InfoAgentDatabase : RoomDatabase() {
             }
         }
 
+        /** Local-only backup privacy revision. Do not rewrite content or the clear epoch. */
+        val MIGRATION_23_24 = object : androidx.room.migration.Migration(23, 24) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE stored_content_epoch ADD COLUMN backup_revision INTEGER NOT NULL DEFAULT 0")
+                BackupPrivacyRevision.install(db)
+            }
+        }
+
+        val MIGRATION_22_23 = object : androidx.room.migration.Migration(22, 23) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE memo_item ADD COLUMN ai_origin_proof INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("UPDATE memo_item SET ai_origin_proof=2 WHERE id IN (SELECT memo_id FROM brief_memo_link)")
+                db.execSQL("ALTER TABLE wechat_message ADD COLUMN conversation_token TEXT")
+                db.execSQL("ALTER TABLE wechat_message ADD COLUMN reported_message_time INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE ai_conversation_rule ADD COLUMN stable_token TEXT")
+            }
+        }
+
+        val MIGRATION_21_22 = object : androidx.room.migration.Migration(21, 22) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE ai_conversation_rule (app_source TEXT NOT NULL, peer_id TEXT NOT NULL, " +
+                    "local_only INTEGER NOT NULL, after_id INTEGER NOT NULL, after_ts INTEGER NOT NULL, " +
+                    "revision INTEGER NOT NULL, PRIMARY KEY(app_source, peer_id))")
+                db.execSQL("ALTER TABLE brief_slice ADD COLUMN ai_policy_revision INTEGER")
+            }
+        }
+
+        /** Earlier drafts held no durable identity. Do not guess links from matching titles. */
+        val MIGRATION_20_21 = object : androidx.room.migration.Migration(20, 21) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE brief_memo_link (" +
+                    "id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, slice_id INTEGER NOT NULL, " +
+                    "revision TEXT NOT NULL, slot INTEGER NOT NULL, memo_id INTEGER NOT NULL, " +
+                    "FOREIGN KEY(slice_id) REFERENCES brief_slice(id) ON DELETE CASCADE, " +
+                    "FOREIGN KEY(memo_id) REFERENCES memo_item(id) ON DELETE CASCADE)")
+                db.execSQL("CREATE UNIQUE INDEX index_brief_memo_link_slice_id_slot ON brief_memo_link(slice_id, slot)")
+                db.execSQL("CREATE UNIQUE INDEX index_brief_memo_link_memo_id ON brief_memo_link(memo_id)")
+                BriefMemoLink.installRevisionTrigger(db)
+            }
+        }
+
         val MIGRATION_19_20 = object : androidx.room.migration.Migration(19, 20) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE stored_content_epoch ADD COLUMN capture_cutoff INTEGER NOT NULL DEFAULT 0")
@@ -499,7 +544,7 @@ abstract class InfoAgentDatabase : RoomDatabase() {
                 .addMigrations(
                     MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6,
                     MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11,
-                    MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20,
+                    MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22, MIGRATION_22_23, MIGRATION_23_24,
                 )
                 .addCallback(Callback)
                 .build()
@@ -531,6 +576,8 @@ abstract class InfoAgentDatabase : RoomDatabase() {
 
             override fun onOpen(db: SupportSQLiteDatabase) {
                 super.onOpen(db)
+                BackupPrivacyRevision.install(db)
+                BriefMemoLink.installRevisionTrigger(db)
                 BriefFollowupHistory.installRevisionTrigger(db)
                 // 幂等：仅不存在则建，绝不 DROP（P0-1）
                 MessageFtsStore.ensureTable(db)

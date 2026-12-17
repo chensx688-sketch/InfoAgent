@@ -35,6 +35,9 @@ data class WechatMessageEntity(
     @ColumnInfo(name = "archived") val archived: Long = 0,
     /** 持久标记位：1 重要，2 稍后看，3 两者；旧 0/1/2 不变。 */
     @ColumnInfo(name = "flagged") val flagged: Long = 0,
+    // Notification metadata only; neither backups nor text previews can grant this proof.
+    @ColumnInfo(name = "conversation_token") val conversationToken: String? = null,
+    @ColumnInfo(name = "reported_message_time", defaultValue = "0") val reportedMessageTime: Long = 0,
 )
 
 @Entity(tableName = "conversation")

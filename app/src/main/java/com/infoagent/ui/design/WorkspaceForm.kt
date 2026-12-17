@@ -80,7 +80,6 @@ internal fun WorkspaceDraftField(
     maxLines: Int = 5,
     enabled: Boolean = true,
 ) {
-    val colors = MaterialTheme.colorScheme
     OutlinedTextField(
         modifier = modifier.fillMaxWidth(),
         value = value,
@@ -91,11 +90,17 @@ internal fun WorkspaceDraftField(
         maxLines = maxLines,
         enabled = enabled,
         shape = RoundedCornerShape(16.dp),
-        colors = OutlinedTextFieldDefaults.colors(
-            focusedBorderColor = colors.primary,
-            unfocusedBorderColor = colors.outlineVariant,
-            focusedContainerColor = colors.surfaceContainer,
-            unfocusedContainerColor = colors.surface,
-        ),
+        colors = workspaceDraftColors(),
+    )
+}
+
+@Composable
+private fun workspaceDraftColors(): TextFieldColors {
+    val colors = MaterialTheme.colorScheme
+    return OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = colors.primary,
+        unfocusedBorderColor = colors.outlineVariant,
+        focusedContainerColor = colors.surfaceContainer,
+        unfocusedContainerColor = colors.surface,
     )
 }

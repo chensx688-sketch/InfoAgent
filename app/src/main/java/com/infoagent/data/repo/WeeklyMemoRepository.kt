@@ -3,6 +3,7 @@ package com.infoagent.data.repo
 import androidx.room.withTransaction
 import com.infoagent.data.db.InfoAgentDatabase
 import com.infoagent.data.db.ManualWeeklyMemo
+import com.infoagent.data.db.MemoAiOrigin
 import com.infoagent.data.db.MemoItemEntity
 import com.infoagent.data.util.DayBoundary
 import java.time.LocalDate
@@ -50,7 +51,7 @@ internal class WeeklyMemoRepository(private val db: InfoAgentDatabase) {
             if (rules.markEmitted(rule.id, day) != 1) continue
             val now = System.currentTimeMillis()
             memos.insert(MemoItemEntity(kind = "TEMP", text = rule.title, sortOrder = ++position,
-                cycleDate = day, createdAt = now, updatedAt = now))
+                cycleDate = day, createdAt = now, updatedAt = now, aiOriginProof = MemoAiOrigin.RECURRING))
             emitted++
         }
         emitted

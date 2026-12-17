@@ -18,6 +18,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.isDisplayed
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
@@ -260,7 +262,7 @@ class WorkspaceFlowUiTest {
                 }) { AppNavHost() }
             }
         }
-        compose.onNodeWithText("全部备忘").assertIsDisplayed().performClick()
+        openMemoShelfAfterFirstLayout()
         compose.onNodeWithTag("memo-library").assertIsDisplayed()
         val pendingLabel = "待处理 $expectedPending 件"
         waitFor(pendingLabel)
@@ -290,6 +292,39 @@ class WorkspaceFlowUiTest {
         assertEquals(previous, saved.cycleDate)
         assertEquals(123L, saved.createdAt)
         assertEquals(7L, saved.sortOrder)
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h700dp-xhdpi")
+    fun memoLibraryEntryCanBeTouchedAtLargeFontWithoutScrollingToday() {
+        val db = InfoAgentDatabase.get(compose.activity.applicationContext)
+        val day = DayBoundary.today()
+        val now = System.currentTimeMillis()
+        runBlocking {
+            db.memoDao().insert(MemoItemEntity(kind = "TEMP", text = "窄屏合成备忘",
+                sortOrder = 1, cycleDate = day, createdAt = now, updatedAt = now))
+        }
+        compose.setContent {
+            val base = androidx.compose.ui.platform.LocalDensity.current
+            CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides
+                androidx.compose.ui.unit.Density(base.density, 1.35f)) {
+                InfoAgentTheme(darkTheme = false) { AppNavHost() }
+            }
+        }
+        openMemoShelfAfterFirstLayout()
+        compose.onNodeWithTag("memo-library").assertIsDisplayed()
+    }
+
+    private fun openMemoShelfAfterFirstLayout() {
+        val allMemos = compose.onNode(hasText("全部备忘") and hasClickAction() and
+            hasAnyAncestor(hasTestTag("today-memos-shelf")))
+        compose.waitUntil(15_000) { allMemos.isDisplayed() }
+        val destinationVisible = allMemos.fetchSemanticsNode().boundsInRoot
+        val dockTop = compose.onNodeWithTag("liquid-dock").fetchSemanticsNode().boundsInRoot.top
+        assertTrue("Memo entry should stay above the dock on Today without a swipe",
+            destinationVisible.bottom < dockTop)
+        allMemos.performTouchInput { click(center) }
+        compose.waitUntil(15_000) { compose.onNodeWithTag("memo-library").isDisplayed() }
     }
 
     @Test fun settingsBackStaysLeadingAndUsesTheSameStackAsSystemBack() {

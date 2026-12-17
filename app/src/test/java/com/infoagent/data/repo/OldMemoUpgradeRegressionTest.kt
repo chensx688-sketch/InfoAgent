@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.infoagent.data.db.InfoAgentDatabase
+import com.infoagent.data.db.MemoAiOrigin
 import com.infoagent.data.db.MemoItemEntity
 import com.infoagent.data.db.MemoSourceEntity
 import com.infoagent.data.db.ReminderEntity
@@ -131,8 +132,13 @@ class OldMemoUpgradeRegressionTest {
             val sections = groupCrossDayOpenMemos(repo.crossDayOpenTempFlow(today).first(), today)
             assertEquals(setOf(previousMonthManual, previousMonthAi), sections.olderUndated.map { it.id }.toSet())
             assertEquals(setOf(lastNight, activeConfirmed, overdue, future), sections.nearby.map { it.id }.toSet())
-            assertEquals(oldAi, current.byId(previousMonthAi))
-            assertEquals(oldManual, current.byId(previousMonthManual))
+            val retainedAi = requireNotNull(current.byId(previousMonthAi))
+            val retainedManual = requireNotNull(current.byId(previousMonthManual))
+            // Keep every historical field; this upgrade only adds unproven AI provenance.
+            assertEquals(requireNotNull(oldAi).copy(aiOriginProof = MemoAiOrigin.UNKNOWN), retainedAi)
+            assertEquals(requireNotNull(oldManual).copy(aiOriginProof = MemoAiOrigin.UNKNOWN), retainedManual)
+            assertEquals(MemoAiOrigin.UNKNOWN, retainedAi.aiOriginProof)
+            assertEquals(MemoAiOrigin.UNKNOWN, retainedManual.aiOriginProof)
             assertEquals(1073L, current.sourcesOfMemo(previousMonthAi).single().msgId)
             assertEquals(datedAlarm, after.scheduleDao().reminder(reminderId))
             assertNotNull(current.byId(standing))

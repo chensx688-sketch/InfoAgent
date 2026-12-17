@@ -34,6 +34,8 @@ data class RawNotification(
     /** A platform MessagingStyle can explicitly declare a named conversation non-group. */
     val explicitGroupConversation: Boolean? = null,
     val hasStructuredPayload: Boolean = false,
+    val conversationToken: String? = null,
+    val platformMessaging: Boolean = false,
 )
 
 sealed interface ParseOutcome {
@@ -280,6 +282,10 @@ object NotificationParser {
                 ts = m.time,
                 notificationKey = key,
                 isGroup = group,
+                conversationToken = raw.conversationToken.takeIf { raw.platformMessaging },
+                reportedMessageTime = m.time.takeIf {
+                    raw.platformMessaging && m.hasReportedTime && m.time in 1..raw.postTime
+                } ?: 0,
                 // 通知历史列表滚动时，同一消息的数组下标会变化。
                 dedupSalt = "@"+m.time+"#"+ordinal,
             )

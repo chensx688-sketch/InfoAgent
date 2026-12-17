@@ -60,11 +60,12 @@ class MessageFtsStore(private val db: RoomDatabase) {
         val expr = BigramTokenizer.matchExpression(query) ?: return@withContext emptyList()
         val readable = db.openHelper.readableDatabase
         val cursor = if (appSource == null) readable.query(
-            "SELECT rowid FROM $TABLE WHERE $TABLE MATCH ? ORDER BY rowid DESC LIMIT ?",
+            "SELECT $TABLE.rowid FROM $TABLE JOIN wechat_message m ON m.id = $TABLE.rowid " +
+                "WHERE $TABLE MATCH ? AND m.recalled = 0 ORDER BY $TABLE.rowid DESC LIMIT ?",
             arrayOf(expr, limit),
         ) else readable.query(
             "SELECT $TABLE.rowid FROM $TABLE JOIN wechat_message m ON m.id = $TABLE.rowid " +
-                "WHERE $TABLE MATCH ? AND m.app_source = ? ORDER BY $TABLE.rowid DESC LIMIT ?",
+                "WHERE $TABLE MATCH ? AND m.recalled = 0 AND m.app_source = ? ORDER BY $TABLE.rowid DESC LIMIT ?",
             arrayOf(expr, appSource, limit),
         )
         cursor.use {

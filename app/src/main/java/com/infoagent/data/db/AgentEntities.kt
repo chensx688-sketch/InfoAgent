@@ -88,6 +88,7 @@ data class BriefSliceEntity(
     @ColumnInfo(name = "covered_max_id") val coveredMaxId: Long = 0,
     /** v5：本次生成参考到的外部事实（天气/搜索），换行分隔；空串=没用外部接口 */
     @ColumnInfo(name = "context_json") val contextJson: String = "",
+    @ColumnInfo(name = "ai_policy_revision") val aiPolicyRevision: Long? = null,
 )
 
 @Entity(tableName = "followup_chat")

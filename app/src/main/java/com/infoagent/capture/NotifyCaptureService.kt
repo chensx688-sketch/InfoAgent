@@ -113,6 +113,16 @@ class NotifyCaptureService : NotificationListenerService() {
             messages = structured,
             isGroupConversation = conversationTitle != null,
             explicitGroupConversation = explicitGroup,
+            platformMessaging = platformMessaging,
+            // Ranking conversation identity is public from S; earlier versions still collect with no token.
+            conversationToken = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && platformMessaging) runCatching {
+                val rank = Ranking()
+                val shortcut = n.shortcutId
+                if (!shortcut.isNullOrBlank() && currentRanking?.getRanking(sbn.key, rank) == true &&
+                    rank.isConversation && rank.conversationShortcutInfo?.id == shortcut) {
+                    com.infoagent.data.util.DedupKeys.sha256Hex(listOf(sbn.packageName, shortcut))
+                } else null
+            }.getOrNull() else null,
             hasStructuredPayload = platformMessaging || extras.containsKey(Notification.EXTRA_MESSAGES) ||
                 extras.containsKey(Notification.EXTRA_HISTORIC_MESSAGES),
         )

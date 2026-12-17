@@ -6,6 +6,7 @@ import com.infoagent.data.db.MemoArchiveEntity
 import com.infoagent.data.db.MemoItemEntity
 import com.infoagent.data.util.DayBoundary
 import com.infoagent.data.db.MemoSourceEntity
+import com.infoagent.data.db.WechatMessageEntity
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -43,7 +44,8 @@ class MemoRepository(private val db: InfoAgentDatabase) {
 
     suspend fun stage(): List<MemoItemEntity> = dao.listKind("STAGE")
 
-    suspend fun add(kind: String, text: String, assignedTime: Long? = null, cycleDate: String = DayBoundary.today(), reminderLeadMinutes: Int = 0): Long {
+    suspend fun add(kind: String, text: String, assignedTime: Long? = null, cycleDate: String = DayBoundary.today(),
+        reminderLeadMinutes: Int = 0, aiOriginProof: Int = com.infoagent.data.db.MemoAiOrigin.USER): Long {
         require(DayBoundary.isValid(cycleDate))
         require(kind == "TEMP" || cycleDate == DayBoundary.today())
         val now = System.currentTimeMillis()
@@ -56,6 +58,7 @@ class MemoRepository(private val db: InfoAgentDatabase) {
                 sortOrder = order,
                 cycleDate = cycleDate,
                 assignedTime = assignedTime, reminderLeadMinutes = reminderLeadMinutes,
+                aiOriginProof = aiOriginProof,
                 createdAt = now,
                 updatedAt = now,
             ),
@@ -84,18 +87,22 @@ class MemoRepository(private val db: InfoAgentDatabase) {
             ?.takeIf { it.recalled == 0L && it.content.isNotBlank() }
             ?: return@withTransaction MessageMemoDraftResult.Unavailable
         dao.anyOpenMemoForMessage(message.id)?.let { return@withTransaction MessageMemoDraftResult.Existing(it) }
-        MessageMemoDraftResult.Ready(message.id, message.content.take(200))
+        MessageMemoDraftResult.Ready(
+            sourceId = message.id, text = message.content.take(200), peerId = message.peerId,
+            appSource = message.appSource, origin = message.source, ts = message.ts, dedupKey = message.dedupKey,
+        )
     }
 
     /** Revalidate the exact live source and deduplicate in the same transaction as the write. */
     internal suspend fun saveMessageMemo(
-        messageId: Long, draftText: String, today: String = DayBoundary.today(),
+        source: MessageMemoDraftResult.Ready, draftText: String?, today: String = DayBoundary.today(),
     ): MessageMemoSaveResult = db.withTransaction {
-        val message = db.messageDao().findById(messageId)
-            ?.takeIf { it.recalled == 0L && it.content.isNotBlank() }
+        val message = db.messageDao().findById(source.sourceId)
+            ?.takeIf(source::matches)
             ?: return@withTransaction MessageMemoSaveResult.Unavailable
         dao.anyOpenMemoForMessage(message.id)?.let { return@withTransaction MessageMemoSaveResult.Existing(it) }
-        val text = draftText.trim().takeIf { it.isNotBlank() }
+        // Null means use the freshly verified local source, never editor prefill.
+        val text = (draftText ?: message.content.take(200)).trim().takeIf { it.isNotBlank() }
             ?: return@withTransaction MessageMemoSaveResult.Blank
         val now = System.currentTimeMillis()
         val id = dao.insert(
@@ -145,6 +152,7 @@ class MemoRepository(private val db: InfoAgentDatabase) {
                 .put("assigned_time", item.assignedTime)
                 .put("reminder_lead_minutes", item.reminderLeadMinutes)
                 .put("origin", item.origin)
+                .put("ai_origin_proof", item.aiOriginProof)
                 .put("source_app", item.sourceApp)
                 .put("source_conv", item.sourceConv)
                 .put("source_msg_id", item.sourceMsgId)
@@ -248,7 +256,15 @@ class MemoRepository(private val db: InfoAgentDatabase) {
     }
 }
 internal sealed interface MessageMemoDraftResult {
-    data class Ready(val sourceId: Long, val text: String) : MessageMemoDraftResult
+    data class Ready(
+        val sourceId: Long, val text: String, val peerId: String, val appSource: String,
+        val origin: String, val ts: Long, val dedupKey: String,
+    ) : MessageMemoDraftResult {
+        fun matches(message: WechatMessageEntity): Boolean =
+            message.recalled == 0L && message.id == sourceId && message.peerId == peerId &&
+                message.appSource == appSource && message.source == origin && message.ts == ts &&
+                message.dedupKey == dedupKey && message.content.take(200) == text
+    }
     data class Existing(val memoId: Long) : MessageMemoDraftResult
     data object Unavailable : MessageMemoDraftResult
 }

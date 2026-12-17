@@ -2,9 +2,13 @@ package com.infoagent.data.db
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import com.infoagent.data.repo.BriefVoteStore
+import com.infoagent.data.util.DedupKeys
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertNull
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -94,8 +98,49 @@ class MigrationChainTest {
                     raw.execSQL("INSERT INTO memory_fact (id,category,fact_text,confidence,evidence_count,feedback_sum,valid_from,status,created_at,updated_at) " +
                         "VALUES (7,'PREFERENCE','synthetic v14 retained',100,1,0,1,'ACTIVE',1,1)")
                 }
+                if (version == 23) {
+                    raw.execSQL("INSERT INTO stored_content_epoch(id,generation,capture_cutoff) VALUES (1,11,500)")
+                    raw.execSQL(
+                        "INSERT INTO wechat_message(id,peer_id,peer_name,sender,direction,msg_type,content,ts,first_ts,last_ts,source,app_source,dedup_key,recalled,archived,flagged,conversation_token,reported_message_time) " +
+                            "VALUES(78,'old','old','synthetic','IN','text','retain',1,1,1,'notification','qq','legacy-backup-revision',0,0,0,'stable',1)",
+                    )
+                }
+                if (version == 22) {
+                    raw.execSQL("INSERT INTO memo_item(id,kind,text,sort_order,done,cycle_date,origin,created_at,updated_at) " +
+                        "VALUES(80,'TEMP','old converted',1,0,'2026-12-16','MANUAL',1,1)," +
+                        "(81,'TEMP','unproven legacy',2,0,'2026-12-16','MANUAL',1,1)")
+                    raw.execSQL("INSERT INTO brief_slice(id,biz_date,seq,trigger,from_ts,to_ts,payload_json,new_count," +
+                        "tokens_in,tokens_out,cost_est,state,created_at,covered_max_id,context_json) " +
+                        "VALUES(82,'2026-12-16',1,'MORNING',1,2,'{}',0,0,0,0,'OK',3,0,'')")
+                    raw.execSQL("INSERT INTO brief_memo_link(id,slice_id,revision,slot,memo_id) " +
+                        "VALUES(83,82,'prior',0,80)")
+                }
+                if (version == 21) {
+                    raw.execSQL("INSERT INTO brief_slice(id,biz_date,seq,trigger,from_ts,to_ts,payload_json,new_count," +
+                        "tokens_in,tokens_out,cost_est,state,created_at,covered_max_id,context_json) " +
+                        "VALUES(72,'2026-12-16',1,'MORNING',1,2,'{}',0,0,0,0,'OK',3,0,'')")
+                }
+                if (version == 20) {
+                    // A matching old title is NOT a receipt: migration must never infer ownership.
+                    raw.execSQL("INSERT INTO memo_item(id,kind,text,sort_order,done,cycle_date,origin,created_at,updated_at) " +
+                        "VALUES(8,'TEMP','legacy',1,0,'2026-12-16','MANUAL',1,1)")
+                    raw.execSQL("INSERT INTO brief_slice(id,biz_date,seq,trigger,from_ts,to_ts,payload_json,new_count," +
+                        "tokens_in,tokens_out,cost_est,state,created_at,covered_max_id,context_json) " +
+                        "VALUES(7,'2026-12-16',1,'MORNING',1,2,'{\"recommendations\":[{\"text\":\"legacy\"}]}',0,0,0,0,'OK',3,0,'')")
+                }
                 if (version == 19) {
                     raw.execSQL("INSERT INTO stored_content_epoch(id,generation) VALUES (1,7)")
+                    raw.execSQL(
+                        "INSERT INTO brief_slice(id,biz_date,seq,trigger,from_ts,to_ts,payload_json,new_count,tokens_in," +
+                            "tokens_out,cost_est,state,created_at,covered_max_id,context_json) " +
+                            "VALUES(40,'2026-12-16',1,'MORNING',1,8,?,0,0,0,0,'OK',8,0,'')",
+                        arrayOf(v19Payload),
+                    )
+                    raw.execSQL(
+                        "INSERT INTO brief_feedback(id,slice_id,section,item_index,vote,reason,ts) " +
+                            "VALUES(41,40,'recommendation',0,1,?,9),(42,40,'recommendation',1,1,NULL,9)",
+                        arrayOf("brief-vote-v1:" + DedupKeys.contentHash("4:旧库建议依据")),
+                    )
                 }
                 raw.version = version
             } finally {
@@ -116,6 +161,32 @@ class MigrationChainTest {
                 assertTrue("v$version 迁移后缺 brief_slice", "brief_slice" in tables)
                 assertTrue("v$version 迁移后缺 memory_fact", "memory_fact" in tables)
 
+                db.query("SELECT COUNT(*) FROM ai_conversation_rule").use {
+                    assertTrue(it.moveToFirst())
+                    assertEquals(0, it.getInt(0))
+                }
+                if (version == 21) {
+                    db.query("SELECT ai_policy_revision FROM brief_slice WHERE id=72").use {
+                        assertTrue(it.moveToFirst())
+                        assertTrue(it.isNull(0))
+                    }
+                }
+                db.query("SELECT COUNT(*) FROM brief_memo_link").use {
+                    assertTrue(it.moveToFirst())
+                    assertEquals(if (version == 22) 1 else 0, it.getInt(0))
+                }
+                if (version == 22) {
+                    db.query("SELECT ai_origin_proof FROM memo_item ORDER BY id").use {
+                        assertTrue(it.moveToFirst()); assertEquals(2, it.getInt(0))
+                        assertTrue(it.moveToNext()); assertEquals(0, it.getInt(0))
+                    }
+                }
+                if (version == 20) {
+                    db.query("SELECT text FROM memo_item WHERE id=8").use {
+                        assertTrue(it.moveToFirst())
+                        assertEquals("legacy", it.getString(0))
+                    }
+                }
                 fun columns(table: String): Set<String> {
                     val cols = mutableSetOf<String>()
                     db.query("PRAGMA table_info($table)").use { c ->
@@ -136,16 +207,44 @@ class MigrationChainTest {
                     assertTrue(it.moveToFirst())
                     assertEquals("Legacy data must not create explicit repeat schedules", 0, it.getInt(0))
                 }
-                assertEquals(setOf("id", "generation", "capture_cutoff"), columns("stored_content_epoch"))
-                db.query("SELECT generation,capture_cutoff FROM stored_content_epoch").use {
+                assertEquals(setOf("id", "generation", "capture_cutoff", "backup_revision"), columns("stored_content_epoch"))
+                db.query("SELECT generation,capture_cutoff,backup_revision FROM stored_content_epoch").use {
                     if (version == 19) {
                         assertTrue(it.moveToFirst())
                         assertEquals(7L, it.getLong(0))
                         assertTrue("older clears acquire a conservative cut-off", it.getLong(1) > 0)
+                        assertEquals(0L, it.getLong(2))
                         assertTrue(!it.moveToNext())
+                    } else if (version == 23) {
+                        assertTrue(it.moveToFirst())
+                        assertEquals(11L, it.getLong(0))
+                        assertEquals(500L, it.getLong(1))
+                        assertEquals(0L, it.getLong(2))
                     } else {
                         assertTrue("an untouched previous database cannot gain an erasure marker", !it.moveToFirst())
                     }
+                }
+                if (version == 23) {
+                    db.query("SELECT content,recalled,conversation_token,reported_message_time FROM wechat_message WHERE id=78").use {
+                        assertTrue(it.moveToFirst())
+                        assertEquals("retain", it.getString(0))
+                        assertEquals(0L, it.getLong(1))
+                        assertEquals("stable", it.getString(2))
+                        assertEquals(1L, it.getLong(3))
+                    }
+                    fun assertRevision(expected: Long) {
+                        db.query("SELECT generation,capture_cutoff,backup_revision FROM stored_content_epoch WHERE id=1").use {
+                            assertTrue(it.moveToFirst())
+                            assertEquals(11L, it.getLong(0))
+                            assertEquals(500L, it.getLong(1))
+                            assertEquals(expected, it.getLong(2))
+                        }
+                    }
+                    db.execSQL("UPDATE wechat_message SET recalled=1 WHERE id=78")
+                    assertRevision(1L)
+                    db.execSQL("DELETE FROM wechat_message WHERE id=78")
+                    assertRevision(2L)
+                    db.query("PRAGMA foreign_key_check").use { assertTrue(!it.moveToFirst()) }
                 }
                 assertEquals(setOf("kind", "local_id"), columns("memory_forget_marker"))
                 db.query("SELECT COUNT(*) FROM memory_forget_marker").use {
@@ -161,6 +260,24 @@ class MigrationChainTest {
                     assertTrue(it.moveToFirst())
                     assertEquals("memo_item", it.getString(it.getColumnIndexOrThrow("table")))
                     assertEquals("CASCADE", it.getString(it.getColumnIndexOrThrow("on_delete")))
+                }
+                if (version == 19) runBlocking {
+                    val dao = opened.agentDao()
+                    val knownTextButUnknownRevision = dao.recommendationVotesAt(40, 0).single()
+                    val unknown = dao.recommendationVotesAt(40, 1).single()
+                    val otherReceipts = requireNotNull(BriefVoteStore.receipts(opened, 40, v19Payload, 8))
+                    assertTrue(BriefVoteStore.blocked(otherReceipts[0]))
+                    assertNull(BriefVoteStore.choice(otherReceipts[0]))
+                    assertTrue(BriefVoteStore.blocked(otherReceipts[1]))
+                    assertNull(otherReceipts[2])
+                    assertTrue(BriefVoteStore.blocked(
+                        BriefVoteStore.record(opened, 40, v19Payload, 8, 0, false, "2026-12-16"),
+                    ))
+                    assertEquals(knownTextButUnknownRevision, dao.recommendationVotesAt(40, 0).single())
+                    assertTrue(BriefVoteStore.blocked(
+                        BriefVoteStore.record(opened, 40, v19Payload, 8, 1, false, "2026-12-16"),
+                    ))
+                    assertEquals(unknown, dao.recommendationVotesAt(40, 1).single())
                 }
                 if (version >= 14) {
                     db.query("SELECT fact_text FROM memory_fact WHERE id=7").use {
@@ -186,6 +303,10 @@ class MigrationChainTest {
             }
         }
     }
+
+    private val v19Payload = """{"window":"MORNING","wechat_points":[],
+        "memo_status":{"done":0},"plan":{"timeline":[]},"recommendations":[
+        {"text":"旧库建议","reason":"依据"},{"text":"不明旧票"}]}"""
 
     private fun resourceOrNull(path: String): String? =
         javaClass.classLoader?.getResourceAsStream(path)?.bufferedReader()?.use { it.readText() }

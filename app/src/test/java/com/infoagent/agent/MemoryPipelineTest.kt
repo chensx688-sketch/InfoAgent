@@ -3,7 +3,13 @@ package com.infoagent.agent
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.infoagent.data.db.InfoAgentDatabase
+import com.infoagent.data.db.MemoAiOrigin
 import com.infoagent.data.db.MemoArchiveEntity
+import com.infoagent.data.db.MemoryMemoApproval
+import com.infoagent.data.repo.MemoRepository
+import com.infoagent.data.util.DayBoundary
+import com.infoagent.testing.nightlyNonHandwritten
+import kotlinx.coroutines.flow.first
 import com.infoagent.data.db.MemoItemEntity
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -58,7 +64,7 @@ class MemoryPipelineTest {
     )
 
     private suspend fun seedMemos() {
-        db.memoDao().insert(MemoItemEntity(kind = "DAILY", text = "去健身房锻炼", sortOrder = 1, cycleDate = "2026-11-04", createdAt = 1, updatedAt = 1))
+        db.memoDao().insert(MemoItemEntity(kind = "TEMP", text = "去健身房锻炼", sortOrder = 1, cycleDate = "2026-11-04", createdAt = 1, updatedAt = 1))
         db.memoDao().insert(MemoItemEntity(kind = "TEMP", text = "晚上八点健身", sortOrder = 2, cycleDate = "2026-11-04", createdAt = 1, updatedAt = 1))
     }
 
@@ -241,7 +247,11 @@ class MemoryPipelineTest {
             dao.insertArchive(MemoArchiveEntity(archivedDate = "2026-11-03", text = text, origin = origin))
             return dao.archiveOf("2026-11-03").single { it.text == text }.id
         }
-        val manual = current("MANUAL", "manual-approved-marker", kind = "DAILY")
+        val manual = current("MANUAL", "manual-approved-marker")
+        current("MANUAL", "ordinary-recurring-memo-marker", kind = "DAILY")
+        current("MANUAL", "long-running-project-marker", kind = "STAGE")
+        dao.insert(MemoItemEntity(kind = "TEMP", text = "previous-day-handwritten-marker",
+            sortOrder = 2, cycleDate = "2026-11-03", createdAt = 1, updatedAt = 1))
         current("AI_CONFIRMED", "confirmed-approved-marker", kind = "STAGE")
         val proposal = current("AI", "unconfirmed-private-current-marker")
         current("SHARE", "unverified-share-marker")
@@ -263,13 +273,15 @@ class MemoryPipelineTest {
         assertEquals(MemoryPipeline.Outcome.Created(1, 0), pipeline(client).run())
         val prompt = client.lastPrompt.joinToString("\n") { it.content }
         assertTrue(prompt.contains("memo:$manual manual-approved-marker"))
-        listOf("confirmed-approved-marker", "manual-history-marker", "confirmed-history-marker",
+        listOf("ordinary-recurring-memo-marker", "long-running-project-marker", "previous-day-handwritten-marker",
+            "confirmed-approved-marker", "manual-history-marker", "confirmed-history-marker",
             "unconfirmed-private-current-marker", "unverified-share-marker",
             "unconfirmed-private-history-marker", "legacy-unknown-history-marker",
             "copied-local-message-marker", "copied-local-archive-marker"
         ).forEach { assertTrue(it, !prompt.contains(it)) }
         assertEquals("memo:$manual", db.memoryDao().allFacts().single().sourceRefs)
-        assertEquals(3, dao.list(date, "TEMP").size)
+        assertEquals(4, dao.list(date, "TEMP").size)
+        assertEquals(1, dao.list("2026-11-03", "TEMP").size)
         assertEquals(5, dao.archiveOf("2026-11-03").size)
     }
 
@@ -277,7 +289,7 @@ class MemoryPipelineTest {
     fun noPermissionNeverCallsAndRevokingDuringRequestDropsResponse() = runBlocking {
         db = InfoAgentDatabase.build(context, "memory-revoke-midrequest-fixture.db")
         seedMemos()
-        val approved = db.memoDao().list("2026-11-04", "TEMP").single()
+        val approved = db.memoDao().list("2026-11-04", "TEMP").single { it.text == "晚上八点健身" }
         val json = """{"facts":[{"category":"HABIT","subject":"锻炼","fact_text":"用户喜欢晚上锻炼","refs":["memo:${approved.id}"]}]}"""
         val off = FakeClient(json)
         assertTrue(pipeline(off, allowed = { false }).run() is MemoryPipeline.Outcome.Skipped)
@@ -297,7 +309,8 @@ class MemoryPipelineTest {
     @Test
     fun consentApprovesExactLocalTextAndRevokingTheSwitchDiscardsPreviousSelection() = runBlocking<Unit> {
         db = InfoAgentDatabase.build(context, "mem-approve-exact.db")
-        val consent = MemoryExtractionConsent(context, db)
+        var date = "2026-11-04"
+        val consent = MemoryExtractionConsent(context, db) { date }
         consent.setEnabled(false)
         val original = MemoItemEntity(id = 42, kind = "TEMP", text = "我喜欢先读三条摘要",
             sortOrder = 1, cycleDate = "2026-11-04", createdAt = 1, updatedAt = 1)
@@ -312,13 +325,78 @@ class MemoryPipelineTest {
         assertTrue(!consent.permits(active, handWritten.copy(text = "编辑后的正文")))
         assertTrue(!consent.permits(active, handWritten.copy(createdAt = 9)))
         assertTrue(!consent.permits(active, handWritten.copy(updatedAt = 2)))
-        assertTrue(!memoryCandidate(handWritten.copy(origin = "AI_CONFIRMED")))
-        assertTrue(!memoryCandidate(handWritten.copy(sourceMsgId = 2)))
+        assertTrue(!memoryCandidate(handWritten.copy(origin = "AI_CONFIRMED"), date))
+        assertTrue(!memoryCandidate(handWritten.copy(sourceMsgId = 2), date))
+        date = "2026-11-05"
+        assertTrue(!consent.permits(active, handWritten))
+        assertTrue(!consent.setApproved(active, handWritten, true))
+        date = handWritten.cycleDate
         consent.setEnabled(false)
         consent.setEnabled(true)
         assertTrue(active != consent.current())
         assertTrue(!consent.permits(requireNotNull(consent.current()), handWritten))
         consent.setEnabled(false)
+    }
+
+    @Test fun switchingDayWhileWaitingDoesNotCommitYesterdayApproval() = runBlocking<Unit> {
+        db = InfoAgentDatabase.build(context, "nightly-midnight-synthetic.db")
+        var day = "2026-11-04"
+        val saved = MemoRepository(db).add("TEMP", "合成用户当日手写", cycleDate = day)
+        val fake = FakeClient("""{"facts":[{"category":"PREFERENCE","subject":"合成主题","fact_text":"手写偏好","refs":["memo:$saved"]}]}""") {
+            day = "2026-11-05"
+        }
+        val run = MemoryPipeline(context, db, fake, { ApiConfig("https://fixture.invalid", apiKey = "synthetic", model = "fixture") },
+            dateProvider = { day }, extractionAllowed = { true }, memoApproved = { true })
+        assertTrue(run.run() is MemoryPipeline.Outcome.Skipped)
+        assertEquals(1, fake.calls)
+        assertEquals(MemoryPipeline.Outcome.Nothing, run.run())
+        assertEquals(1, fake.calls)
+        assertTrue(db.memoryDao().allFacts().isEmpty())
+        assertEquals("合成用户当日手写", db.memoDao().byId(saved)?.text)
+    }
+
+    @Test fun backupAndFreshLinkedBriefCannotUseLegacyApprovalButHandwrittenCan() = runBlocking<Unit> {
+        db = InfoAgentDatabase.build(context, "nightly-approved-provenance-synthetic.db")
+        val today = DayBoundary.today()
+        val blocked = nightlyNonHandwritten(context, db, today)
+        assertEquals(setOf(MemoAiOrigin.UNKNOWN, MemoAiOrigin.BRIEF, MemoAiOrigin.RECURRING),
+            blocked.map { it.aiOriginProof }.toSet())
+        val consent = MemoryExtractionConsent(context, db) { today }
+        assertTrue(consent.setEnabled(true))
+        try {
+            val generation = requireNotNull(consent.current())
+            assertTrue(consent.candidates(today).first().isEmpty())
+            for (item in blocked) {
+                // A historical incorrectly issued exact approval may still exist.
+                db.memoryMemoApprovalDao().insert(MemoryMemoApproval(item.id, generation, consent.fingerprint(item)))
+                assertTrue(!consent.permits(generation, item))
+                assertTrue(!consent.setApproved(generation, item, true))
+            }
+            fun realPipeline(client: FakeClient) = MemoryPipeline(context, db, client,
+                { ApiConfig("https://fixture.invalid", apiKey = "synthetic", model = "fixture") },
+                dateProvider = { today }, extractionAllowed = { consent.current() == generation },
+                memoApproved = { consent.permits(generation, it) })
+            val denied = FakeClient("""{"facts":[]}""")
+            assertEquals(MemoryPipeline.Outcome.Nothing, realPipeline(denied).run())
+            // Even an erroneously permissive caller cannot convert the stale approvals into a send.
+            val lax = MemoryPipeline(context, db, denied,
+                { ApiConfig("https://fixture.invalid", apiKey = "synthetic", model = "fixture") },
+                dateProvider = { today }, extractionAllowed = { true }, memoApproved = { true })
+            assertEquals(MemoryPipeline.Outcome.Nothing, lax.run())
+            assertEquals(0, denied.calls)
+            val id = MemoRepository(db).add("TEMP", "合成手写偏好：先看结论", cycleDate = today)
+            val manual = requireNotNull(db.memoDao().byId(id))
+            assertEquals(MemoAiOrigin.USER, manual.aiOriginProof)
+            assertEquals(listOf(manual), consent.candidates(today).first())
+            assertTrue(consent.setApproved(generation, manual, true))
+            val accepted = FakeClient("""{"facts":[{"category":"PREFERENCE","subject":"简报顺序","fact_text":"先看结论","refs":["memo:$id"]}]}""")
+            assertEquals(MemoryPipeline.Outcome.Created(1, 0), realPipeline(accepted).run())
+            assertEquals(1, accepted.calls)
+            val prompt = accepted.lastPrompt.joinToString("\n") { it.content }
+            assertTrue(manual.text in prompt)
+            assertTrue(blocked.none { it.text in prompt })
+            blocked.forEach { assertEquals(it, db.memoDao().byId(it.id)) }
+        } finally { consent.setEnabled(false) }
     }
 
     @Test

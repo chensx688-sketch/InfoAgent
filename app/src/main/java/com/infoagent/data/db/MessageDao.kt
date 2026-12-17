@@ -7,8 +7,14 @@ import androidx.room.Query
 import kotlinx.coroutines.flow.Flow
 
 private const val AMBIGUOUS_NOTIFICATION_PEERS =
-    "SELECT peer_id FROM wechat_message WHERE source = 'notification' GROUP BY peer_id " +
+    "SELECT peer_id FROM wechat_message WHERE source IN ('notification','backup_notification') GROUP BY peer_id " +
         "HAVING COUNT(DISTINCT app_source) > 1"
+
+// Match the complete persisted entity; only content is masked on withdrawn originals.
+private const val LINKED_SOURCE_COLUMNS = "id, peer_id, peer_name, sender, direction, msg_type, " +
+    "CASE WHEN recalled <> 0 THEN '' ELSE content END AS content, " +
+    "ts, first_ts, last_ts, source, app_source, dedup_key, recalled, archived, flagged, " +
+    "conversation_token, reported_message_time"
 
 @Dao
 interface MessageDao {
@@ -137,7 +143,8 @@ interface MessageDao {
 
     @Query("""
         SELECT m.peer_id AS peerId, m.peer_name AS peerName, m.app_source AS appSource,
-               m.source AS origin, m.content, m.sender, m.msg_type AS msgType, m.direction,
+               m.source AS origin, CASE WHEN m.recalled <> 0 THEN '' ELSE m.content END AS content,
+               m.sender, CASE WHEN m.recalled <> 0 THEN 'recall' ELSE m.msg_type END AS msgType, m.direction,
                m.ts, m.id AS latestId, grouped.cnt AS count
         FROM wechat_message m
         JOIN (
@@ -203,11 +210,11 @@ interface MessageDao {
     suspend fun countBetween(from: Long, to: Long): Int
 
     /** C10：中文单字/跨词命中不了 FTS(bigram) 时的 LIKE 兜底 */
-    @Query("SELECT * FROM wechat_message WHERE content LIKE '%' || :q || '%' ORDER BY ts DESC LIMIT :limit")
+    @Query("SELECT * FROM wechat_message WHERE recalled = 0 AND content LIKE '%' || :q || '%' ORDER BY ts DESC LIMIT :limit")
     suspend fun searchLike(q: String, limit: Int): List<WechatMessageEntity>
 
     @Query(
-        "SELECT * FROM wechat_message WHERE app_source = :appSource AND content LIKE '%' || :q || '%' " +
+        "SELECT * FROM wechat_message WHERE app_source = :appSource AND recalled = 0 AND content LIKE '%' || :q || '%' " +
             "ORDER BY ts DESC LIMIT :limit",
     )
     suspend fun searchLikeByApp(q: String, appSource: String, limit: Int): List<WechatMessageEntity>
@@ -242,8 +249,9 @@ interface MessageDao {
      */
     @Query(
         """
-        SELECT m.peer_id AS peerId, m.content AS content, m.sender AS sender,
-               m.msg_type AS msgType, m.direction AS direction, m.ts AS ts
+        SELECT m.peer_id AS peerId, CASE WHEN m.recalled <> 0 THEN '' ELSE m.content END AS content,
+               m.sender AS sender, CASE WHEN m.recalled <> 0 THEN 'recall' ELSE m.msg_type END AS msgType,
+               m.direction AS direction, m.ts AS ts
         FROM wechat_message m
         JOIN (SELECT peer_id, MAX(id) AS maxId FROM wechat_message GROUP BY peer_id) latest
           ON m.id = latest.maxId
@@ -273,12 +281,24 @@ interface MessageDao {
     @Query("SELECT * FROM wechat_message WHERE id IN (:ids) ORDER BY ts ASC")
     suspend fun byIds(ids: List<Long>): List<WechatMessageEntity>
 
+    @Query("SELECT " + LINKED_SOURCE_COLUMNS + " FROM wechat_message WHERE id IN (:ids)")
+    suspend fun linkedSourcesByIds(ids: List<Long>): List<WechatMessageEntity>
+
+    @Query("SELECT " + LINKED_SOURCE_COLUMNS + " FROM wechat_message WHERE id IN (:ids)")
+    fun observeLinkedSourceRows(ids: List<Long>): Flow<List<WechatMessageEntity>>
+
+    @Query("SELECT * FROM wechat_message WHERE id IN (:ids) AND recalled = 0 ORDER BY ts ASC")
+    suspend fun visibleSearchHits(ids: List<Long>): List<WechatMessageEntity>
+
+    @Query("SELECT id FROM wechat_message WHERE id IN (:ids) AND recalled = 0")
+    fun observeSearchVisibleIds(ids: List<Long>): Flow<List<Long>>
+
     /**
      * 简报要点跳回原话时，给目标消息补上下文（前后各一段时间内的同会话消息）。
      * 只取这一段时间窗，避免把整段长会话读进内存。
      */
     @Query(
-        "SELECT * FROM wechat_message WHERE peer_id = :peerId AND app_source = :appSource AND source = :origin " +
+        "SELECT " + LINKED_SOURCE_COLUMNS + " FROM wechat_message WHERE peer_id = :peerId AND app_source = :appSource AND source = :origin " +
             "AND :appSource IN ('wechat','qq') AND :origin IN ('notification','paste') " +
             "AND ts BETWEEN :from AND :to ORDER BY ts ASC, id ASC LIMIT 80",
     )
@@ -388,14 +408,14 @@ interface MessageDao {
     @Query(
         "SELECT * FROM wechat_message WHERE peer_id = :peerId AND app_source = :appSource AND source = :origin " +
             "AND :appSource IN ('wechat','qq') AND :origin IN ('notification','paste') " +
-            "AND (ts < :ts OR (ts = :ts AND id < :id)) ORDER BY ts DESC, id DESC LIMIT 1",
+            "AND recalled = 0 AND (ts < :ts OR (ts = :ts AND id < :id)) ORDER BY ts DESC, id DESC LIMIT 1",
     )
     suspend fun messageBefore(peerId: String, appSource: String, origin: String, ts: Long, id: Long): WechatMessageEntity?
 
     @Query(
         "SELECT * FROM wechat_message WHERE peer_id = :peerId AND app_source = :appSource AND source = :origin " +
             "AND :appSource IN ('wechat','qq') AND :origin IN ('notification','paste') " +
-            "AND (ts > :ts OR (ts = :ts AND id > :id)) ORDER BY ts ASC, id ASC LIMIT 1",
+            "AND recalled = 0 AND (ts > :ts OR (ts = :ts AND id > :id)) ORDER BY ts ASC, id ASC LIMIT 1",
     )
     suspend fun messageAfter(peerId: String, appSource: String, origin: String, ts: Long, id: Long): WechatMessageEntity?
 }

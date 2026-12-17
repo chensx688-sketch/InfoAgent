@@ -87,6 +87,7 @@ class BriefLensTest {
         assertEquals(1, lens.recommendations.size)
         assertEquals(1, lens.risks.size)
         assertTrue(lens.headline.contains("3 条要点"))
+        assertEquals("本窗口 2 个会话 · 3 条要点 · 2 个时间点", lens.notes.densityText)
     }
 
     @Test
@@ -103,6 +104,7 @@ class BriefLensTest {
         assertEquals(0, lens.counters.todos)
         assertEquals(0f, lens.counters.total.toFloat())
         assertTrue(lens.headline.isNotBlank())
+        assertEquals("本窗口 0 个会话 · 0 条要点", lens.notes.densityText)
         assertTrue(lens.highlights.isEmpty())
     }
 

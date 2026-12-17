@@ -196,7 +196,7 @@ class ExportImportTest {
             ),
         )
         val backup = ExportService(src).export()
-        assertTrue("schema_version 应升到 7：$backup", backup.contains("\"schema_version\": 7"))
+        assertTrue("schema_version 应升到 8：$backup", backup.contains("\"schema_version\": 8"))
 
         val dst = db("exp-mem-dst.db")
         ImportService(dst).restore(backup)

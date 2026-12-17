@@ -80,6 +80,7 @@ import com.infoagent.capture.CaptureScopePage
 import com.infoagent.agent.BriefRun
 import com.infoagent.agent.model.Brief
 import com.infoagent.agent.model.TimelineItem
+import com.infoagent.data.db.AiConversationPrivacy
 import com.infoagent.data.db.MemoryFactEntity
 import com.infoagent.ui.util.TimeFormat
 import kotlinx.coroutines.flow.catch
@@ -90,11 +91,13 @@ import kotlinx.coroutines.launch
 internal fun CaptureScopeSection(context: android.content.Context) {
     val db = remember { com.infoagent.data.db.InfoAgentDatabase.get(context.applicationContext) }
     val guard = remember(db) { CaptureScopeGuard(db) }
+    val privacy = remember(db) { AiConversationPrivacy(db) }
     val conversations by db.messageDao().observeConversations()
         .collectAsState(initial = emptyList())
     var expanded by remember { mutableStateOf(false) }
     var scopeNotice by remember { mutableStateOf<String?>(null) }
     var scopeBusy by remember { mutableStateOf(false) }
+    var sharedResume by remember { mutableStateOf<Pair<String, String>?>(null) }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val active = conversations.filter { it.muted != 1L }
     val mutedCount = conversations.size - active.size
@@ -135,8 +138,12 @@ internal fun CaptureScopeSection(context: android.content.Context) {
 
     Text("采集范围", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
     Text(
-        "决定哪些会话的通知可以采集。关闭某个群聊或个人后，不再采集其新通知，已存历史保留。" +
-            "允许 ${active.size} 个" + if (mutedCount > 0) "，关闭 $mutedCount 个" else "",
+        "允许 ${active.size} 个" + if (mutedCount > 0) " · 关闭 $mutedCount 个，已有记录保留" else "",
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Text(
+        "「仅本地」不影响通知采集、搜索和阅读，但不会用于 AI。若该会话没有可靠标识，同一应用的通知都会仅在本机；有可靠标识时，无法确认归属的通知也只留本机。微信和 QQ 互不影响。重新允许后，只整理有可信单条时间的新消息。设置只保存在此设备，已发送的内容不能撤回。",
         style = MaterialTheme.typography.labelSmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
@@ -187,8 +194,14 @@ internal fun CaptureScopeSection(context: android.content.Context) {
     val evidence by androidx.compose.runtime.key(peerIds, reload) {
         evidenceFlow.collectAsState(initial = null)
     }
-    if (evidence?.isFailure == true) {
-        LiquidTextButton(onClick = { reload++ }) { Text("重新读取通知来源") }
+    val privacyRows by androidx.compose.runtime.key(peerIds, reload) {
+        val flow = remember(privacy, peerIds, reload) {
+            privacy.observe(peerIds).map { Result.success(it) }.catch { emit(Result.failure(it)) }
+        }
+        flow.collectAsState(initial = null as Result<List<AiConversationPrivacy.View>>?)
+    }
+    if (evidence?.isFailure == true || privacyRows?.isFailure == true) {
+        LiquidTextButton(onClick = { reload++ }) { Text("重新读取通知来源和隐私设置") }
     }
     scopeNotice?.let {
         Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -213,9 +226,9 @@ internal fun CaptureScopeSection(context: android.content.Context) {
                     when {
                         evidence == null -> "正在核对通知来源"
                         evidence?.isFailure == true -> "通知来源读取失败，保留现有设置"
-                        sources.size > 1 -> "微信和 QQ 有同名记录，保留现有设置，不可在这里切换"
+                        sources.size > 1 -> "微信和 QQ 有同名记录，旧采集开关不能按应用分别切换"
                         singleSource == null -> "没有可确认的通知来源，保留现有设置"
-                        else -> "仅有 ${singleSource.label} 通知记录 · 旧规则按会话名称"
+                        else -> "${singleSource.label} 本地记录 · 采集规则按会话名称"
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -250,6 +263,85 @@ internal fun CaptureScopeSection(context: android.content.Context) {
                 },
             )
         }
+        if (!on && sources == setOf(CaptureScopeGuard.Source.WECHAT, CaptureScopeGuard.Source.QQ)) {
+            LiquidTextButton(enabled = !scopeBusy, onClick = {
+                sharedResume = conv.peerId to conv.name.ifBlank { conv.peerId }
+            }) { Text("恢复此同名项的微信和 QQ 采集") }
+        }
+        val saved = privacyRows?.getOrNull()?.filter { it.peer == conv.peerId }.orEmpty()
+        saved.forEach { privacyView ->
+            val app = CaptureScopeGuard.Source.entries.first { it.databaseValue == privacyView.app }
+            val local = privacyView.localOnly
+            Row(
+                Modifier.fillMaxWidth().padding(start = 12.dp, bottom = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    if (privacyView.blockedElsewhere) "${app.label} · 其他仅本地规则仍限制此会话"
+                    else "${app.label} · 仅本地，不进 AI",
+                    Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
+                )
+                LiquidSwitch(
+                    label = "${conv.name}（${app.label}）仅本地，不进 AI",
+                    checked = local,
+                    enabled = privacyRows?.isSuccess == true && !scopeBusy,
+                    onCheckedChange = { checked ->
+                        if (!scopeBusy) {
+                            scopeBusy = true
+                            scopeNotice = null
+                            scope.launch {
+                                try {
+                                    scopeNotice = if (privacy.setLocalOnly(app.databaseValue, conv.peerId, checked, expected = privacyView)) {
+                                        if (checked) "已设为仅本地，仍会正常采集。"
+                                        else "已更新会话规则。有可信单条时间的新消息还须符合其他仅本地规则。"
+                                    } else "会话来源已变化，未更改隐私设置。"
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                    scopeNotice = "无法保存隐私设置，原设置保留。"
+                                } finally {
+                                    scopeBusy = false
+                                }
+                            }
+                        }
+                    },
+                )
+            }
+        }
+    }
+    sharedResume?.let { (peer, name) ->
+        AlertDialog(
+            onDismissRequest = { if (!scopeBusy) sharedResume = null },
+            title = { Text("同时恢复微信和 QQ 的采集？") },
+            text = { Text("「$name」的两个同名会话共用旧开关。确认后会继续采集两个会话的新通知，不会更改仅本地或 AI 设置。") },
+            confirmButton = {
+                LiquidTextButton(enabled = !scopeBusy, onClick = {
+                    scopeBusy = true
+                    scopeNotice = null
+                    scope.launch {
+                        try {
+                            scopeNotice = if (guard.resumeKnownShared(peer) == CaptureScopeGuard.Mutation.APPLIED) {
+                                "已恢复微信和 QQ 的采集；AI 设置不变。"
+                            } else {
+                                reload++
+                                "通知来源或采集状态已变化，未恢复采集。"
+                            }
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            scopeNotice = "恢复失败，原设置保留。"
+                        } finally {
+                            scopeBusy = false
+                            sharedResume = null
+                        }
+                    }
+                }) { Text("同时恢复两边") }
+            },
+            dismissButton = {
+                LiquidTextButton(enabled = !scopeBusy, onClick = { sharedResume = null }) { Text("取消") }
+            },
+        )
     }
 
 }
@@ -275,8 +367,6 @@ internal fun EnrichSettingsSection(context: android.content.Context) {
         loaded = true
     }
 
-    Text("这里仅管理搜索接口。打开简报的「联网查一下」才可手动搜索。",
-        style = MaterialTheme.typography.bodySmall)
     OutlinedTextField(value = keyEntry, onValueChange = { keyEntry = it },
         label = { Text(if (hasSavedKey) "搜索 Key（已保存，可留空）" else "搜索 Key") },
         visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),

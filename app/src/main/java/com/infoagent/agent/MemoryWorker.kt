@@ -60,6 +60,7 @@ class MemoryWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                 },
                 scheduledClientFactory = { before -> OpenAiCompatibleClient.forScheduledRequests(before) },
                 commitWithConsent = { write -> consent.withStableApproval(write) },
+                wireConsent = consent,
             ).run()
         }
         if (completed == null) return Result.retry()

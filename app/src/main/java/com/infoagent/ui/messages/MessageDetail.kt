@@ -143,7 +143,9 @@ internal fun MessageDetail(
     // 只在「离开底部」这个布尔值变化时重组，而不是每滚动一帧都重组
     val showJumpToLatest by remember { derivedStateOf { listState.firstVisibleItemIndex > 2 } }
     val scope = rememberCoroutineScope()
-    var pendingCopy by remember(peerId, appSource, origin) { mutableStateOf<MessagesViewModel.DayCopy?>(null) }
+    var pendingCopy by remember(peerId, appSource, origin) { mutableStateOf<DayCopyConfirmation?>(null) }
+    val scopeKey = Triple(peerId, appSource, origin)
+    val currentScope by androidx.compose.runtime.rememberUpdatedState(scopeKey)
     var copyBusy by remember(peerId, appSource, origin) { mutableStateOf(false) }
     val canReadWholeDay = origin == "notification" && appSource in setOf("wechat", "qq")
 
@@ -193,7 +195,7 @@ internal fun MessageDetail(
     val hits = remember(displayMessages, localQuery) {
         val q = localQuery.trim()
         if (q.isEmpty()) emptyList()
-        else displayMessages.filter { it.content.contains(q, ignoreCase = true) }.map { it.id }
+        else displayMessages.filter { it.recalled == 0L && it.content.contains(q, ignoreCase = true) }.map { it.id }
     }
     // 搜索打开时把当前命中滚到眼前
     androidx.compose.runtime.LaunchedEffect(hits, cursor) {
@@ -219,15 +221,33 @@ internal fun MessageDetail(
                 val counted = if (preview.verifiedScope) "本机当天共有 ${preview.count} 条" else "当前已显示 ${preview.count} 条"
                 Text("$counted。超过单次复制上限，这次只复制前段。")
             },
-            onDismissRequest = { pendingCopy = null },
+            onDismissRequest = { if (!copyBusy) pendingCopy = null },
             confirmButton = {
-                LiquidTextButton(onClick = {
-                    onCopy(preview.text)
-                    pendingCopy = null
-                    onToast("已复制前段，不是整天")
+                LiquidTextButton(enabled = !copyBusy, onClick = {
+                    if (!copyBusy) {
+                        copyBusy = true
+                        scope.launch {
+                            try {
+                                val current = vm.copyDayText(preview.selection)
+                                if (currentScope != scopeKey || pendingCopy !== preview) return@launch
+                                pendingCopy = null
+                                if (current.text.isBlank()) onToast("没有仍可复制的消息")
+                                else {
+                                    onCopy(current.text)
+                                    onToast(when {
+                                        current.limited -> "已复制最新前段，不是整天"
+                                        current.verifiedScope -> "已复制 ${current.count} 条仍在本机的当天消息"
+                                        else -> "已复制仍可见的原选消息"
+                                    })
+                                }
+                            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                            catch (_: Exception) { onToast("未能读取待复制内容，请重试") }
+                            finally { copyBusy = false }
+                        }
+                    }
                 }) { Text("复制前段") }
             },
-            dismissButton = { LiquidTextButton(onClick = { pendingCopy = null }) { Text("取消") } },
+            dismissButton = { LiquidTextButton(enabled = !copyBusy, onClick = { pendingCopy = null }) { Text("取消") } },
         )
     }
     ConversationViewport { compactSearch ->
@@ -380,10 +400,16 @@ internal fun MessageDetail(
                                 scope.launch {
                                     try {
                                         val day = row.localDate
-                                        val result = vm.copyDayText(displayMessages, day, peerId, appSource, origin, peerName)
+                                        val selected = vm.selectDayForCopy(displayMessages, day, peerId, appSource, origin, peerName)
+                                        if (selected == null) {
+                                            onToast("无法确认复制日期")
+                                            return@launch
+                                        }
+                                        val result = vm.copyDayText(selected)
+                                        if (currentScope != scopeKey) return@launch
                                         when {
                                             result.text.isEmpty() -> onToast("这一天没有可复制的消息")
-                                            result.limited -> pendingCopy = result
+                                            result.limited -> pendingCopy = DayCopyConfirmation(selected, result.count, result.verifiedScope)
                                             else -> {
                                                 onCopy(result.text)
                                                 onToast(if (result.verifiedScope) "已复制 $day 的 ${result.count} 条本机消息" else "已复制当前已显示的消息")
@@ -406,7 +432,16 @@ internal fun MessageDetail(
                             highlight = localQuery.trim(),
                             readLocalHint = vm::manualActionRelevance,
                             onLongPress = { haptic.performHapticFeedback(HapticFeedbackType.LongPress) },
-                            onCopy = { onCopy(row.message.content); onToast("已复制") },
+                            onCopy = {
+                                scope.launch {
+                                    try {
+                                        val current = vm.copyableOriginal(row.message.id)
+                                        if (current == null) onToast("原话已撤回或删除")
+                                        else { onCopy(current.content); onToast("已复制") }
+                                    } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                                    catch (_: Exception) { onToast("未能读取待复制内容，请重试") }
+                                }
+                            },
                             onDelete = { vm.deleteMessage(row.message.id, onToast) },
                             onFlag = { m, flag ->
                                 onFlag(m, flag)
@@ -497,6 +532,12 @@ private fun bubbleShape(isOut: Boolean, pos: ChatRow.Pos): RoundedCornerShape {
     }
 }
 
+private data class DayCopyConfirmation(
+    val selection: MessagesViewModel.DayCopySelection,
+    val count: Int,
+    val verifiedScope: Boolean,
+)
+
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun MessageBubble(
@@ -512,7 +553,7 @@ private fun MessageBubble(
     onTodo: (WechatMessageEntity) -> Unit = {},
 ) {
     // 撤回：整条换成一行动作说明，不留读不清的空泡
-    if (message.recalled == 1L) {
+    if (message.recalled != 0L) {
         Box(Modifier.fillMaxWidth().padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
             Text(
                 if (message.direction == "OUT") "你撤回了一条消息" else "对方撤回了一条消息",

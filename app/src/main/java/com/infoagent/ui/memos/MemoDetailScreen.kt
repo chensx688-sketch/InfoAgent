@@ -1,6 +1,7 @@
 package com.infoagent.ui.memos
 
 import android.widget.Toast
+import androidx.room.withTransaction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -59,8 +60,12 @@ internal fun MemoDetailScreen(target: String, id: Long, onMemos: () -> Unit) {
     var resolvedMemoId by rememberSaveable(target, id) { mutableStateOf<Long?>(id.takeIf { target == "item" && it > 0L }) }
     var readFailed by remember(target, id) { mutableStateOf(false) }
     val observed = remember(dao, target, id, resolvedMemoId) {
-        (resolvedMemoId?.let { dao.observeExactMemo(it) }
-            ?: if (target == "reminder" && id > 0L) dao.observeMemoForReminder(id) else flowOf(emptyList()))
+        when {
+            target == "brief" && id > 0L -> db.briefMemoLinkDao().observeTarget(id)
+            resolvedMemoId != null -> dao.observeExactMemo(requireNotNull(resolvedMemoId))
+            target == "reminder" && id > 0L -> dao.observeMemoForReminder(id)
+            else -> flowOf(emptyList())
+        }
             .catch { error ->
                 if (error is CancellationException) throw error
                 readFailed = true
@@ -76,7 +81,7 @@ internal fun MemoDetailScreen(target: String, id: Long, onMemos: () -> Unit) {
     var canShowSource by remember(memo?.id) { mutableStateOf(false) }
     LaunchedEffect(memo?.id) {
         val item = memo ?: return@LaunchedEffect
-        if (resolvedMemoId == null) resolvedMemoId = item.id
+        if (target == "reminder" && resolvedMemoId == null) resolvedMemoId = item.id
         canShowSource = item.sourceMsgId != null || try {
             dao.sourcesOfMemo(item.id).isNotEmpty()
         } catch (e: CancellationException) {
@@ -91,7 +96,12 @@ internal fun MemoDetailScreen(target: String, id: Long, onMemos: () -> Unit) {
         busy = true
         scope.launch {
             try {
-                if (write(maxOf(System.currentTimeMillis(), memo.updatedAt + 1)) != 1) {
+                val now = maxOf(System.currentTimeMillis(), memo.updatedAt + 1)
+                val affected = if (target != "brief") write(now) else db.withTransaction {
+                    // A stale editor cannot write to an unrelated restored memo with the same ID.
+                    if (db.briefMemoLinkDao().forMemo(memo.id)?.id != id) 0 else write(now)
+                }
+                if (affected != 1) {
                     feedback = "这条待办已变化，请返回详情确认后再操作"
                     return@launch
                 }

@@ -28,7 +28,18 @@ data class MemoItemEntity(
     @ColumnInfo(name = "created_at") val createdAt: Long,
     @ColumnInfo(name = "updated_at") val updatedAt: Long,
     @ColumnInfo(name = "reminder_lead_minutes", defaultValue = "0") val reminderLeadMinutes: Int = 0,
+    @ColumnInfo(name = "ai_origin_proof", defaultValue = "0") val aiOriginProof: Int = MemoAiOrigin.USER,
 )
+
+internal object MemoAiOrigin {
+    const val UNKNOWN = 0
+    const val USER = 1
+    const val BRIEF = 2
+    const val RECURRING = 3 // Generated from a local, user-authored schedule; not handwritten today.
+    // A backup may preserve evidence of derivation, but must never create permission.
+    fun fromBackup(value: Int): Int = if (value == BRIEF) BRIEF else UNKNOWN
+    fun fromLocalRecycle(value: Int): Int = value.takeIf { it in UNKNOWN..RECURRING } ?: UNKNOWN
+}
 
 // AI 备忘多来源回跳（D17，唯一事实源）
 @Entity(tableName = "memo_source", primaryKeys = ["memo_id", "msg_id"])

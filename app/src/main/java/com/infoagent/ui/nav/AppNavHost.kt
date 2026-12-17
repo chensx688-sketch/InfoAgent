@@ -21,6 +21,7 @@ import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -109,6 +110,9 @@ fun AppNavHost(startRoute: String = "today", deepLink: DeepLink? = null, request
     fun chooseRoot(index: Int) {
         selected = index
         if (!rootVisible) nav.popBackStack(WORKSPACE, inclusive = false)
+    }
+    fun openBriefMemo(linkId: Long) {
+        nav.navigate("memo/details/brief/$linkId") { launchSingleTop = true }
     }
     fun settings() {
         nav.navigate("settings") { launchSingleTop = true }
@@ -244,9 +248,10 @@ fun AppNavHost(startRoute: String = "today", deepLink: DeepLink? = null, request
                                                         searchScroll = messageSearchScroll, onOpenAiMemos = {
                                                         nav.navigate(memoLibraryRoute(ai = true)) { launchSingleTop = true }
                                                     }, headerActions = {
-                                                        GlobalActions(::settings)
+                                                        GlobalActions(::settings, quiet = true)
                                                     })
                                                     else -> AgentScreen(
+                                                        onOpenBriefMemo = ::openBriefMemo,
                                                         onOpenSettings = { nav.navigate("settings/model") },
                                                         onOpenSearch = { nav.navigate("brief/search") { launchSingleTop = true } },
                                                         onOwnHeader = { ownHeader = it },
@@ -286,6 +291,7 @@ fun AppNavHost(startRoute: String = "today", deepLink: DeepLink? = null, request
                                     ),
                                 ) { entry ->
                                     AgentScreen(
+                                        onOpenBriefMemo = ::openBriefMemo,
                                         onOwnHeader = { sourceOwnHeader = it },
                                         initialSliceId = entry.arguments?.getLong("sliceId")?.takeIf { it > 0 },
                                         initialDate = entry.arguments?.getString("date")?.takeIf(String::isNotBlank),
@@ -324,9 +330,16 @@ fun AppNavHost(startRoute: String = "today", deepLink: DeepLink? = null, request
 }
 
 @Composable
-private fun GlobalActions(onSettings: () -> Unit) {
-    LiquidIconButton(onClick = onSettings) {
-        Icon(Icons.Outlined.Settings, contentDescription = "设置", modifier = Modifier.size(22.dp))
+private fun GlobalActions(onSettings: () -> Unit, quiet: Boolean = false) {
+    if (quiet) {
+        IconButton(onClick = onSettings, modifier = Modifier.size(48.dp)) {
+            Icon(Icons.Outlined.Settings, contentDescription = "设置", modifier = Modifier.size(22.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    } else {
+        LiquidIconButton(onClick = onSettings) {
+            Icon(Icons.Outlined.Settings, contentDescription = "设置", modifier = Modifier.size(22.dp))
+        }
     }
 }
 

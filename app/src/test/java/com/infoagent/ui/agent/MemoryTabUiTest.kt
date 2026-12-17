@@ -14,6 +14,10 @@ import com.infoagent.data.db.InfoAgentDatabase
 import com.infoagent.data.db.MemoItemEntity
 import com.infoagent.data.db.MemoSourceEntity
 import com.infoagent.data.util.DayBoundary
+import com.infoagent.testing.DERIVED_NIGHTLY_MEMO
+import com.infoagent.testing.RESTORED_NIGHTLY_MEMO
+import com.infoagent.testing.WEEKLY_NIGHTLY_MEMO
+import com.infoagent.testing.nightlyNonHandwritten
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -130,6 +134,7 @@ class MemoryTabUiTest {
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { db.clearAllTables() }
             consent.setEnabled(false)
             val date = DayBoundary.today()
+            nightlyNonHandwritten(context, db, date)
             val memo = MemoItemEntity(kind = "TEMP", text = "合成备忘：我喜欢简短摘要", cycleDate = date,
                 sortOrder = 1, createdAt = 1, updatedAt = 1)
             val mineId = db.memoDao().insert(memo)
@@ -162,6 +167,9 @@ class MemoryTabUiTest {
             compose.onAllNodes(hasText(mine.text)).fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNodeWithText("合成消息转备忘，不显示").assertDoesNotExist()
+        compose.onNodeWithText(RESTORED_NIGHTLY_MEMO).assertDoesNotExist()
+        compose.onNodeWithText(DERIVED_NIGHTLY_MEMO).assertDoesNotExist()
+        compose.onNodeWithText(WEEKLY_NIGHTLY_MEMO).assertDoesNotExist()
         list.performScrollToNode(hasContentDescription("允许提炼此备忘"))
         compose.onNodeWithContentDescription("允许提炼此备忘").assertIsOff()
             .performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it.invoke()) }

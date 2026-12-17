@@ -803,6 +803,8 @@ private fun SourceChip(app: String?, conv: String, onSource: () -> Unit) {
     }
 }
 
+internal enum class SourceDraftAccess { Checking, Available, Unavailable }
+
 internal typealias MemoEditorHost = @Composable (dismiss: () -> Unit, content: @Composable () -> Unit) -> Unit
 
 /** Native dialog stays the production default; a one-root host makes its real form testable. */
@@ -831,6 +833,7 @@ internal fun MemoEditorDialog(
     feedback: String? = null,
     reminderControl: (@Composable () -> Unit)? = null,
     saveNote: String? = null,
+    sourceDraftAccess: SourceDraftAccess? = null,
 ) {
     LocalMemoEditorHost.current(onDismiss) {
         var visible by remember { mutableStateOf(false) }
@@ -845,6 +848,7 @@ internal fun MemoEditorDialog(
             feedback = feedback,
             reminderControl = reminderControl,
             saveNote = saveNote,
+            sourceDraftAccess = sourceDraftAccess,
             modifier = Modifier.graphicsLayer {
                 alpha = progress.coerceIn(0f, 1f)
                 scaleX = 0.94f + 0.06f * progress
@@ -868,24 +872,49 @@ internal fun MemoEditorForm(
     dateControl: (@Composable () -> Unit)? = null,
     reminderControl: (@Composable () -> Unit)? = null,
     saveNote: String? = null,
+    sourceDraftAccess: SourceDraftAccess? = null,
 ) {
-    // A pasted/edited message draft can be large; do not put it in Android saved-instance state.
-    val textState = if (showTime) rememberSaveable(text) { mutableStateOf(text) }
-        else remember(text) { mutableStateOf(text) }
-    var textValue by textState
+    val linked = sourceDraftAccess != null
+    // The keyboard never receives the original. The linked title starts empty
+    // and stays independent of source availability and preview updates.
+    var textValue by when {
+        linked -> remember { mutableStateOf("") }
+        showTime -> rememberSaveable(text) { mutableStateOf(text) }
+        else -> remember(text) { mutableStateOf(text) }
+    }
+    var sourceLost by remember { mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(sourceDraftAccess) {
+        if (sourceDraftAccess == SourceDraftAccess.Unavailable) sourceLost = true
+    }
+    val sourceBlocked = sourceLost || sourceDraftAccess == SourceDraftAccess.Unavailable
+    val sourceChecking = !sourceBlocked && sourceDraftAccess == SourceDraftAccess.Checking
+    val canSave = if (linked) !sourceBlocked && sourceDraftAccess == SourceDraftAccess.Available
+        else textValue.isNotBlank()
     var timeValue by rememberSaveable(time) { mutableStateOf(time) }
     WorkspaceForm(
         title = title,
         actionLabel = if (busy) "保存中…" else "保存",
         busy = busy,
-        canSubmit = textValue.isNotBlank(),
+        canSubmit = canSave,
         onCancel = onDismiss,
-        onSubmit = { onConfirm(textValue.trim(), if (showTime) timeValue else "") },
+        onSubmit = { if (canSave) onConfirm(textValue.trim(), if (showTime) timeValue else "") },
         modifier = modifier,
     ) {
+        if (linked && canSave) {
+            androidx.compose.foundation.text.selection.DisableSelection {
+                Text(
+                    text,
+                    modifier = Modifier.fillMaxWidth().testTag("memo-source-preview"),
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 5,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
         WorkspaceDraftField(
             value = textValue, onValueChange = { textValue = it },
-            label = "内容", placeholder = "例如，周五前交实训报告",
+            label = if (linked) "自定义标题（选填）" else "内容",
+            placeholder = if (linked) "留空使用原文" else "例如，周五前交实训报告",
             modifier = Modifier.testTag("memo-draft"),
             enabled = !busy,
         )
@@ -912,6 +941,8 @@ internal fun MemoEditorForm(
         reminderControl?.invoke()
         feedback?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
         Text(saveNote ?: when {
+            sourceBlocked -> "原消息已撤回或删除，不能保存这条关联备忘。"
+            sourceChecking -> "正在核对本机原消息…"
             !showTime -> "保存会关联这条原消息，不会设置提醒。"
             aiDeadline -> "保存只会更改截止时间。需要通知，在备忘里点「确认设置提醒」。"
             timeValue.isBlank() -> "只保存待办，不会设置提醒。"

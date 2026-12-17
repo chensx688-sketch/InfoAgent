@@ -26,8 +26,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import kotlinx.coroutines.launch
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -81,6 +79,8 @@ fun BriefRichView(
     memoFeedback: String? = null,
     onCompleteMemo: ((Long, Long) -> Unit)? = null,
     onDraftSuggestion: ((Int) -> Unit)? = null,
+    linkedSuggestions: Result<Map<Int, Long>>? = Result.success(emptyMap()),
+    onOpenBriefMemo: ((Long) -> Unit)? = null,
 ) {
     val lens: BriefLens = BriefLenser.build(brief, metrics)
     var treeMode by remember { mutableStateOf(false) }
@@ -244,33 +244,24 @@ fun BriefRichView(
                             )
                         }
                         if (onDraftSuggestion != null && rec.text.isNotBlank()) {
-                            LiquidTextButton(modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
-                                onClick = { onDraftSuggestion(index) }) { Text("转为待办") }
-                        }
-                        if (onVote != null || index in voteReceipts) {
-                            val scope = rememberCoroutineScope()
-                            var saving by remember(brief, index) { mutableStateOf(false) }
-                            var feedback by remember(brief, index) { mutableStateOf<String?>(null) }
-                            fun submit(up: Boolean) {
-                                val action = onVote ?: return
-                                if (saving) return
-                                saving = true
-                                scope.launch {
-                                    try { feedback = action(index, up) } finally { saving = false }
-                                }
+                            val link = linkedSuggestions?.getOrNull()?.get(index)
+                            LiquidTextButton(
+                                modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
+                                enabled = linkedSuggestions?.isSuccess == true && (link == null || onOpenBriefMemo != null),
+                                onClick = { if (link != null) onOpenBriefMemo?.invoke(link) else onDraftSuggestion(index) },
+                            ) {
+                                Text(when {
+                                    linkedSuggestions == null -> "正在读取待办…"
+                                    linkedSuggestions.isFailure -> "待办读取失败，请收起后重试"
+                                    link != null -> "查看待办"
+                                    else -> "转为待办"
+                                })
                             }
-                            val shown = feedback ?: voteReceipts[index]
-                            if (onVote != null && !com.infoagent.data.repo.BriefVoteStore.isSettled(shown)) FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                LiquidTextButton(enabled = !saving, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp), onClick = { submit(true) }) {
-                                    Text("👍 准", style = MaterialTheme.typography.labelSmall)
-                                }
-                                LiquidTextButton(enabled = !saving, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp), onClick = { submit(false) }) {
-                                    Text("👎 不准", style = MaterialTheme.typography.labelSmall)
-                                }
-                            }
-                            shown?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                         }
+                        RecommendationVoteActions(
+                            receipt = voteReceipts[index],
+                            onVote = onVote?.let { vote -> { up -> vote(index, up) } },
+                        )
                     }
                 }
             }

@@ -1,6 +1,11 @@
 package com.infoagent.data.repo
 
+import com.infoagent.data.db.MessageDao
 import com.infoagent.data.db.WechatMessageEntity
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOf
 
 /**
  * 简报要点 → 原文的一条「定位结果」。
@@ -28,14 +33,32 @@ data class RefFocus(
 
 object RefFocusBuilder {
 
-    suspend fun load(dao: com.infoagent.data.db.MessageDao, ids: List<Long>): RefFocus {
-        val focused = ids.distinct().chunked(500).flatMap { dao.byIds(it) }
+    suspend fun load(dao: MessageDao, ids: List<Long>): RefFocus {
+        val focused = ids.distinct().chunked(500).flatMap { dao.linkedSourcesByIds(it) }
             .sortedWith(compareBy({ it.ts }, { it.id }))
         val anchor = focused.firstOrNull() ?: return build(emptyList(), emptyList())
         val range = window(focused)
         // A legacy same-name QQ/WeChat peer_id is not conversation evidence across sources.
         // Paste was historically tagged as WeChat; keep provenance separate for inferred context too.
         return build(focused, dao.aroundPeer(anchor.peerId, anchor.appSource, anchor.source, range.first, range.last))
+    }
+
+    /** Refresh only the exact message identities already proven by the opening lookup. */
+    fun observeDisplayed(dao: MessageDao, opening: RefFocus): Flow<RefFocus> {
+        if (opening.rows.isEmpty()) return flowOf(opening)
+        val original = opening.rows.associateBy { it.msg.id }
+        val observed = original.keys.chunked(500).map { dao.observeLinkedSourceRows(it) }
+        return combine(observed) { chunks ->
+            val retained = chunks.asList().flatten().mapNotNull { fresh ->
+                val prior = original[fresh.id] ?: return@mapNotNull null
+                val expected = prior.msg
+                if (fresh.peerId != expected.peerId || fresh.appSource != expected.appSource ||
+                    fresh.source != expected.source || fresh.ts != expected.ts ||
+                    fresh.dedupKey != expected.dedupKey) return@mapNotNull null
+                RefRow(fresh, prior.focused)
+            }
+            build(retained.filter { it.focused }.map { it.msg }, retained.filterNot { it.focused }.map { it.msg })
+        }.distinctUntilChanged()
     }
 
     /** 上下文窗口：目标消息前后各 3 小时，够看清「他前面说了什么」 */
@@ -53,7 +76,7 @@ object RefFocusBuilder {
         val merged = (focused + context)
             .distinctBy { it.id }
             .sortedWith(compareBy({ it.ts }, { it.id }))
-            .map { RefRow(it, it.id in ids) }
+            .map { RefRow(if (it.recalled == 0L) it else it.copy(content = ""), it.id in ids) }
 
         val title = (focused.firstOrNull() ?: context.firstOrNull())?.let {
             it.peerName.ifBlank { it.peerId }

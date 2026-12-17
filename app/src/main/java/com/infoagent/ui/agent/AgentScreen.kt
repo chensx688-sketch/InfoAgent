@@ -28,6 +28,7 @@ object AgentTabs {
 fun AgentScreen(
     onOpenSettings: () -> Unit = {},
     onOpenSearch: (() -> Unit)? = null,
+    onOpenBriefMemo: ((Long) -> Unit)? = null,
     initialSliceId: Long? = null,
     initialDate: String? = null,
     vm: AgentViewModel = viewModel(),
@@ -74,6 +75,7 @@ fun AgentScreen(
                     onOpenRefs = vm::openRefs,
                     onOpenSettings = onOpenSettings,
                     onOpenSearch = onOpenSearch,
+                    onOpenBriefMemo = onOpenBriefMemo,
                 )
                 1 -> MemoryManager(vm)
             }

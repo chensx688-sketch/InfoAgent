@@ -99,8 +99,7 @@ internal fun CloudSettingsSection(context: android.content.Context) {
 
     Text("云端更新与状态", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
     Text(
-        "更新走 GitHub Release：应用只读清单、校验 SHA-256 与签名后拉起系统安装器，" +
-            "不会静默安装。状态上报默认关闭；raw 清单是只读的，要云端看到状态需填 Gist/Webhook。",
+        "仅在文件和签名通过校验后打开系统安装器，不会静默安装。",
         style = MaterialTheme.typography.labelSmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(top = 2.dp),
@@ -149,14 +148,6 @@ internal fun CloudSettingsSection(context: android.content.Context) {
         singleLine = true,
         modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
     )
-    Text(
-        "内置源会按顺序回退：" +
-            com.infoagent.cloud.ManifestSources.defaults.joinToString(" → ") { it.substringAfter("//").take(28) },
-        style = MaterialTheme.typography.labelSmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(top = 2.dp),
-    )
-
     // 仓库私有后必须有只读令牌才读得到清单；令牌只存本机加密区
     OutlinedTextField(
         value = updaterToken,
@@ -331,13 +322,6 @@ internal fun CloudSettingsSection(context: android.content.Context) {
                 modifier = Modifier.padding(top = 6.dp),
             ) { Text("打开下载页") }
         }
-        Text(
-            "清单给了 ${info.apkUrls.size} 个下载地址（直连 + 镜像）；版本 ${info.versionName}（${info.versionCode}），" +
-                "SHA-256 与签名都会校验，校验不过的包不会进安装器。",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = 4.dp),
-        )
     }
 
     Text("状态上报（可选）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 14.dp))

@@ -2,6 +2,8 @@ package com.infoagent.data.export
 
 import androidx.room.withTransaction
 import com.infoagent.data.db.InfoAgentDatabase
+import com.infoagent.data.db.BriefFollowupHistory
+import com.infoagent.data.db.BriefMemoLink
 import com.infoagent.data.db.RecycleEntity
 import com.infoagent.data.db.WechatMessageEntity
 import com.infoagent.data.util.DedupKeys
@@ -18,6 +20,14 @@ class RecycleController(private val db: InfoAgentDatabase) {
     }
 
     suspend fun softDelete(table: String, row: JSONObject) {
+        // Recycle snapshots are local only. Undo can restore the same relationship,
+        // but an imported backup or a recycled memo ID cannot reclaim an old route.
+        if (table == "memo_item") {
+            db.briefMemoLinkDao().forMemo(row.optLong("id"))?.let { link ->
+                row.put("brief_link", JSONObject().put("slice", link.sliceId)
+                    .put("revision", link.revision).put("slot", link.slot))
+            }
+        }
         val payload = JSONObject()
             .put("table", table)
             .put("row_json", row)
@@ -117,6 +127,7 @@ class RecycleController(private val db: InfoAgentDatabase) {
                 )
             }
             db.ftsStore.writeRow(sqldb, id, entity.content, entity.sender, entity.peerName)
+            if (entity.recalled == 0L) com.infoagent.data.db.BackupPrivacyRevision.advance(sqldb)
             return RestoreResult.Restored()
         }
 
@@ -125,7 +136,7 @@ class RecycleController(private val db: InfoAgentDatabase) {
                 val memoId = row.getLong("id").also { require(it > 0L) }
                 if (db.memoDao().byId(memoId) != null) return@withTransaction RestoreResult.Conflict
                 sqldb.execSQL(
-                    "INSERT INTO memo_item(id,kind,text,sort_order,done,cycle_date,assigned_time,reminder_lead_minutes,origin,source_app,source_conv,source_msg_id,repeat_rule_id,calendar_event_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "INSERT INTO memo_item(id,kind,text,sort_order,done,cycle_date,assigned_time,reminder_lead_minutes,origin,source_app,source_conv,source_msg_id,repeat_rule_id,calendar_event_id,created_at,updated_at,ai_origin_proof) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     arrayOf(
                         row.optLong("id"), row.optString("kind").ifEmpty { "TEMP" }, row.optString("text"), row.optLong("sort_order"),
                         row.optLong("done"), row.optString("cycle_date"),
@@ -138,8 +149,19 @@ class RecycleController(private val db: InfoAgentDatabase) {
                         if (row.isNull("repeat_rule_id")) null else row.optLong("repeat_rule_id"),
                         if (row.isNull("calendar_event_id")) null else row.optLong("calendar_event_id"),
                         row.optLong("created_at"), row.optLong("updated_at"),
+                        com.infoagent.data.db.MemoAiOrigin.fromLocalRecycle(row.optInt("ai_origin_proof")),
                     ),
                 )
+                row.optJSONObject("brief_link")?.let { saved ->
+                    val slice = db.briefSliceDao().byId(saved.optLong("slice"))
+                    val slot = saved.optInt("slot", -1)
+                    if (slice?.state == "OK" && slot >= 0 &&
+                        BriefFollowupHistory.revision(slice) == saved.optString("revision") &&
+                        db.briefMemoLinkDao().at(slice.id, slot) == null) {
+                        db.briefMemoLinkDao().insert(BriefMemoLink(sliceId = slice.id,
+                            revision = saved.getString("revision"), slot = slot, memoId = memoId))
+                    }
+                }
                 RestoreResult.Restored(memoId)
             }
             "wechat_message" -> restoreMessage()

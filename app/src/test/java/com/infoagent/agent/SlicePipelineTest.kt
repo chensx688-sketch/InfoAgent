@@ -708,7 +708,16 @@ class SlicePipelineTest {
         memo("没有任何原话的旧 AI 草稿", "AI")
         memo("改过分类但仍未确认的 AI 草稿", "AI", "STAGE")
         memo("用户手写的待办", "MANUAL")
-        memo("用户确认过的待办", "AI_CONFIRMED")
+        // Reminder confirmation is not authorization to send old or third-party prose.
+        memo("已确认提醒但没有原话的旧稿", "AI_CONFIRMED")
+        val ineligibleConfirmed = memo("已确认提醒但属于别人的旧稿", "AI_CONFIRMED")
+        db.memoDao().insertSource(com.infoagent.data.db.MemoSourceEntity(ineligibleConfirmed, message))
+        val eligibleSource = requireNotNull((MessageRepository(db).ingest(IncomingMessage(
+            "wechat", "处理老师", "处理老师", "处理老师", "IN", "text",
+            "请把新的合成实训报告发给我。", now - 7_000L,
+        )) as? com.infoagent.data.repo.IngestResult.Created)?.id)
+        val eligibleConfirmed = memo("确认过且有合格原话的任务", "AI_CONFIRMED")
+        db.memoDao().insertSource(com.infoagent.data.db.MemoSourceEntity(eligibleConfirmed, eligibleSource))
         val copiedText = "单独留下的合成聊天原话"
         val copySource = db.messageDao().insert(requireNotNull(db.messageDao().findById(message)).copy(
             id = 0, content = copiedText, dedupKey = "explicitly-saved-local-context",
@@ -729,14 +738,18 @@ class SlicePipelineTest {
         assertTrue("没有任何原话的旧 AI 草稿" !in client.lastUserPrompt)
         assertTrue("改过分类但仍未确认的 AI 草稿" !in client.lastUserPrompt)
         assertTrue("用户手写的待办" in client.lastUserPrompt)
-        assertTrue("用户确认过的待办" in client.lastUserPrompt)
+        assertTrue("已确认提醒但没有原话的旧稿" !in client.lastUserPrompt)
+        assertTrue("已确认提醒但属于别人的旧稿" !in client.lastUserPrompt)
+        assertTrue("确认过且有合格原话的任务" in client.lastUserPrompt)
         assertTrue(copiedText !in client.lastUserPrompt)
         val manual = pipe.generate("MANUAL", force = true, manual = true)
         assertTrue(manual.brief != null)
         assertTrue("错误草稿：给老师交表" !in client.lastUserPrompt)
         assertTrue("没有任何原话的旧 AI 草稿" !in client.lastUserPrompt)
         assertTrue("用户手写的待办" in client.lastUserPrompt)
-        assertTrue("用户确认过的待办" in client.lastUserPrompt)
+        assertTrue("已确认提醒但没有原话的旧稿" !in client.lastUserPrompt)
+        assertTrue("已确认提醒但属于别人的旧稿" !in client.lastUserPrompt)
+        assertTrue("确认过且有合格原话的任务" in client.lastUserPrompt)
         assertTrue("小王，请你把实训表交给老师" !in client.lastUserPrompt)
         assertTrue(copiedText !in client.lastUserPrompt)
         assertEquals(copySource, db.memoDao().byId(localCopy)?.sourceMsgId)

@@ -41,6 +41,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -54,6 +55,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.platform.LocalLifecycleOwner
@@ -77,6 +79,7 @@ fun TimelineTab(
     initialSliceId: Long? = null,
     onOpenSettings: () -> Unit = {},
     onOpenSearch: (() -> Unit)? = null,
+    onOpenBriefMemo: ((Long) -> Unit)? = null,
     onOpenRefs: ((List<Long>) -> Unit)? = null,
 ) {
     val date by vm.selectedDate.collectAsState()
@@ -125,7 +128,7 @@ fun TimelineTab(
         com.infoagent.ui.memos.MemoEditorDialog(
             title = "转为待办", text = draft.text, time = "", showTime = false,
             busy = suggestionBusy, feedback = suggestionError,
-            saveNote = "只保存你编辑的内容，不关联消息、不设置提醒。",
+            saveNote = "保存后可从这条建议打开待办。关联仅保留在本机，不关联消息、不设置提醒。",
             onDismiss = { if (!suggestionBusy) suggestionDraft = null },
             onConfirm = { text, _ ->
                 if (!suggestionBusy) {
@@ -136,7 +139,7 @@ fun TimelineTab(
                             if (vm.saveSuggestionMemo(draft, text) != null) {
                                 suggestionDraft = null
                                 memoFeedback = "已添加待办"
-                            } else suggestionError = "简报建议已变化，未保存。请关闭后重新打开。"
+                            } else suggestionError = "建议已变化或已被转为待办，未保存本次编辑。请关闭后查看。"
                         } catch (e: kotlinx.coroutines.CancellationException) {
                             throw e
                         } catch (_: Exception) {
@@ -172,7 +175,7 @@ fun TimelineTab(
         state = listState,
         modifier = Modifier.fillMaxSize().testTag("brief-timeline-list"),
         contentPadding = PaddingValues(
-            start = 16.dp, end = 16.dp, top = 8.dp,
+            start = 20.dp, end = 20.dp, top = 8.dp,
             bottom = com.infoagent.ui.design.LocalDockInset.current + 16.dp,
         ),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -186,24 +189,31 @@ fun TimelineTab(
                     onToday = { vm.setDate(com.infoagent.data.util.DayBoundary.today()) },
                     onOrganize = vm::appendSlice,
                 )
-                onOpenSearch?.let { open ->
-                    LiquidTextButton(onClick = open) { Text("联网查一下") }
-                }
                 lead?.let { entry ->
                     key(entry.id, entry.payloadJson) {
                         var conclusion by remember { mutableStateOf<String?>(null) }
                         LaunchedEffect(entry.id, entry.payloadJson) {
                             conclusion = withContext(Dispatchers.Default) { TimelineSummary.leadOf(vm.briefOf(entry)) }
                         }
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                conclusion?.ifBlank { TimelineSummary.fallback(entry) } ?: "正在读取结论…",
-                                style = MaterialTheme.typography.bodyLarge,
-                            )
-                            LiquidTextButton(modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp), onClick = {
-                                pendingTarget = entry.id
-                                vm.markRead(entry.id)
-                            }) { Text("展开依据与原话") }
+                        val showEarlier = generating || error != null || daySlices.lastOrNull()?.id != entry.id
+                        Surface(modifier = Modifier.fillMaxWidth().testTag("brief-lead-conclusion"),
+                            shape = RoundedCornerShape(20.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                        ) {
+                            Column(Modifier.padding(start = 16.dp, top = 14.dp, end = 16.dp, bottom = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Text(if (showEarlier) "上次成功整理" else "最新结论",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(conclusion?.ifBlank { TimelineSummary.fallback(entry) } ?: "正在读取结论…",
+                                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 19.sp, lineHeight = 24.sp),
+                                    maxLines = 3, overflow = TextOverflow.Ellipsis)
+                                TextButton(modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
+                                    onClick = {
+                                        pendingTarget = entry.id
+                                        vm.markRead(entry.id)
+                                    }) { Text("展开依据与原话") }
+                            }
                         }
                     }
                 }
@@ -239,6 +249,11 @@ fun TimelineTab(
                         )
                     }
                 }
+                onOpenSearch?.let { open ->
+                    TextButton(onClick = open, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
+                        Text("联网查一下")
+                    }
+                }
                 if (daySlices.isNotEmpty()) {
                     WorkspaceSectionHeading("简报条目", detail = summaryOf(daySlices).ifBlank { null })
                 }
@@ -259,13 +274,18 @@ fun TimelineTab(
         }
         itemsIndexed(daySlices, key = { _, slice -> slice.id }) { index, slice ->
             val expanded = expandedId == slice.id
-            val detail by key(slice.id, slice.payloadJson, slice.state, expanded) {
-                produceState<SliceDetail?>(null) {
-                    value = if (expanded && slice.state == "OK") {
+            val (detail, rereadFeedback) = key(slice.id, slice.createdAt, slice.payloadJson, slice.state, expanded) {
+                var feedbackAttempt by remember { mutableIntStateOf(0) }
+                var read by remember { mutableStateOf<SliceDetail?>(null) }
+                LaunchedEffect(feedbackAttempt) {
+                    if (feedbackAttempt > 0) read = read?.copy(voteReceipts = null, voteReadPending = true)
+                    read = if (expanded && slice.state == "OK") {
                         val brief = withContext(Dispatchers.Default) { vm.briefOf(slice) }
-                        SliceDetail(brief, slice.payloadJson?.let { vm.recommendationReceipts(slice.id, it) }.orEmpty())
+                        SliceDetail(brief, slice.payloadJson?.let { vm.recommendationReceipts(slice.id, it, slice.createdAt) })
                     } else null
                 }
+                val retry: () -> Unit = { feedbackAttempt += 1 }
+                read to retry
             }
             val summary by produceState(
                 TimelineSummary.fallback(slice), slice.id, slice.payloadJson, slice.state, slice.newCount,
@@ -274,7 +294,15 @@ fun TimelineTab(
                     withContext(Dispatchers.Default) { vm.sliceSummary(slice) }
                 } else TimelineSummary.fallback(slice)
             }
+            val linked = if (expanded && slice.state == "OK" && onOpenBriefMemo != null) {
+                key(slice.id, slice.createdAt, slice.payloadJson) {
+                    val links by remember(vm) { vm.suggestionLinks(slice) }.collectAsState(initial = null)
+                    links
+                }
+            } else Result.success(emptyMap())
             SliceRow(
+                linkedSuggestions = linked,
+                onOpenBriefMemo = onOpenBriefMemo,
                 slice = slice,
                 expanded = expanded,
                 brief = detail?.brief,
@@ -286,9 +314,12 @@ fun TimelineTab(
                 metrics = metrics,
                 nowMinutes = nowMinutes,
                 voteReceipts = detail?.voteReceipts.orEmpty(),
-                onVote = slice.payloadJson?.takeIf { isToday }?.let { payload ->
+                onRetryFeedback = rereadFeedback.takeIf {
+                    detail?.brief != null && detail.voteReceipts == null && !detail.voteReadPending
+                },
+                onVote = slice.payloadJson?.takeIf { isToday && detail?.voteReceipts != null }?.let { payload ->
                     val sendVote: suspend (Int, Boolean) -> String = { voteIndex, up ->
-                        vm.voteRecommendation(slice.id, payload, voteIndex, up)
+                        vm.voteRecommendation(slice.id, payload, slice.createdAt, voteIndex, up)
                     }
                     sendVote
                 },
@@ -404,7 +435,11 @@ internal fun isModelSetupIssue(message: String): Boolean {
         ("配置" in message && "api" in normalized)
 }
 
-private data class SliceDetail(val brief: Brief?, val voteReceipts: Map<Int, String>)
+private data class SliceDetail(
+    val brief: Brief?,
+    val voteReceipts: Map<Int, String>?,
+    val voteReadPending: Boolean = false,
+)
 
 /** 时间轴竖线 + 节点：一条轴串起当天的片段，比一排孤立的圆点更能表达「增量」 */
 @Composable
@@ -440,6 +475,7 @@ private fun SliceRow(
     nowMinutes: Int?,
     onVote: (suspend (Int, Boolean) -> String)?,
     voteReceipts: Map<Int, String>,
+    onRetryFeedback: (() -> Unit)?,
     onToggle: () -> Unit,
     onRetry: () -> Unit,
     retryEnabled: Boolean,
@@ -448,6 +484,8 @@ private fun SliceRow(
     liveMemos: List<com.infoagent.data.db.MemoItemEntity>? = null,
     memoFeedback: String? = null,
     onCompleteMemo: ((Long, Long) -> Unit)? = null,
+    linkedSuggestions: Result<Map<Int, Long>>?,
+    onOpenBriefMemo: ((Long) -> Unit)?,
     onDraftSuggestion: ((Int) -> Unit)? = null,
 ) {
     val failed = slice.state == "FAILED"
@@ -538,6 +576,14 @@ private fun SliceRow(
                         SliceFollowupButton(slice, TimelineSummary.of(brief), followup)
                     }
                     // 新版可视化：树状图（谁在说）→ 时间带（什么时候）→ 曲线图（节奏）→ 行动
+                    if (onRetryFeedback != null && brief.recommendations.isNotEmpty()) {
+                        WorkspaceMessage(
+                            title = "暂时读不到反馈",
+                            body = "之前的选择没有被改动。请重试读取后再反馈。",
+                            actionLabel = "重读反馈",
+                            onAction = onRetryFeedback,
+                        )
+                    }
                     BriefRichView(
                         brief = brief,
                         metrics = metrics,
@@ -548,6 +594,8 @@ private fun SliceRow(
                         liveMemos = liveMemos,
                         memoFeedback = memoFeedback,
                         onCompleteMemo = onCompleteMemo,
+                        linkedSuggestions = linkedSuggestions,
+                        onOpenBriefMemo = onOpenBriefMemo,
                         onDraftSuggestion = onDraftSuggestion,
                     )
                 }

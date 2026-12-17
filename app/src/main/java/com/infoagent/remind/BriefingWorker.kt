@@ -4,13 +4,10 @@ import android.content.Context
 import androidx.core.app.NotificationManagerCompat
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
-import com.infoagent.agent.AgentClient
-import com.infoagent.agent.ApiConfig
-import com.infoagent.agent.ApiHttpException
 import com.infoagent.agent.AutoMemoPipeline
+import com.infoagent.agent.CurrentModelClient
+import com.infoagent.agent.ObsoleteModelRequest
 import com.infoagent.agent.BriefingPipeline
-import com.infoagent.agent.ChatMessage
-import com.infoagent.agent.ChatResult
 import com.infoagent.agent.OpenAiCompatibleClient
 import com.infoagent.agent.Prompts
 import com.infoagent.data.db.ContentDispatchBoundary
@@ -223,31 +220,7 @@ internal fun isNoBriefContentReason(reason: String?): Boolean =
         reason?.matches(Regex("""本段检查了 \d+ 条消息，没有符合整理条件的内容(?:；.*)?""")) == true ||
         reason?.matches(Regex("""本段收到 \d+ 条，没有筛出需要处理或关注的消息""")) == true
 
-internal class ObsoleteBriefTicket : CancellationException("scheduled brief no longer current")
 
-/** Gate every model entry, including enrichment and truncation retry. Network failures can be ambiguous. */
-internal class GuardedScheduledBriefClient(
-    private val delegate: AgentClient,
-    private val current: suspend () -> Boolean,
-) : AgentClient {
-    @Volatile var ambiguousOutcome = false
-        private set
-
-    override suspend fun complete(config: ApiConfig, messages: List<ChatMessage>, onDelta: ((String) -> Unit)?): ChatResult {
-        if (!current()) throw ObsoleteBriefTicket()
-        return try {
-            val result = delegate.complete(config, messages, onDelta)
-            if (!current()) throw ObsoleteBriefTicket()
-            result
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            if (e !is ApiHttpException || e.code !in setOf(400, 401, 403, 404, 406, 415, 422, 429)) {
-                ambiguousOutcome = true
-            }
-            throw e
-        }
-    }
-
-    override fun cancel() = delegate.cancel()
-}
+// Keep the scheduled name at its use site; the final forwarding transport owns its evidence.
+internal typealias ObsoleteBriefTicket = ObsoleteModelRequest
+internal typealias GuardedScheduledBriefClient = CurrentModelClient

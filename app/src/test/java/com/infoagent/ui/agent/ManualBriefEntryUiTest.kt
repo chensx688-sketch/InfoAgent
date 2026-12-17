@@ -123,7 +123,12 @@ class ManualBriefEntryUiTest {
         organize().performClick()
         awaitText("正在整理…")
         organize().assertIsNotEnabled()
-        compose.waitUntil(15_000) { calls.get() == 1 }
+        compose.waitUntil(15_000) {
+            // The AtomicInteger alone does not pump Robolectric's paused main queue:
+            // Room has persisted the lease but the real UI coroutine still needs to resume.
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            calls.get() == 1
+        }
         assertTrue(eligible in disclosed.get())
         assertFalse(previous in disclosed.get())
         assertFalse(irrelevant in disclosed.get())

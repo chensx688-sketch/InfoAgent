@@ -106,4 +106,119 @@ class CaptureScopeGuardTest {
             assertEquals(0L, reopened.messageDao().conversation(older)?.muted)
         } finally { reopened.close() }
     }
+
+    @Test fun importedMutedNotificationHasARecoveryControlButIsNotAnAiSource() = runBlocking<Unit> {
+        val peer = "备份的关闭采集合成会话"
+        fun fromSystem(at: Long, text: String): IncomingMessage =
+            (NotificationParser.parse(RawNotification(packageName = NotificationParser.QQ, title = peer,
+                text = text, bigText = null, postTime = at)) as ParseOutcome.Messages).messages.single()
+        val existing = db("capture-backup-before")
+        val backup = try {
+            val repository = MessageRepository(existing)
+            assertTrue(repository.ingest(notification("qq", peer)) is IngestResult.Created)
+            val guard = CaptureScopeGuard(existing)
+            assertEquals(Mutation.APPLIED, guard.change(peer, Source.QQ, muted = true))
+            com.infoagent.data.export.ExportService(existing).export()
+        } finally { existing.close() }
+        val restored = db("capture-backup-after")
+        try {
+            com.infoagent.data.export.ImportService(restored).restore(backup)
+            val repository = MessageRepository(restored)
+            val guard = CaptureScopeGuard(restored)
+            assertEquals(1L, restored.messageDao().conversation(peer)?.muted)
+            val earlier = restored.messageDao().messagesBetween(0, 1000).single()
+            assertEquals("backup_notification", earlier.source)
+            assertEquals(NotificationRelevance.Kind.LOCAL_ONLY, NotificationRelevance.evaluate(earlier, false))
+            assertFalse(com.infoagent.data.db.AiConversationPrivacy(restored).snapshot().allows(earlier))
+            assertEquals(IngestResult.Muted, repository.ingest(fromSystem(200, "模拟停采集期间不可存的合成正文")))
+            assertEquals(1, restored.messageDao().messagesBetween(0, 1000).size)
+            assertEquals(setOf(Source.QQ), guard.observe(listOf(peer)).first()[peer])
+            assertEquals(Mutation.SOURCE_CHANGED, guard.change(peer, Source.WECHAT, muted = false))
+            assertEquals(Mutation.APPLIED, guard.change(peer, Source.QQ, muted = false))
+            assertTrue(repository.ingest(fromSystem(300, "恢复后合成的新消息")) is IngestResult.Created)
+            assertEquals(2, restored.messageDao().messagesBetween(0, 1000).size)
+        } finally { restored.close() }
+    }
+
+
+    @Test fun explicitlyResumeBothRecoveredSourcesWithoutAllowingAiOnAnAmbiguousName() = runBlocking<Unit> {
+        val peer = "恢复双源的同名合成会话"
+        val day = "2026-12-17"
+        val now = com.infoagent.data.util.DayBoundary.dayRange(day)[0] + 11 * 3_600_000L
+        val original = db("capture-both-original")
+        val backup = try {
+            val messages = MessageRepository(original)
+            for ((i, app) in listOf("wechat", "qq").withIndex()) {
+                messages.ingest(notification(app, peer).copy(ts = now - 3000 - i, content = "请把合成报告发给我"))
+            }
+            original.messageDao().setConversationMuted(peer, 1L)
+            com.infoagent.data.export.ExportService(original).export()
+        } finally { original.close() }
+        val restored = db("capture-both-restored")
+        try {
+            com.infoagent.data.export.ImportService(restored).restore(backup)
+            val guard = CaptureScopeGuard(restored)
+            val messages = MessageRepository(restored)
+            assertEquals(setOf(Source.WECHAT, Source.QQ), guard.observe(listOf(peer)).first()[peer])
+            assertEquals(Mutation.SOURCE_CHANGED, guard.change(peer, Source.WECHAT, muted = false))
+            assertEquals(Mutation.SOURCE_CHANGED, guard.change(peer, Source.QQ, muted = false))
+            for ((i, app) in listOf("wechat", "qq").withIndex()) {
+                assertEquals(IngestResult.Muted,
+                    messages.ingest(notification(app, peer).copy(ts = now - 2000 - i, content = "请把转交合成报告发给我")))
+            }
+            assertEquals(Mutation.APPLIED, guard.resumeKnownShared(peer))
+            assertEquals(Mutation.SOURCE_CHANGED, guard.resumeKnownShared(peer))
+            for ((i, app) in listOf("wechat", "qq").withIndex()) {
+                assertTrue(messages.ingest(notification(app, peer).copy(ts = now - 1000 - i,
+                    content = "请把新收到的合成测量报告发给我")) is IngestResult.Created)
+            }
+            assertEquals(4, restored.messageDao().messagesBetween(now - 4000, now).size)
+            assertEquals(listOf(peer), restored.messageDao().ambiguousNotificationPeers())
+            assertNoModelCall(restored, day, now)
+        } finally { restored.close() }
+    }
+
+    @Test fun backupSidePlusLiveOtherAppIsAmbiguousButCanStillCollect() = runBlocking<Unit> {
+        val peer = "一边恢复一边实时的同名会话"
+        val day = "2026-12-17"
+        val now = com.infoagent.data.util.DayBoundary.dayRange(day)[0] + 11 * 3_600_000L
+        val original = db("capture-mixed-original")
+        val backup = try {
+            MessageRepository(original).ingest(notification("qq", peer).copy(ts = now - 3000,
+                content = "请把历史合成报告发给我"))
+            com.infoagent.data.export.ExportService(original).export()
+        } finally { original.close() }
+        val restored = db("capture-mixed-restored")
+        try {
+            com.infoagent.data.export.ImportService(restored).restore(backup)
+            val messages = MessageRepository(restored)
+            val guard = CaptureScopeGuard(restored)
+            assertTrue(messages.ingest(notification("wechat", peer).copy(ts = now - 1000,
+                content = "请把刚通知的合成报告发给我")) is IngestResult.Created)
+            assertEquals(setOf(Source.WECHAT, Source.QQ), guard.observe(listOf(peer)).first()[peer])
+            assertEquals(Mutation.SOURCE_CHANGED, guard.change(peer, Source.WECHAT, muted = true))
+            assertEquals(listOf(peer), restored.messageDao().ambiguousNotificationPeers())
+            assertNoModelCall(restored, day, now)
+        } finally { restored.close() }
+    }
+
+    private suspend fun assertNoModelCall(d: InfoAgentDatabase, day: String, now: Long) {
+        var calls = 0
+        val fake = object : com.infoagent.agent.AgentClient {
+            override suspend fun complete(config: com.infoagent.agent.ApiConfig, messages: List<com.infoagent.agent.ChatMessage>,
+                onDelta: ((String) -> Unit)?): com.infoagent.agent.ChatResult {
+                calls++
+                return com.infoagent.agent.ChatResult("""{"items":[],"skip":true}""")
+            }
+            override fun cancel() = Unit
+        }
+        val config = com.infoagent.agent.ApiConfig("https://model-fixture.invalid", apiKey = "synthetic", model = "fixture")
+        val brief = com.infoagent.agent.BriefingPipeline(d, fake, { config }, { now }, { day })
+        assertEquals(0, brief.previewStats("MANUAL").materialCount)
+        assertEquals("SKIPPED", brief.generateSlice("MANUAL", force = true).state)
+        assertEquals(com.infoagent.agent.AutoMemoPipeline.Outcome.Nothing,
+            com.infoagent.agent.AutoMemoPipeline(d, fake, { config }, { now }, { day }).run())
+        assertEquals(0, calls)
+    }
+
 }

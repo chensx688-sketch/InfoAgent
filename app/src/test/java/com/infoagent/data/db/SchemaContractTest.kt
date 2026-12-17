@@ -29,7 +29,7 @@ class SchemaContractTest {
         "budget_counter", "provider_config", "model_route", "scheduled_run", "reminder",
         "memory_fact", "streak", "recycle", "message_archive", "agent_lock", "notification_id_map",
         "auto_memo_progress", "memory_forget_marker", "memory_memo_approval", "brief_slice",
-        "brief_overflow", "enrich_cache", "manual_weekly_memo", "stored_content_epoch",
+        "brief_memo_link", "brief_overflow", "enrich_cache", "manual_weekly_memo", "stored_content_epoch",
     )
 
     private lateinit var db: InfoAgentDatabase
@@ -70,7 +70,7 @@ class SchemaContractTest {
             setOf(
                 "id", "peer_id", "peer_name", "sender", "direction", "msg_type", "content",
                 "ts", "first_ts", "last_ts", "source", "app_source", "dedup_key", "recalled",
-                "archived", "flagged",
+                "archived", "flagged", "conversation_token", "reported_message_time",
             ),
             columnNames("wechat_message"),
         )
@@ -83,7 +83,7 @@ class SchemaContractTest {
             setOf(
                 "id", "kind", "text", "sort_order", "done", "cycle_date", "assigned_time", "reminder_lead_minutes",
                 "origin", "source_app", "source_conv", "source_msg_id", "repeat_rule_id",
-                "calendar_event_id", "created_at", "updated_at",
+                "calendar_event_id", "created_at", "updated_at", "ai_origin_proof",
             ),
             columnNames("memo_item"),
         )
@@ -124,6 +124,8 @@ class SchemaContractTest {
             assertTrue("索引 $index 应为 UNIQUE", info.first() == "1")
             return cols
         }
+        assertEquals(setOf("slice_id", "slot"), indexColumns("brief_memo_link", "index_brief_memo_link_slice_id_slot"))
+        assertEquals(setOf("memo_id"), indexColumns("brief_memo_link", "index_brief_memo_link_memo_id"))
         assertEquals(setOf("dedup_key"), indexColumns("wechat_message", "index_wechat_message_dedup_key"))
         assertEquals(setOf("batch_hash"), indexColumns("auto_memo_job", "index_auto_memo_job_batch_hash"))
     }

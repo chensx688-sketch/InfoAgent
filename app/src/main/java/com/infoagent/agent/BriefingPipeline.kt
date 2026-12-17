@@ -5,6 +5,7 @@ import com.infoagent.capture.NotificationRelevance
 import kotlinx.coroutines.flow.first
 import com.infoagent.agent.model.Brief
 import com.infoagent.data.db.AgentRunEntity
+import com.infoagent.data.db.AiConversationPrivacy
 import com.infoagent.data.db.InfoAgentDatabase
 import com.infoagent.data.db.StoredContentEpoch
 import com.infoagent.data.db.ContentDispatchBoundary
@@ -79,7 +80,26 @@ class BriefingPipeline(
     fun withEnricher(enricher: Enricher?): BriefingPipeline =
         BriefingPipeline(db, client, configProvider, clock, dateProvider, boundsProvider, enricher)
 
+    private val privacy = AiConversationPrivacy(db)
+
+    private suspend fun <T> sendAtPrivacyRevision(
+        revision: Long, sources: MessageWireSources, delivery: WireBodyDelivery? = null, send: suspend () -> T,
+    ): T {
+        suspend fun ensure() {
+            StoredContentEpoch.ensure(db)
+            privacy.ensure(revision)
+            sources.ensure()
+        }
+        ensure()
+        return withContext(ModelWireGuard(::ensure, checkAtWire = sources::ensure, delivery = delivery) { permit, go ->
+            privacy.enqueue(revision, permit, go)
+        }) { send() }
+    }
+
     private data class Gathered(
+        val privacyRevision: Long,
+        val wireMessages: List<WechatMessageEntity>,
+        val wireMemoSources: List<WechatMessageEntity>,
         val input: BriefingInput,
         val sourcePeers: Map<Long, String>,
         val sourceApps: Map<Long, String>,
@@ -96,6 +116,7 @@ class BriefingPipeline(
         val droppedNoise: Int,
         /** 本窗口里被「采集范围」开关挡掉的条数（只用于向用户解释，不进 prompt） */
         val mutedSkipped: Int = 0,
+        val localOnlySkipped: Int = 0,
         val materialCount: Int,
         val windowStart: Long,
         val windowEnd: Long,
@@ -112,6 +133,10 @@ class BriefingPipeline(
         StoredContentEpoch.scoped(db) { generateInGeneration(window, manual, force, onDelta) }
     } catch (_: StoredContentEpoch.Changed) {
         BriefRun(null, 0, error = "本机内容已清理", permanent = true)
+    } catch (e: AiConversationPrivacy.Revoked) {
+        BriefRun(null, 0, error = e.message, permanent = true)
+    } catch (e: MessageWireSources.Changed) {
+        BriefRun(null, 0, error = e.message, permanent = true)
     }
 
     private suspend fun generateInGeneration(
@@ -138,7 +163,7 @@ class BriefingPipeline(
         }
         val inputHash = CanonicalHasher.inputHash(gathered.input)
         val priorityKey = DedupKeys.contentHash(gathered.prioritySourceIds.sorted().joinToString(","))
-        val cacheKey = "brief_${Prompts.VERSION}:relevance2:${if (scheduledMaterial) "scheduled" else "manual"}:$inputHash:$priorityKey"
+        val cacheKey = "brief_${Prompts.VERSION}:relevance2:p${gathered.privacyRevision}:${if (scheduledMaterial) "scheduled" else "manual"}:$inputHash:$priorityKey"
 
         val baseStats = BriefStats(
             materialCount = gathered.materialCount,
@@ -154,6 +179,7 @@ class BriefingPipeline(
                 (SafeParser.parseBrief(json, window) as? SafeParser.Result.Ok)?.let { sanitize(it.value) }
             }
             if (brief != null) {
+                privacy.ensure(gathered.privacyRevision)
                 return@withContext BriefRun(
                     brief,
                     cached.id,
@@ -199,9 +225,12 @@ class BriefingPipeline(
             val started = clock()
             StoredContentEpoch.ensure(db)
             val receipt = ContentDispatchBoundary.receipt()
-            client.complete(config, prompt, onDelta?.let { consumer ->
-                { delta -> if (ContentDispatchBoundary.receipt() === receipt) consumer(delta) }
-            }).also { r ->
+            val wireSources = MessageWireSources(db, gathered.wireMessages + gathered.wireMemoSources)
+            sendAtPrivacyRevision(gathered.privacyRevision, wireSources) {
+                client.complete(config, prompt, onDelta?.let { consumer ->
+                    { delta -> if (ContentDispatchBoundary.receipt() === receipt) consumer(delta) }
+                })
+            }.also { r ->
                 // R5：此前 agent_trace 只有导出导入读写，补上真实调用审计（成本/延迟/模型）
                 runCatching {
                     StoredContentEpoch.write(db) { db.agentDao().insertTrace(
@@ -220,6 +249,10 @@ class BriefingPipeline(
                     ) }
                 }
             }
+        } catch (e: AiConversationPrivacy.Revoked) {
+            throw e
+        } catch (e: MessageWireSources.Changed) {
+            throw e
         } catch (e: IOException) {
             val fallback = latestRun(window, bizDate)
             val msg = e.message.orEmpty()
@@ -247,10 +280,13 @@ class BriefingPipeline(
 
         budget.record(useCase, result.tokensIn, result.tokensOut, costEstimate(result.tokensIn, result.tokensOut))
 
+        privacy.ensure(gathered.privacyRevision)
         when (val parsed = SafeParser.parseBrief(result.content, window)) {
             is SafeParser.Result.Ok -> {
                 val payload = groundedPayload(result.content, gathered)
-                val runId = StoredContentEpoch.write(db) { db.agentDao().insertRun(
+                val runId = StoredContentEpoch.write(db) {
+                    privacy.ensure(gathered.privacyRevision)
+                    db.agentDao().insertRun(
                     AgentRunEntity(
                         bizDate = bizDate,
                         window = window,
@@ -312,6 +348,12 @@ class BriefingPipeline(
             sliceId = 0, seq = 0, trigger = trigger, fromTs = 0, toTs = 0, brief = null, state = "SKIPPED",
             newCount = 0, error = "本机内容已清理", permanent = true, stats = BriefStats(0, 0, 0, 0, 0, 0),
         )
+    } catch (e: AiConversationPrivacy.Revoked) {
+        SliceRun(sliceId = 0, seq = 0, trigger = trigger, fromTs = 0, toTs = 0, brief = null, state = "SKIPPED",
+            newCount = 0, error = e.message, permanent = true, stats = BriefStats(0, 0, 0, 0, 0, 0))
+    } catch (e: MessageWireSources.Changed) {
+        SliceRun(sliceId = 0, seq = 0, trigger = trigger, fromTs = 0, toTs = 0, brief = null, state = "SKIPPED",
+            newCount = 0, error = e.message, permanent = true, stats = BriefStats(0, 0, 0, 0, 0, 0))
     }
 
     private suspend fun generateSliceInGeneration(
@@ -385,6 +427,8 @@ class BriefingPipeline(
             deferred: List<WechatMessageEntity> = emptyList(),
             blockedOverflow: List<Long> = emptyList(),
             overflowOffer: String? = null,
+            unsentOffer: String? = null,
+            privacyRevision: Long? = null,
         ): SliceRun {
             val seq: Int
             val id: Long
@@ -392,7 +436,9 @@ class BriefingPipeline(
                 // P0-1：原地更新，不新增行；seq/区间保持不变
                 seq = original?.seq ?: 0
                 id = retryOf
-                val updated = StoredContentEpoch.write(db) { db.briefSliceDao().updateResult(
+                val updated = StoredContentEpoch.write(db) {
+                    privacyRevision?.let { privacy.ensure(it) }
+                    db.briefSliceDao().updateResult(
                     id = retryOf,
                     payload = payload,
                     newCount = newCount,
@@ -404,11 +450,20 @@ class BriefingPipeline(
                     coveredMaxId = covered,
                     context = context,
                     createdAt = now,
+                    aiPolicyRevision = privacyRevision,
                 ) }
                 if (updated <= 0) error("保存失败：片段 $retryOf 更新未生效")
             } else {
                 // P0-2：seq 与插入放在同一个写事务里，且用 MAX(seq)+1；异常不再吞成 0
                 val inserted = StoredContentEpoch.write(db) {
+                    privacyRevision?.let { privacy.ensure(it) }
+                    if (unsentOffer != null) {
+                        val scope = materialScope()
+                        overflow.releaseUnsent(unsentOffer) { current ->
+                            current.ts <= to && current.peerId !in scope.muted && current.peerId !in scope.ignored &&
+                                scope.evaluate(current).scheduledEligible && Attention.canSummarize(current)
+                        }
+                    }
                     if (state == "OK" || (state == "SKIPPED" && blockedOverflow.isNotEmpty())) {
                         overflow.record(deferred, blockedOverflow, overflowOffer, now)
                     }
@@ -431,6 +486,7 @@ class BriefingPipeline(
                             readAt = null,
                             coveredMaxId = covered,
                             contextJson = context,
+                            aiPolicyRevision = privacyRevision,
                         ),
                     )
                     next to rowId
@@ -495,8 +551,10 @@ class BriefingPipeline(
         val withheld = if (withheldCount == 0) "" else "；有 ${withheldCount} 条暂存消息不再符合发送条件"
         val mutedNote = if (gathered.mutedSkipped == 0) "" else
             "；其中 ${gathered.mutedSkipped} 条属于你设为不采集的会话"
+        val localNote = if (gathered.localOnlySkipped == 0) "" else
+            "；其中 ${gathered.localOnlySkipped} 条仅保留在本机"
         val filtered = if (storedCandidates == 0) null else
-            "本段检查了 ${storedCandidates} 条消息，没有符合整理条件的内容$mutedNote$withheld"
+            "本段检查了 ${storedCandidates} 条消息，没有符合整理条件的内容$mutedNote$localNote$withheld"
         if (scheduledMaterial && gathered.materialCount == 0 && (fresh.isNotEmpty() || gathered.dailyCount + gathered.tempCount + gathered.stageCount > 0)) {
             return@withContext record("SKIPPED", null, null, 0, 0, 0,
                 filtered ?: ("没有新消息，保留待办供今日页查看" + withheld),
@@ -541,13 +599,25 @@ class BriefingPipeline(
             throw e
         } catch (_: Exception) {
             // Optional context: don't replay the old summary if its evidence cannot be verified.
-            ""
+            PriorDigest()
         }
+        val wireSources = MessageWireSources(db, gathered.wireMessages + gathered.wireMemoSources + prevSummary.sources)
 
         // 外部信息：用用户自己的天气/搜索 key 查「今天要做的这件事」相关的实时事实。
         // 查不到就返回空，prompt 里不会出现【外部信息】——绝不假装联网。
-        val external = (if (carried.isEmpty()) enricher else null)?.let { e ->
-            runCatching { e.enrich(client, config, gathered.wechatLines, bizDate) }.getOrNull()
+        val external = (if (carried.isEmpty() && gathered.privacyRevision == 0L) enricher else null)?.let { e ->
+            try {
+                val sourceEvidence = MessageWireSources(db, gathered.wireMessages)
+                sendAtPrivacyRevision(gathered.privacyRevision, sourceEvidence) { e.enrich(client, config, gathered.wechatLines, bizDate) }
+            } catch (blocked: AiConversationPrivacy.Revoked) {
+                throw blocked
+            } catch (blocked: MessageWireSources.Changed) {
+                throw blocked
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
         }
         val externalBlock = external?.toPromptBlock().orEmpty()
 
@@ -565,7 +635,7 @@ class BriefingPipeline(
                     doneCount = gathered.done,
                     dailyCount = gathered.dailyCount,
                     topFacts = gathered.factsLines,
-                    prevSummary = prevSummary,
+                    prevSummary = prevSummary.text,
                     rangeText = rangeText,
                     externalFacts = externalBlock,
                     extraInstruction = null, // 去重规则已写在【上一条简报摘要】标题里，不再重复一遍
@@ -578,6 +648,7 @@ class BriefingPipeline(
                 "SKIPPED", null, null, 0, 0, 0, "模型设置已变更，本次未发送暂存消息", true, 0,
             )
             val started = StoredContentEpoch.write(db) { overflow.beginOffer(carried, overflowOffer) { messages ->
+                privacy.ensure(gathered.privacyRevision)
                 val scope = materialScope()
                 messages.all { message ->
                     message.ts <= to && message.peerId !in scope.muted && message.peerId !in scope.ignored &&
@@ -588,10 +659,14 @@ class BriefingPipeline(
                 "SKIPPED", null, null, 0, 0, 0, "有暂存消息的来源或权限发生变化，本次未发送", true, 0,
             )
         }
+        val delivery = WireBodyDelivery()
         val result = try {
             val started = clock()
             StoredContentEpoch.ensure(db)
-            client.complete(config, prompt).also { r ->
+            sendAtPrivacyRevision(gathered.privacyRevision, wireSources, delivery) {
+                delivery.entering(client)
+                client.complete(config, prompt)
+            }.also { r ->
                 runCatching {
                     StoredContentEpoch.write(db) { db.agentDao().insertTrace(
                         com.infoagent.data.db.AgentTraceEntity(
@@ -609,6 +684,19 @@ class BriefingPipeline(
                     ) }
                 }
             }
+        } catch (e: AiConversationPrivacy.Revoked) {
+            if (overflowOffer == null || delivery.mayHaveStarted()) throw e
+            return@withContext record(
+                "SKIPPED", null, null, 0, 0, 0, e.message, true, gathered.materialCount,
+                unsentOffer = overflowOffer,
+            )
+        } catch (e: MessageWireSources.Changed) {
+            // If writing may have begun, keep the offer claimed: even a body that
+            // ended with an error may already have disclosed the attempted material.
+            return@withContext record(
+                "SKIPPED", null, null, 0, 0, 0, e.message, true, gathered.materialCount,
+                unsentOffer = overflowOffer.takeUnless { delivery.mayHaveStarted() },
+            )
         } catch (e: IOException) {
             val msg = e.message.orEmpty()
             val permanent = msg.contains("401") || msg.contains("403") ||
@@ -639,10 +727,10 @@ class BriefingPipeline(
             val bigger = config.copy(maxTokens = retryMaxTokens, temperature = 0.2)
             retried = true
             val second = try {
-                StoredContentEpoch.ensure(db)
-                client.complete(bigger, prompt)
+                sendAtPrivacyRevision(gathered.privacyRevision, wireSources) { client.complete(bigger, prompt) }
             } catch (e: Exception) {
-                if (e is kotlinx.coroutines.CancellationException) throw e
+                if (e is AiConversationPrivacy.Revoked || e is MessageWireSources.Changed ||
+                    e is kotlinx.coroutines.CancellationException) throw e
                 null
             }
             if (second != null) {
@@ -657,6 +745,7 @@ class BriefingPipeline(
             }
         }
 
+        privacy.ensure(gathered.privacyRevision)
         return@withContext when (parsed) {
             is SafeParser.Result.Ok -> {
                 val payload = groundedPayload(final.content, gathered)
@@ -672,6 +761,7 @@ class BriefingPipeline(
                     } else emptyList(),
                     blockedOverflow = overflowBlocked,
                     overflowOffer = overflowOffer,
+                    privacyRevision = gathered.privacyRevision,
                 )
             }
             is SafeParser.Result.Failed -> record(
@@ -819,9 +909,10 @@ class BriefingPipeline(
     private class MaterialScope(
         val muted: Set<String>, val ignored: Set<String>, val focus: Set<String>,
         val priority: Set<String>, val groups: Map<String, Boolean>, val ambiguous: Set<String>,
+        val privacy: AiConversationPrivacy.Snapshot,
     ) {
         fun evaluate(message: WechatMessageEntity) =
-            if (message.peerId in ambiguous) NotificationRelevance.Kind.LOCAL_ONLY
+            if (!privacy.allows(message) || message.peerId in ambiguous) NotificationRelevance.Kind.LOCAL_ONLY
             else NotificationRelevance.evaluate(message, group = groups[message.peerId] ?: true)
     }
 
@@ -836,36 +927,46 @@ class BriefingPipeline(
             priority = conversations.filter { it.priority == 1L && it.peerId !in ambiguous }.mapTo(hashSetOf()) { it.peerId },
             groups = conversations.associate { it.peerId to (it.isGroup == 1L) },
             ambiguous = ambiguous,
+            privacy = privacy.snapshot(),
         )
     }
+
+    private data class AcceptedMemos(val ids: Set<Long>, val sources: List<WechatMessageEntity>)
 
     private suspend fun acceptedBriefMemos(
         memos: List<com.infoagent.data.db.MemoItemEntity>,
         scope: MaterialScope,
-    ): List<com.infoagent.data.db.MemoItemEntity> {
-        val sources = memos.filter { it.origin == "AI" }.associate { memo ->
-            memo.id to db.memoDao().sourcesOfMemo(memo.id).map { it.msgId }.toSet()
+    ): AcceptedMemos {
+        val sources = memos.filter { it.origin == "AI" || it.origin == "AI_CONFIRMED" }.associate { memo ->
+            val linked = db.memoDao().sourcesOfMemo(memo.id).map { it.msgId }.toSet()
+            // Preserve the existing proof requirement for automatically created tasks.
+            memo.id to if (memo.origin == "AI_CONFIRMED") linked + listOfNotNull(memo.sourceMsgId) else linked
         }
         val ids = sources.values.flatten().distinct()
         val accepted = ids.chunked(500).flatMap { db.messageDao().byIds(it) }.filter { msg ->
             msg.peerId !in scope.muted && msg.peerId !in scope.ignored && scope.evaluate(msg).autoMemoEligible
-        }.mapTo(hashSetOf()) { it.id }
-        return memos.filter { memo ->
+        }.associateBy { it.id }
+        val admitted = memos.filter { memo ->
             when (memo.origin) {
-                "MANUAL" -> memo.sourceMsgId == null && memo.sourceConv.isNullOrBlank()
-                "AI_CONFIRMED" -> true
-                "AI" -> sources[memo.id]?.let { it.isNotEmpty() && accepted.containsAll(it) } == true
+                "MANUAL" -> memo.sourceMsgId == null && memo.sourceConv.isNullOrBlank() &&
+                    privacy.allowsMemo(scope.privacy, memo)
+                "AI", "AI_CONFIRMED" -> sources[memo.id]?.let { it.isNotEmpty() && accepted.keys.containsAll(it) } == true
                 else -> false
             }
         }
+        return AcceptedMemos(admitted.mapTo(hashSetOf()) { it.id }, admitted.flatMap {
+            sources[it.id].orEmpty().mapNotNull(accepted::get)
+        })
     }
 
-    private suspend fun priorDigest(prev: com.infoagent.data.db.BriefSliceEntity?): String {
-        val payload = prev?.payloadJson ?: return ""
+    private data class PriorDigest(val text: String = "", val sources: List<WechatMessageEntity> = emptyList())
+
+    private suspend fun priorDigest(prev: com.infoagent.data.db.BriefSliceEntity?): PriorDigest {
+        val payload = prev?.payloadJson ?: return PriorDigest()
         val points = (SafeParser.parseBrief(payload, prev.trigger) as? SafeParser.Result.Ok)
             ?.value?.let(::sanitize)?.wechatPoints?.take(20).orEmpty()
         val linked = points.flatMap { it.refs.take(8) }.distinct()
-        if (linked.isEmpty()) return ""
+        if (linked.isEmpty()) return PriorDigest()
         // Dedup context must respect today's mute/ignore and recall, even for old stored briefs.
         val scope = materialScope()
         val eligible = db.messageDao().byIds(linked).filter {
@@ -873,9 +974,10 @@ class BriefingPipeline(
                 it.archived == 0L && scope.evaluate(it).scheduledEligible
         }.associateBy { it.id }
         // A generic brief only deduplicates by IDs; do not send old generated prose again.
-        return eligible.keys.sorted().takeIf { it.isNotEmpty() }?.joinToString(
+        val text = eligible.keys.sorted().takeIf { it.isNotEmpty() }?.joinToString(
             prefix = "已覆盖的证据编号：", separator = "、",
         ).orEmpty()
+        return PriorDigest(text, eligible.values.toList())
     }
 
     private suspend fun gather(
@@ -896,7 +998,8 @@ class BriefingPipeline(
         val mutedSkipped = raw.size - all.size
         val focus = scope.focus
         val priority = scope.priority
-        val permitted = all.filterNot { it.peerId in scope.ignored }
+        val allowedHere = all.filter(scope.privacy::allows)
+        val permitted = allowedHere.filterNot { it.peerId in scope.ignored }
         val classifications = permitted.associate { it.id to scope.evaluate(it) }
         val selected = permitted.filter { classifications.getValue(it.id).scheduledEligible }
         // Whole-group announcements are factual points, not proof of a personal obligation.
@@ -916,8 +1019,8 @@ class BriefingPipeline(
         val dailyRows = db.memoDao().list(bizDate, "DAILY")
         val tempRows = db.memoDao().list(bizDate, "TEMP").filter { it.done == 0L }
         val stageRows = db.memoDao().listKind("STAGE")
-        val allowedMemos = acceptedBriefMemos(dailyRows + tempRows + stageRows, scope).mapTo(hashSetOf()) { it.id }
-        fun allowed(m: com.infoagent.data.db.MemoItemEntity) = m.id in allowedMemos
+        val allowedMemos = acceptedBriefMemos(dailyRows + tempRows + stageRows, scope)
+        fun allowed(m: com.infoagent.data.db.MemoItemEntity) = m.id in allowedMemos.ids
         val daily = dailyRows.filter(::allowed)
         val temp = tempRows.filter(::allowed)
         val stage = stageRows.filter(::allowed)
@@ -946,6 +1049,9 @@ class BriefingPipeline(
         )
         val noise = all.size - selected.size + selected.count { !Attention.canSummarize(it) }
         return Gathered(
+            privacyRevision = scope.privacy.revision,
+            wireMessages = lines.picked,
+            wireMemoSources = allowedMemos.sources,
             input = input,
             sourcePeers = lines.picked.associate { it.id to it.peerName },
             sourceApps = lines.picked.associate { it.id to it.appSource },
@@ -967,6 +1073,7 @@ class BriefingPipeline(
             stageCount = stage.size,
             droppedNoise = noise,
             mutedSkipped = mutedSkipped,
+            localOnlySkipped = all.size - allowedHere.size,
             materialCount = lines.count,
             windowStart = all.minOfOrNull { it.ts } ?: range[0],
             windowEnd = all.maxOfOrNull { it.ts } ?: range[1],

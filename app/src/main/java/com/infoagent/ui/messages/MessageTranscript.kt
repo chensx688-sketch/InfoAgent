@@ -2,6 +2,8 @@ package com.infoagent.ui.messages
 
 import com.infoagent.data.db.WechatMessageEntity
 import com.infoagent.data.util.DayBoundary
+import java.time.Instant
+import java.time.ZoneId
 import com.infoagent.ui.util.TimeFormat
 
 /**
@@ -24,18 +26,20 @@ object MessageTranscript {
         messages: List<WechatMessageEntity>,
         day: String,
         peerName: String,
+        zone: ZoneId = DayBoundary.zone,
     ): String {
-        val target = day.ifBlank { messages.maxByOrNull { it.ts }?.let { DayBoundary.dayOf(it.ts) }.orEmpty() }
+        fun dateOf(ts: Long) = Instant.ofEpochMilli(ts).atZone(zone).toLocalDate().toString()
+        val target = day.ifBlank { messages.maxByOrNull { it.ts }?.let { dateOf(it.ts) }.orEmpty() }
         if (target.isBlank()) return ""
         val inDay = messages
-            .filter { it.recalled == 0L && DayBoundary.dayOf(it.ts) == target }
+            .filter { it.recalled == 0L && dateOf(it.ts) == target }
             .sortedWith(compareBy({ it.ts }, { it.id }))
         if (inDay.isEmpty()) return ""
         val header = "—— $target 与 $peerName 的对话（${inDay.size} 条）——"
         val sb = StringBuilder(header)
         for (m in inDay) {
             sb.append('\n')
-            sb.append('[').append(TimeFormat.clock(m.ts)).append("] ")
+            sb.append('[').append(TimeFormat.clock(m.ts, zone)).append("] ")
             sb.append(speakerOf(m))
             sb.append('：')
             sb.append(bodyOf(m, m.content))

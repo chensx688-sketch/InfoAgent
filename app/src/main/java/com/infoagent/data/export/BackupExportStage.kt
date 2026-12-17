@@ -17,30 +17,42 @@ internal object BackupExportStage {
     fun file(cacheDir: File, name: String?): File? =
         name?.takeIf(namePattern::matches)?.let { File(cacheDir, it) }
 
+    class PrivacyChanged : IOException("Backup changed before publication")
+
+    /** Check the size/serialization before showing SAF, without retaining a document to publish. */
+    suspend fun preflight(write: suspend (OutputStream) -> Unit) {
+        val discard = object : OutputStream() {
+            override fun write(value: Int) = Unit
+            override fun write(bytes: ByteArray, offset: Int, length: Int) = Unit
+        }
+        write(bounded(discard))
+    }
+
+    private suspend fun bounded(output: OutputStream): OutputStream {
+        val job = currentCoroutineContext()
+        return object : OutputStream() {
+            var count = 0
+            override fun write(value: Int) {
+                job.ensureActive()
+                if (count == MAX_BACKUP_BYTES) throw ImportService.TooLarge()
+                output.write(value)
+                count++
+            }
+
+            override fun write(bytes: ByteArray, offset: Int, length: Int) {
+                job.ensureActive()
+                if (length > MAX_BACKUP_BYTES - count) throw ImportService.TooLarge()
+                output.write(bytes, offset, length)
+                count += length
+            }
+        }
+    }
+
     suspend fun prepare(cacheDir: File, write: suspend (OutputStream) -> Unit): File {
         val file = File.createTempFile("infoagent-backup-", ".json", cacheDir)
         try {
-            val job = currentCoroutineContext()
-            file.outputStream().use { output ->
-                var count = 0
-                val bounded = object : OutputStream() {
-                    override fun write(value: Int) {
-                        job.ensureActive()
-                        if (count == MAX_BACKUP_BYTES) throw ImportService.TooLarge()
-                        output.write(value)
-                        count++
-                    }
-
-                    override fun write(bytes: ByteArray, offset: Int, length: Int) {
-                        job.ensureActive()
-                        if (length > MAX_BACKUP_BYTES - count) throw ImportService.TooLarge()
-                        output.write(bytes, offset, length)
-                        count += length
-                    }
-                }
-                write(bounded)
-            }
-            job.ensureActive()
+            file.outputStream().use { output -> write(bounded(output)) }
+            currentCoroutineContext().ensureActive()
             return file
         } catch (e: Throwable) {
             file.delete()
@@ -48,8 +60,32 @@ internal object BackupExportStage {
         }
     }
 
+    /** Call only after the chooser grants a URI. No bytes or provider write handle on a stale stage. */
+    suspend fun <T> publishFresh(
+        cacheDir: File,
+        snapshot: suspend () -> T,
+        write: suspend (OutputStream) -> Unit,
+        openOutput: () -> OutputStream,
+        openInput: () -> InputStream,
+    ) {
+        val initial = snapshot()
+        val file = prepare(cacheDir, write)
+        try {
+            publish(file, openOutput, openInput, checkPrivacy = {
+                if (snapshot() != initial) throw PrivacyChanged()
+            })
+        } finally {
+            file.delete()
+        }
+    }
+
     /** Use only with a new ACTION_CREATE_DOCUMENT URI. Confirm provider readback before reporting success. */
-    suspend fun publish(file: File, openOutput: () -> OutputStream, openInput: () -> InputStream) {
+    internal suspend fun publish(
+        file: File,
+        openOutput: () -> OutputStream,
+        openInput: () -> InputStream,
+        checkPrivacy: suspend () -> Unit = {},
+    ) {
         val bytes = file.length()
         if (!file.isFile || bytes == 0L) throw IOException("Staged backup missing")
         if (bytes > MAX_BACKUP_BYTES) throw ImportService.TooLarge()
@@ -57,6 +93,8 @@ internal object BackupExportStage {
         val job = currentCoroutineContext()
         job.ensureActive()
         file.inputStream().use { input ->
+            checkPrivacy()
+            job.ensureActive()
             openOutput().use { output ->
                 val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
                 var total = 0L
@@ -64,6 +102,12 @@ internal object BackupExportStage {
                     job.ensureActive()
                     val n = input.read(buffer)
                     if (n < 0) break
+                    // Opening a SAF document may block on another process. Recheck
+                    // after the handle returns and immediately before the first payload write.
+                    if (total == 0L) {
+                        checkPrivacy()
+                        job.ensureActive()
+                    }
                     total += n
                     if (total > bytes) throw IOException("Staged backup changed")
                     output.write(buffer, 0, n)

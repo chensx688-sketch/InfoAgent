@@ -44,7 +44,7 @@ interface BriefSliceDao {
     @Query(
         "UPDATE brief_slice SET payload_json = :payload, new_count = :newCount, tokens_in = :tokensIn, " +
             "tokens_out = :tokensOut, cost_est = :cost, state = :state, error = :error, " +
-            "covered_max_id = :coveredMaxId, context_json = :context, created_at = :createdAt WHERE id = :id",
+            "covered_max_id = :coveredMaxId, context_json = :context, created_at = :createdAt, ai_policy_revision = :aiPolicyRevision WHERE id = :id",
     )
     suspend fun updateResult(
         id: Long,
@@ -58,6 +58,7 @@ interface BriefSliceDao {
         coveredMaxId: Long,
         context: String,
         createdAt: Long,
+        aiPolicyRevision: Long? = null,
     ): Int
 
     @Query("SELECT COUNT(*) FROM brief_slice WHERE biz_date = :bizDate")

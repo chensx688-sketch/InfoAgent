@@ -1,5 +1,7 @@
 package com.infoagent.ui.design
 
+import android.animation.ValueAnimator
+
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.TweenSpec
@@ -9,12 +11,18 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.IntOffset
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 
 /**
  * 全项目统一的动效：时长与曲线只在这里定义一次。
@@ -102,8 +110,15 @@ fun Modifier.pressScale(interaction: InteractionSource, pressedScale: Float = 0.
  */
 @Composable
 fun rememberReduceMotion(): Boolean {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    return remember(context) {
-        !android.animation.ValueAnimator.areAnimatorsEnabled()
+    val owner = LocalLifecycleOwner.current
+    var reduced by remember(owner) { mutableStateOf(!ValueAnimator.areAnimatorsEnabled()) }
+    DisposableEffect(owner) {
+        // System settings can change while the same Activity remains in the back stack.
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) reduced = !ValueAnimator.areAnimatorsEnabled()
+        }
+        owner.lifecycle.addObserver(observer)
+        onDispose { owner.lifecycle.removeObserver(observer) }
     }
+    return reduced
 }

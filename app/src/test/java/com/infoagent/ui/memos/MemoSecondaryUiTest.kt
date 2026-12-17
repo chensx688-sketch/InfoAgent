@@ -5,9 +5,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.*
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -20,6 +24,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
+@OptIn(ExperimentalTestApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [34], qualifiers = "w360dp-h640dp-xhdpi")
 class MemoSecondaryUiTest {
@@ -79,5 +84,72 @@ class MemoSecondaryUiTest {
         compose.onNodeWithText("日期 · 2026-12-20").assertDoesNotExist()
         compose.onNodeWithText("保存").assertIsDisplayed().performClick()
         assertEquals("交实训报告" to "", saved)
+    }
+
+    private val emptyTitle = SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString(""))
+
+    @Test
+    fun verifiedSourceIsAReadOnlyPreviewAndEmptyTitleDefaultsOnSave() {
+        val access = mutableStateOf(SourceDraftAccess.Checking)
+        val original = "合成原话：确认明天集合"
+        var received: String? = null
+        compose.setContent {
+            InfoAgentTheme(darkTheme = true) {
+                MemoEditorForm(
+                    title = "整理为备忘", text = original, time = "", onDismiss = {},
+                    onConfirm = { title, _ -> received = title }, showTime = false, sourceDraftAccess = access.value,
+                )
+            }
+        }
+        val input = compose.onNodeWithTag("memo-draft")
+        val preview = compose.onNodeWithTag("memo-source-preview")
+        input.assert(emptyTitle)
+        preview.assertDoesNotExist()
+        compose.onNodeWithText("保存").assertIsNotEnabled()
+        compose.runOnIdle { access.value = SourceDraftAccess.Available }
+        preview.assertTextContains(original)
+            .assert(SemanticsMatcher.keyNotDefined(SemanticsActions.SetText))
+            .assert(SemanticsMatcher.keyNotDefined(SemanticsActions.CopyText))
+        input.assert(emptyTitle).assert(!hasText(original, substring = true))
+        compose.onNodeWithText("保存").assertIsEnabled().performClick()
+        assertEquals("", received)
+        input.performTextInput("我的标题")
+        compose.onNodeWithText("保存").performClick()
+        assertEquals("我的标题", received)
+    }
+
+    @Test
+    fun accessibilityReplayHasOnlyEditableOwnTextAndRecallHidesThePreview() {
+        val access = mutableStateOf(SourceDraftAccess.Available)
+        val original = "前秘密原话后"
+        val manual = "我另外写的标题"
+        compose.setContent {
+            InfoAgentTheme(darkTheme = false) {
+                MemoEditorForm(
+                    title = "整理为备忘", text = original, time = "", onDismiss = {},
+                    onConfirm = { _, _ -> error("revoked draft must not save") },
+                    showTime = false, sourceDraftAccess = access.value,
+                )
+            }
+        }
+        val input = compose.onNodeWithTag("memo-draft")
+        val preview = compose.onNodeWithTag("memo-source-preview")
+        val previousEditable = input.assert(emptyTitle).fetchSemanticsNode()
+            .config[SemanticsProperties.EditableText].text
+        preview.assertTextContains(original)
+        input.performTextInput(manual)
+        val typedEditable = input.fetchSemanticsNode().config[SemanticsProperties.EditableText].text
+        input.performTextClearance()
+        // Resend whole old editor buffers. The App never inserted the source there.
+        input.performTextReplacement(previousEditable)
+        input.performTextReplacement(typedEditable)
+        compose.runOnIdle { access.value = SourceDraftAccess.Unavailable }
+        preview.assertDoesNotExist()
+        input.assertTextContains(manual).assert(!hasText("秘密原话", substring = true))
+        compose.onNodeWithText("保存").assertIsNotEnabled()
+        compose.runOnIdle { access.value = SourceDraftAccess.Available }
+        preview.assertDoesNotExist()
+        input.assertTextContains(manual)
+        compose.onNodeWithText("保存").assertIsNotEnabled()
     }
 }

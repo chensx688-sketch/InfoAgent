@@ -33,6 +33,17 @@ class RefFocusBuilderTest {
     private val base = 1_762_400_000_000L
 
     @Test
+    fun recalledReferenceBodyIsNotRetainedButKeepsIdentity() {
+        val source = msg(90L, 100L, "Synthetic original should be gone").copy(recalled = 1L)
+        val active = msg(91L, 101L, "Synthetic active neighbor")
+        val rows = RefFocusBuilder.build(listOf(source), listOf(source, active)).rows
+        assertEquals(listOf(90L, 91L), rows.map { it.msg.id })
+        assertEquals("", rows.first().msg.content)
+        assertEquals(1L, rows.first().msg.recalled)
+        assertEquals("Synthetic active neighbor", rows.last().msg.content)
+    }
+
+    @Test
     fun `引用消息排在时间顺序里并被标记`() {
         val focused = listOf(msg(5, base + 60_000))
         val context = listOf(msg(3, base), msg(4, base + 30_000), msg(6, base + 120_000))

@@ -52,6 +52,18 @@ interface BriefOverflowDao {
     @Query("UPDATE brief_overflow SET state = 'APPLIED', offer = NULL WHERE state = 'OFFERED' AND offer = :offer")
     suspend fun finish(offer: String)
 
+    @Query("SELECT * FROM brief_overflow WHERE state='OFFERED' AND offer=:offer")
+    suspend fun offered(offer: String): List<BriefOverflow>
+
+    @Query("""
+        UPDATE brief_overflow SET state='QUEUED', offer=NULL
+        WHERE state='OFFERED' AND offer=:offer AND message_id IN (:ids)
+    """)
+    suspend fun requeueUnsent(offer: String, ids: List<Long>)
+
+    @Query("UPDATE brief_overflow SET state='WITHHELD', offer=NULL WHERE state='OFFERED' AND offer=:offer")
+    suspend fun withholdRemainingOffer(offer: String)
+
     @Query("UPDATE brief_overflow SET state='WITHHELD' WHERE state='QUEUED' AND message_id IN (:ids)")
     suspend fun withhold(ids: List<Long>)
 

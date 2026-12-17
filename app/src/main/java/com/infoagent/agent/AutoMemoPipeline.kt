@@ -8,6 +8,7 @@ import com.infoagent.data.db.AutoMemoJobEntity
 import com.infoagent.data.db.ConversationEntity
 import com.infoagent.capture.Attention
 import com.infoagent.capture.NotificationRelevance
+import com.infoagent.data.db.AiConversationPrivacy
 import com.infoagent.data.db.InfoAgentDatabase
 import com.infoagent.data.db.StoredContentEpoch
 import com.infoagent.data.db.MemoItemEntity
@@ -23,7 +24,8 @@ import org.json.JSONObject
 import java.io.IOException
 import java.util.UUID
 
-private class AutoMemoDispatchRevoked(val paused: Boolean = false) : RuntimeException()
+/** The current auto request lost dispatch authority before a transport permit was created. */
+internal class AutoMemoDispatchRevoked(val paused: Boolean = false) : RuntimeException()
 
 /**
  * 自动整理入备忘（FR-06 / §8.2）：
@@ -119,12 +121,14 @@ class AutoMemoPipeline(
     private suspend fun runLocked(batchLimit: Int): Outcome = withContext(Dispatchers.Default) {
         if (isPaused()) return@withContext Outcome.Skipped(AutoMemoPause.Reason)
         val config = configProvider() ?: return@withContext Outcome.Skipped("未配置 API")
-        val batch = pendingBatch(batchLimit) ?: return@withContext Outcome.Nothing
+        val privacy = AiConversationPrivacy(db)
+        val policy = privacy.snapshot()
+        val batch = pendingBatch(batchLimit, policy) ?: return@withContext Outcome.Nothing
         // Re-check ignore after selecting; a request already sent cannot be recalled.
         val ignoredBeforePrompt = db.messageDao().ignoredPeerIds().toSet()
         val ambiguousBeforePrompt = db.messageDao().ambiguousNotificationPeers().toSet()
         val messages = batch.messages.filter { msg ->
-            msg.peerId !in ignoredBeforePrompt &&
+            policy.allows(msg) && msg.peerId !in ignoredBeforePrompt &&
                 isEligibleOwner(msg, db.messageDao().conversation(msg.peerId), msg.peerId in ambiguousBeforePrompt)
         }
         if (isPaused()) return@withContext Outcome.Skipped(AutoMemoPause.Reason)
@@ -143,7 +147,7 @@ class AutoMemoPipeline(
         }
         val batchHash = CanonicalHasher.batchHash(refs, config.model)
         val existingJob = db.agentDao().jobByHash(batchHash)
-        if (existingJob?.state == "DONE") {
+        if (existingJob?.state == "DONE" || existingJob?.state == "WIRE_DISCARDED") {
             StoredContentEpoch.write(db) { db.agentDao().advanceAutoMemoProgress(batchMaxId) }
             return@withContext Outcome.Nothing
         }
@@ -207,6 +211,7 @@ class AutoMemoPipeline(
         }
         suspend fun ensureDispatch() {
             StoredContentEpoch.ensure(db)
+            privacy.ensure(policy.revision)
             if (isPaused()) throw AutoMemoDispatchRevoked(paused = true)
             if (configProvider() != config) throw AutoMemoDispatchRevoked()
             val stillValid = db.withTransaction {
@@ -217,22 +222,60 @@ class AutoMemoPipeline(
             }
             if (!stillValid) throw AutoMemoDispatchRevoked()
         }
+        val wireSources = MessageWireSources(db, messages)
+        val delivery = WireBodyDelivery()
+        suspend fun stopForAuthority(
+            reason: String,
+            alreadyAccounted: Boolean = false,
+            noBodyOutcome: Outcome = Outcome.Busy,
+        ): Outcome {
+            if (!delivery.mayHaveStarted() && !alreadyAccounted) {
+                StoredContentEpoch.write(db) {
+                    db.agentDao().updateJob(jobId, "PAUSED",
+                        JSONObject().put("reason", reason).put("attempts", previousAttempts).toString(), clock())
+                }
+                return noBodyOutcome
+            }
+            // Preserve exact attempted members without advancing over unrelated, unseen
+            // candidates. Token usage/cost are unknown; only count one local attempt.
+            val receipt = JSONObject()
+                .put("reason", reason).put("attempts", attemptNow)
+                .put("usage", if (alreadyAccounted) "recorded" else "unknown")
+                .put("attempted", org.json.JSONArray(messages.map(::wireIdentity)))
+            StoredContentEpoch.write(db) {
+                db.agentDao().updateJob(jobId, "WIRE_DISCARDED", receipt.toString(), clock())
+                if (!alreadyAccounted) BudgetGuard(db.agentDao()) { requestDate }.record(BudgetGuard.USE_AUTO_MEMO, 0, 0)
+            }
+            return Outcome.Nothing
+        }
+        suspend fun authorityLost(): String? {
+            if (privacy.snapshot().revision != policy.revision) return "conversation_local_only"
+            return try {
+                wireSources.ensure()
+                null
+            } catch (_: MessageWireSources.Changed) { "wire_source_changed" }
+        }
         val result = try {
             // The real transport repeats this guard on each wire attempt, including
             // its compatibility variants. Synthetic clients use the same entry check.
             ensureDispatch()
-            withContext(ModelWireGuard(::ensureDispatch)) {
+            withContext(ModelWireGuard(::ensureDispatch, checkAtWire = wireSources::ensure, delivery = delivery) { permit, go ->
+                privacy.enqueue(policy.revision, permit, go)
+            }) {
+                delivery.entering(client)
                 client.complete(config, prompt)
             }
+        } catch (_: AiConversationPrivacy.Revoked) {
+            return@withContext stopForAuthority("conversation_local_only")
+        } catch (_: MessageWireSources.Changed) {
+            return@withContext stopForAuthority("wire_source_changed")
         } catch (e: AutoMemoDispatchRevoked) {
-            StoredContentEpoch.write(db) {
-                db.agentDao().updateJob(jobId, "PAUSED",
-                    JSONObject().put("reason", "source_or_route_changed").put("attempts", previousAttempts).toString(),
-                    clock())
-            }
-            // Rescan the live rows with the cursor unchanged: valid neighboring messages
-            // and a replacement notification may still need to be evaluated.
-            return@withContext if (e.paused) Outcome.Skipped(AutoMemoPause.Reason) else Outcome.Busy
+            // The new variant may not have started, but an earlier variant might
+            // already have submitted this batch without a proven compatibility rejection.
+            return@withContext stopForAuthority(
+                reason = "source_or_route_changed",
+                noBodyOutcome = if (e.paused) Outcome.Skipped(AutoMemoPause.Reason) else Outcome.Busy,
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: ApiHttpException) {
@@ -271,9 +314,15 @@ class AutoMemoPipeline(
             // 诊断记录写入失败不应丢弃已返回的结果。
         }
         when (parsed) {
-            is SafeParser.Result.Failed -> fail(parsed.reason, "parse")
+            is SafeParser.Result.Failed -> StoredContentEpoch.write(db) {
+                authorityLost()?.let { stopForAuthority(it, alreadyAccounted = true) } ?: fail(parsed.reason, "parse")
+            }
             is SafeParser.Result.Ok -> {
                 val created = StoredContentEpoch.write(db) {
+                    authorityLost()?.let { reason ->
+                        stopForAuthority(reason, alreadyAccounted = true)
+                        return@write null
+                    }
                     val inserted = insertItems(parsed.value, messages, zone)
                     db.agentDao().updateJob(
                         jobId,
@@ -289,7 +338,7 @@ class AutoMemoPipeline(
                     db.agentDao().advanceAutoMemoProgress(batchMaxId)
                     inserted.ids
                 }
-                if (created.isEmpty()) Outcome.Nothing else Outcome.Created(created.size, created)
+                if (created.isNullOrEmpty()) Outcome.Nothing else Outcome.Created(created.size, created)
             }
         }
     }
@@ -331,7 +380,7 @@ class AutoMemoPipeline(
             .sortedByDescending { it.updatedAt }
             .take(limit)
 
-    private suspend fun pendingBatch(limit: Int): Batch? {
+    private suspend fun pendingBatch(limit: Int, policy: AiConversationPrivacy.Snapshot): Batch? {
         val start = db.agentDao().autoMemoProgress() ?: 0L
         var cursor = start
         // 固定扫描上界，扫描过程中新增的消息留给下次，避免追着持续入库的噪声跑。
@@ -342,13 +391,15 @@ class AutoMemoPipeline(
         val now = clock()
         val zone = DayBoundary.zone
         val sinceTs = now - SCAN_WINDOW_DAYS * 24L * 60 * 60 * 1000
+        val attempted = discardedWireIdentities(sinceTs)
         val candidates = ArrayList<WechatMessageEntity>(limit)
         val conversations = mutableMapOf<String, ConversationEntity?>()
         val ambiguous = db.messageDao().ambiguousNotificationPeers().toSet()
         while (cursor < end) {
             val page = db.messageDao().autoMemoCandidates(cursor, end, sinceTs, PAGE_SIZE)
             for (message in page) {
-                if (message.ts > now || !Attention.canSummarize(message)) continue
+                if (!policy.allows(message) || message.ts > now || !Attention.canSummarize(message)) continue
+                if (attempted.isNotEmpty() && wireIdentity(message) in attempted) continue
                 if (evidenceFor(message, now, zone) == null) continue
                 val conversation = if (conversations.containsKey(message.peerId)) conversations[message.peerId] else {
                     db.messageDao().conversation(message.peerId).also { conversations[message.peerId] = it }
@@ -362,6 +413,25 @@ class AutoMemoPipeline(
             cursor = page.last().id
         }
         return Batch(candidates, end, start)
+    }
+
+    private fun wireIdentity(row: WechatMessageEntity): String = DedupKeys.sha256Hex(listOf(
+        row.id.toString(), row.dedupKey, row.appSource, row.source, row.peerId, row.ts.toString(),
+    ))
+
+    private suspend fun discardedWireIdentities(since: Long): Set<String> = buildSet {
+        db.agentDao().discardedWireReceipts(since).forEach { encoded ->
+            val entries = runCatching { JSONObject(encoded.orEmpty()).getJSONArray("attempted") }
+                .getOrElse { throw SQLiteException("Invalid attempted-source receipt") }
+            if (entries.length() == 0) throw SQLiteException("Empty attempted-source receipt")
+            for (i in 0 until entries.length()) {
+                val proof = entries.optString(i)
+                if (proof.length != 64 || proof.any { it !in '0'..'9' && it !in 'a'..'f' }) {
+                    throw SQLiteException("Invalid attempted-source identity")
+                }
+                add(proof)
+            }
+        }
     }
 
     private data class InsertResult(val ids: List<Long>, val dropped: Int)
@@ -432,6 +502,7 @@ class AutoMemoPipeline(
 
     /** Use from a Room snapshot before provider dispatch or memo writes. */
     private suspend fun currentSourceSnapshots(messages: List<WechatMessageEntity>): Map<Long, WechatMessageEntity> {
+        val policy = AiConversationPrivacy(db).snapshot()
         val sentIds = messages.mapTo(mutableSetOf()) { it.id }
         val live = db.messageDao().byIds(sentIds.toList()).associateBy { it.id }
         // The model round trip can race group/mute edits. Classify against the current DB
@@ -443,7 +514,7 @@ class AutoMemoPipeline(
         val ambiguousNow = db.messageDao().ambiguousNotificationPeers().toSet()
         return messages.filter { sent ->
             val current = live[sent.id]
-            current != null && current.peerId !in ignoredNow && current.peerId == sent.peerId && current.appSource == sent.appSource &&
+            current != null && policy.allows(current) && current.peerId !in ignoredNow && current.peerId == sent.peerId && current.appSource == sent.appSource &&
                 current.content == sent.content && current.ts == sent.ts && current.sender == sent.sender &&
                 current.peerName == sent.peerName && current.dedupKey == sent.dedupKey &&
                 current.source == sent.source && current.direction == sent.direction && current.msgType == sent.msgType &&

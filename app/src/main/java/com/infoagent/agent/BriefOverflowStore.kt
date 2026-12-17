@@ -49,6 +49,19 @@ internal class BriefOverflowStore(private val db: InfoAgentDatabase) {
         true
     }
 
+    /** The caller must have evidence that no body write began, not merely a failed call. */
+    suspend fun releaseUnsent(
+        offer: String, canStillSend: (WechatMessageEntity) -> Boolean,
+    ) = db.withTransaction {
+        val claimed = dao.offered(offer)
+        val live = currentRows(claimed.map(BriefOverflow::messageId))
+        val stillEligible = claimed.mapNotNull { item ->
+            live[item.messageId]?.takeIf { fingerprint(it) == item.fingerprint && canStillSend(it) }?.id
+        }
+        stillEligible.chunked(400).forEach { dao.requeueUnsent(offer, it) }
+        dao.withholdRemainingOffer(offer)
+    }
+
     /** Called inside the successful slice transaction, before its scan cursor becomes visible. */
     suspend fun record(
         deferred: List<WechatMessageEntity>, blocked: List<Long>, offer: String?, now: Long,

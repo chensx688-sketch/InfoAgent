@@ -16,6 +16,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -128,6 +130,12 @@ internal fun AiMessageOriginals(
             error = true
         }
     }
+    val originalIds = remember(messages) { messages.orEmpty().map { it.id } }
+    val liveIds = key(originalIds) {
+        val ids by remember(vm, originalIds) { vm.visibleOriginalIds(originalIds) }.collectAsState(initial = null)
+        ids
+    }
+    val currentIds = remember(liveIds) { liveIds?.value.orEmpty().toHashSet() }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("生成待办的原话") },
@@ -143,8 +151,17 @@ internal fun AiMessageOriginals(
                             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(sourceTitle(message), style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text(visibleOriginal(message), maxLines = 3, overflow = TextOverflow.Ellipsis)
-                                LiquidTextButton(onClick = { onOpen(message) }) { Text("展开原话") }
+                                val visible = message.id in currentIds
+                                Text(
+                                    when {
+                                        liveIds == null -> "正在读取原话…"
+                                        liveIds.failed -> "未能读取原话，请关闭后重试"
+                                        !visible -> "原话已撤回或删除"
+                                        else -> visibleOriginal(message)
+                                    },
+                                    maxLines = 3, overflow = TextOverflow.Ellipsis,
+                                )
+                                if (visible) LiquidTextButton(onClick = { onOpen(message) }) { Text("展开原话") }
                             }
                         }
                     }

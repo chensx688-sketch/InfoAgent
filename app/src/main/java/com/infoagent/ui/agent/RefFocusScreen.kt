@@ -29,6 +29,15 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import com.infoagent.data.db.InfoAgentDatabase
+import com.infoagent.data.repo.RefFocusBuilder
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.collect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -53,6 +62,24 @@ fun RefFocusScreen(
     onClose: () -> Unit,
 ) {
     androidx.activity.compose.BackHandler(enabled = com.infoagent.ui.nav.LocalWorkspacePaneActive.current, onBack = onClose)
+    val app = LocalContext.current.applicationContext
+    var verified by remember(focus) { mutableStateOf<RefFocus?>(null) }
+    LaunchedEffect(app, focus) {
+        if (!focus.isEmpty) {
+            try {
+                RefFocusBuilder.observeDisplayed(InfoAgentDatabase.get(app).messageDao(), focus).collect {
+                    verified = it
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) {
+                verified = RefFocus("", emptyList(), 0, "读取原消息失败，请返回重试")
+            }
+        }
+    }
+    val loading = !focus.isEmpty && verified == null
+    val display = if (focus.isEmpty) focus else verified ?: RefFocus(
+        focus.title, emptyList(), 0, "正在确认本机原消息…",
+    )
     Column(Modifier.fillMaxSize()) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
@@ -63,15 +90,15 @@ fun RefFocusScreen(
             }
             Column(Modifier.weight(1f).padding(start = 8.dp)) {
                 Text(
-                    focus.title.ifBlank { "原文" },
+                    display.title.ifBlank { "原文" },
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 2,
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                 )
                 Text(
-                    if (focus.focusedCount > 0) {
-                        "已标出原消息，共 ${focus.focusedCount} 条"
+                    if (display.focusedCount > 0) {
+                        "已标出原消息，共 ${display.focusedCount} 条"
                     } else {
                         "同一时段的会话记录"
                     },
@@ -82,7 +109,7 @@ fun RefFocusScreen(
         }
         HorizontalDivider()
 
-        focus.note?.let {
+        display.note?.let {
             Surface(
                 shape = RoundedCornerShape(10.dp),
                 color = MaterialTheme.colorScheme.secondaryContainer,
@@ -96,7 +123,8 @@ fun RefFocusScreen(
             }
         }
 
-        if (focus.isEmpty) {
+        if (display.isEmpty) {
+            if (loading) return@Column
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(
                     "没有可显示的消息",
@@ -108,8 +136,8 @@ fun RefFocusScreen(
         }
 
         val state = rememberLazyListState()
-        val firstFocus = focus.rows.indexOfFirst { it.focused }
-        LaunchedEffect(focus.rows.size, firstFocus) {
+        val firstFocus = display.rows.indexOfFirst { it.focused }
+        LaunchedEffect(display.rows.size, firstFocus) {
             if (firstFocus > 0) state.scrollToItem((firstFocus - 1).coerceAtLeast(0))
         }
 
@@ -122,7 +150,7 @@ fun RefFocusScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            items(focus.rows, key = { it.msg.id }) { row -> RefMessageRow(row) }
+            items(display.rows, key = { it.msg.id }) { row -> RefMessageRow(row) }
         }
     }
 }
@@ -158,7 +186,7 @@ private fun RefMessageRow(row: RefRow) {
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    if (msg.recalled == 1L) {
+                    if (msg.recalled != 0L) {
                             Text(
                             "已撤回",
                             style = MaterialTheme.typography.labelSmall,
@@ -176,7 +204,7 @@ private fun RefMessageRow(row: RefRow) {
                 }
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    msg.content.ifBlank { "（非文本消息）" },
+                    if (msg.recalled != 0L) "这条消息已撤回" else msg.content.ifBlank { "（非文本消息）" },
                     style = MaterialTheme.typography.bodySmall,
                 )
             }

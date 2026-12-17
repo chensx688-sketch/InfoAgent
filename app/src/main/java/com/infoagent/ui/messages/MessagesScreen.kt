@@ -1,4 +1,5 @@
 package com.infoagent.ui.messages
+import androidx.compose.runtime.key
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalFocusManager
@@ -7,7 +8,6 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.Close
-import com.infoagent.ui.design.WorkspaceToolbarAction
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -71,6 +72,7 @@ import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -90,6 +92,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -102,6 +105,7 @@ import com.infoagent.ui.design.Motion
 import com.infoagent.ui.util.TimeFormat
 import com.infoagent.ui.util.PollWhileResumed
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.collect
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
@@ -167,9 +171,9 @@ fun MessagesScreen(
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     var searchResults by remember { mutableStateOf<List<SearchHit>>(emptyList()) }
+    var retrySearch by remember { mutableStateOf(0) }
     var finishedQuery by remember { mutableStateOf<String?>(null) }
     var failedQuery by remember { mutableStateOf<String?>(null) }
-    var retrySearch by remember { mutableStateOf(0) }
     var searchSource by rememberSaveable { mutableStateOf(QuerySource.All.name) }
     // 会话列表的快速筛选：关注 / 群聊 就是简报里最常翻的两类，省得在百来个会话里找
     var filter by rememberSaveable { mutableStateOf(ConvFilter.All.name) }
@@ -181,36 +185,48 @@ fun MessagesScreen(
     var savingMemo by remember { mutableStateOf(false) }
     var memoFeedback by remember { mutableStateOf<String?>(null) }
     messageMemoDraft?.let { draft ->
-        com.infoagent.ui.memos.MemoEditorDialog(
-            title = "整理为备忘", text = draft.text, time = "", showTime = false,
-            busy = savingMemo, feedback = memoFeedback,
-            onDismiss = { if (!savingMemo) { messageMemoDraft = null; memoFeedback = null } },
-            onConfirm = { text, _ ->
-                if (!savingMemo) {
-                    savingMemo = true
-                    memoScope.launch {
-                        try {
-                            when (vm.saveMessageMemo(draft.sourceId, text)) {
-                                is com.infoagent.data.repo.MessageMemoSaveResult.Created -> {
-                                    messageMemoDraft = null
-                                    toast = "已加入临时备忘"
+        key(draft.sourceId, draft.appSource, draft.dedupKey) {
+            var snapshot by remember { mutableStateOf<OriginalVisibility<List<WechatMessageEntity>>?>(null) }
+            androidx.compose.runtime.LaunchedEffect(vm, draft.sourceId) {
+                vm.readOriginalLive(draft.sourceId).collect { snapshot = it }
+            }
+            val live = snapshot?.value?.singleOrNull()?.takeIf(draft::matches)
+            val access = when {
+                snapshot == null -> com.infoagent.ui.memos.SourceDraftAccess.Checking
+                live != null -> com.infoagent.ui.memos.SourceDraftAccess.Available
+                else -> com.infoagent.ui.memos.SourceDraftAccess.Unavailable
+            }
+            com.infoagent.ui.memos.MemoEditorDialog(
+                title = "整理为备忘", text = live?.content?.take(200).orEmpty(), time = "", showTime = false, sourceDraftAccess = access,
+                busy = savingMemo, feedback = memoFeedback,
+                onDismiss = { if (!savingMemo) { messageMemoDraft = null; memoFeedback = null } },
+                onConfirm = { text, _ ->
+                    if (!savingMemo && access == com.infoagent.ui.memos.SourceDraftAccess.Available) {
+                        savingMemo = true
+                        memoScope.launch {
+                            try {
+                                when (vm.saveMessageMemo(draft, text.takeIf(String::isNotBlank))) {
+                                    is com.infoagent.data.repo.MessageMemoSaveResult.Created -> {
+                                        messageMemoDraft = null
+                                        toast = "已加入临时备忘"
+                                    }
+                                    is com.infoagent.data.repo.MessageMemoSaveResult.Existing -> {
+                                        messageMemoDraft = null
+                                        toast = "这条消息已有未完成备忘，未重复添加"
+                                    }
+                                    com.infoagent.data.repo.MessageMemoSaveResult.Unavailable ->
+                                        memoFeedback = "原消息已撤回或删除，未保存备忘。"
+                                    com.infoagent.data.repo.MessageMemoSaveResult.Blank ->
+                                        memoFeedback = "请填写备忘内容。"
                                 }
-                                is com.infoagent.data.repo.MessageMemoSaveResult.Existing -> {
-                                    messageMemoDraft = null
-                                    toast = "这条消息已有未完成备忘，未重复添加"
-                                }
-                                com.infoagent.data.repo.MessageMemoSaveResult.Unavailable ->
-                                    memoFeedback = "原消息已撤回或删除，未保存备忘。"
-                                com.infoagent.data.repo.MessageMemoSaveResult.Blank ->
-                                    memoFeedback = "请填写备忘内容。"
-                            }
-                        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-                        catch (_: Exception) { memoFeedback = "备忘未能保存，草稿仍在，可以重试。" }
-                        finally { savingMemo = false }
+                            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                            catch (_: Exception) { memoFeedback = "备忘未能保存，草稿仍在，可以重试。" }
+                            finally { savingMemo = false }
+                        }
                     }
-                }
-            },
-        )
+                },
+            )
+        }
     }
 
     androidx.compose.runtime.LaunchedEffect(toast) {
@@ -219,8 +235,8 @@ fun MessagesScreen(
             toast = null
         }
     }
-    androidx.compose.runtime.LaunchedEffect(searchOpen, query, searchSource, paneActive, retrySearch) {
-        if (!paneActive) return@LaunchedEffect
+    // Keep auditing visible row identities while this pane is composed, including its exit animation.
+    androidx.compose.runtime.LaunchedEffect(searchOpen, query, searchSource, retrySearch) {
         val searchKey = "$searchSource:$query"
         searchResults = emptyList()
         finishedQuery = null
@@ -228,8 +244,10 @@ fun MessagesScreen(
         if (searchOpen && query.isNotBlank()) {
             kotlinx.coroutines.delay(230)
             try {
-                searchResults = vm.searchWithContext(query, QuerySource.valueOf(searchSource).app)
-                finishedQuery = searchKey
+                vm.watchSearchResults(query, QuerySource.valueOf(searchSource).app).collect { rows ->
+                    searchResults = rows
+                    finishedQuery = searchKey
+                }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -271,20 +289,50 @@ fun MessagesScreen(
             original = it
         })
     }
-    original?.let { message ->
-        OriginalMessageDialog(
-            message,
-            onDismiss = { original = null },
-            onOpenConversation = {
-                original = null
-                selectedAnchor = message.id
-                selectedApp = message.appSource
-                selectedOrigin = message.source
-                selectedDisplay = message.peerName.ifBlank { message.peerId }
-                selectedPeer = message.peerId
-            },
-            onCopy = { clipboard.setText(AnnotatedString(message.content)); toast = "已复制" },
-        )
+    original?.let { requested ->
+        val current = key(requested.id) {
+            val rows by remember(vm, requested.id) { vm.readOriginalLive(requested.id) }.collectAsState(initial = null)
+            rows
+        }
+        val message = current?.value?.singleOrNull()?.takeIf {
+            it.peerId == requested.peerId && it.appSource == requested.appSource &&
+                it.source == requested.source && it.ts == requested.ts
+        }
+        if (message != null) {
+            OriginalMessageDialog(
+                message,
+                onDismiss = { original = null },
+                onOpenConversation = {
+                    original = null
+                    selectedAnchor = message.id
+                    selectedApp = message.appSource
+                    selectedOrigin = message.source
+                    selectedDisplay = message.peerName.ifBlank { message.peerId }
+                    selectedPeer = message.peerId
+                },
+                onCopy = {
+                    memoScope.launch {
+                        try {
+                            val fresh = vm.copyableOriginal(message.id)
+                            if (fresh == null) toast = "原话已撤回或删除"
+                            else { clipboard.setText(AnnotatedString(fresh.content)); toast = "已复制" }
+                        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                        catch (_: Exception) { toast = "未能读取待复制内容，请重试" }
+                    }
+                },
+            )
+        } else {
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { original = null },
+                title = { Text("消息原话") },
+                text = { Text(when {
+                    current == null -> "正在读取原话…"
+                    current.failed -> "未能读取原话，请关闭后重试"
+                    else -> "这条消息已不在本机"
+                }) },
+                confirmButton = { LiquidTextButton(onClick = { original = null }) { Text("关闭") } },
+            )
+        }
     }
 
     val dock = com.infoagent.ui.design.LocalDockInset.current
@@ -292,57 +340,73 @@ fun MessagesScreen(
     Column(Modifier.fillMaxSize().padding(bottom = if (overlay) 0.dp else dock)) {
         if (selectedPeer == null && !searchOpen) {
             val selectedFilter = ConvFilter.valueOf(filter)
-            Row(
-                Modifier.fillMaxWidth().padding(start = 20.dp, end = 16.dp, top = 6.dp, bottom = 4.dp)
-                    .testTag("messages-compact-toolbar"),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text("消息", modifier = Modifier.semantics { heading() },
-                        style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
-                    if (selectedFilter != ConvFilter.All) {
-                        Text(selectedFilter.label, style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
-                            overflow = TextOverflow.Ellipsis)
-                    }
-                }
-                TextButton(
-                    onClick = { focusRequested = true; searchOpen = true },
-                    modifier = Modifier.sizeIn(minHeight = 48.dp).semantics { contentDescription = "搜索聊天原话" },
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val compactSearch = maxWidth / LocalDensity.current.fontScale < 276.dp
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 20.dp, end = 16.dp, top = 8.dp, bottom = 6.dp)
+                        .testTag("messages-compact-toolbar"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Icon(Icons.Outlined.Search, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("搜索", maxLines = 1)
-                }
-                Box {
-                    WorkspaceToolbarAction("更多操作", onClick = { messagesMenu = true },
-                        modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
-                        Icon(Icons.Outlined.MoreHoriz, contentDescription = null)
-                    }
-                    DropdownMenu(expanded = messagesMenu, onDismissRequest = { messagesMenu = false }) {
-                        DropdownMenuItem(text = { Text("手动导入") },
-                            onClick = { messagesMenu = false; importOpen = true })
-                        DropdownMenuItem(text = { Text(if (toolsOpen) "收起采集与 AI" else "采集与 AI") },
-                            onClick = { messagesMenu = false; toolsOpen = !toolsOpen })
-                        onToggleAppearance?.let { toggle ->
-                            DropdownMenuItem(text = { Text(if (darkAppearance) "切换到浅色" else "切换到深色") },
-                                onClick = { messagesMenu = false; toggle() })
-                        }
-                        HorizontalDivider()
-                        Text("筛选聊天", Modifier.padding(start = 12.dp, top = 8.dp, bottom = 4.dp),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        ConvFilter.entries.forEach { entry ->
-                            DropdownMenuItem(
-                                text = { Text(entry.label) },
-                                trailingIcon = if (entry == selectedFilter) ({ Text("✓") }) else null,
-                                onClick = { messagesMenu = false; filter = entry.name },
-                            )
+                    Column(Modifier.weight(1f)) {
+                        Text("消息", modifier = Modifier.semantics { heading() },
+                            style = MaterialTheme.typography.headlineLarge.copy(fontSize = 32.sp,
+                                lineHeight = 38.sp, letterSpacing = (-0.5).sp),
+                            color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (selectedFilter != ConvFilter.All) {
+                            Text(selectedFilter.label, style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis)
                         }
                     }
+                    val openSearch = { focusRequested = true; searchOpen = true }
+                    val searchA11y = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                        .semantics { contentDescription = "搜索聊天原话" }
+                    if (compactSearch) {
+                        IconButton(onClick = openSearch, modifier = searchA11y) {
+                            Icon(Icons.Outlined.Search, contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary)
+                        }
+                    } else {
+                        TextButton(onClick = openSearch, modifier = searchA11y) {
+                            Icon(Icons.Outlined.Search, contentDescription = null, modifier = Modifier.size(19.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("搜索", maxLines = 1)
+                        }
+                    }
+                    Box {
+                        IconButton(
+                            onClick = { messagesMenu = true },
+                            modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
+                        ) {
+                            Icon(Icons.Outlined.MoreHoriz, contentDescription = "更多操作",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        DropdownMenu(expanded = messagesMenu, onDismissRequest = { messagesMenu = false }) {
+                            DropdownMenuItem(text = { Text("手动导入") },
+                                onClick = { messagesMenu = false; importOpen = true })
+                            DropdownMenuItem(text = { Text(if (toolsOpen) "收起采集与 AI" else "采集与 AI") },
+                                onClick = { messagesMenu = false; toolsOpen = !toolsOpen })
+                            onToggleAppearance?.let { toggle ->
+                                DropdownMenuItem(text = { Text(if (darkAppearance) "切换到浅色" else "切换到深色") },
+                                    onClick = { messagesMenu = false; toggle() })
+                            }
+                            HorizontalDivider()
+                            Text("筛选聊天", Modifier.padding(start = 12.dp, top = 8.dp, bottom = 4.dp),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            ConvFilter.entries.forEach { entry ->
+                                DropdownMenuItem(
+                                    text = { Text(entry.label) },
+                                    trailingIcon = if (entry == selectedFilter) ({ Text("✓") }) else null,
+                                    onClick = { messagesMenu = false; filter = entry.name },
+                                )
+                            }
+                        }
+                    }
+                    headerActions()
                 }
-                headerActions()
             }
         }
         if (selectedPeer == null && !searchOpen && toolsOpen) {
@@ -877,9 +941,9 @@ private fun ConversationRow(
 ) {
     var menu by remember { mutableStateOf(false) }
     val color = avatarColor(conv.name)
-    Column(modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+    Column(modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
         Box(Modifier.fillMaxWidth().combinedClickable(onClick = onClick, onLongClick = { if (!conv.hasSharedName) menu = true })) {
-            Row(Modifier.padding(vertical = 10.dp, horizontal = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.padding(vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(
                 Modifier.size(46.dp).background(color.copy(alpha = 0.20f), CircleShape),
                 contentAlignment = Alignment.Center,
@@ -888,7 +952,7 @@ private fun ConversationRow(
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                // 第一段：名字 + 群标 + 时间（时间靠右，扫视时不用来回跳）
+                // 会话名独占第一行，列表阅读顺序不被时刻和来源打断。
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (conv.pinned) {
                         Icon(
@@ -901,6 +965,7 @@ private fun ConversationRow(
                     }
                     Text(
                         conv.name,
+                        style = MaterialTheme.typography.bodyLarge,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -926,28 +991,31 @@ private fun ConversationRow(
                             )
                         }
                     }
-                    Spacer(Modifier.weight(1f))
-                    Text(
-                        TimeFormat.listTime(conv.lastTs),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                 }
                 Spacer(Modifier.height(2.dp))
-                // 第二段：最后一条说了什么（非文本消息显示占位符，不留空白）
-                Text(
-                    historySourceLabel(conv.appSource, conv.origin) +
-                        if (conv.hasSharedName) " · 同名记录按来源分开，旧规则仍按名称" else "",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                val colors = MaterialTheme.colorScheme
+                // 来源与时刻是相互独立的文字，长群名和来源都不能挤掉时间。
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Text(historySourceLabel(conv.appSource, conv.origin), Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                        color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(TimeFormat.listTime(conv.lastTs), style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                        color = colors.onSurfaceVariant, maxLines = 1)
+                }
+                Spacer(Modifier.height(2.dp))
+                // The existing preview already carries a verified author where appropriate.
                 Text(
                     conv.preview.ifBlank { "（暂无内容）" },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
+                    color = colors.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (conv.hasSharedName) {
+                    Text("同名记录按来源分开，旧规则仍按名称", style = MaterialTheme.typography.labelSmall,
+                        color = colors.onSurfaceVariant)
+                }
                 if (!point.isNullOrBlank()) {
                     Text(
                         "要点 · $point",

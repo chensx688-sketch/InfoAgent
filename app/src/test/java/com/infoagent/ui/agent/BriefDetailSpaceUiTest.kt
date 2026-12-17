@@ -8,15 +8,20 @@ import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.printToString
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -49,6 +54,40 @@ class BriefDetailSpaceUiTest {
     }
 
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test fun normalBriefPageShowsReadableConversationAndPointCounts() {
+        val db = InfoAgentDatabase.get(compose.activity.applicationContext)
+        val now = System.currentTimeMillis()
+        runBlocking {
+            db.briefSliceDao().insert(BriefSliceEntity(
+                bizDate = DayBoundary.today(), trigger = "MORNING", seq = 1, fromTs = now - 1000, toTs = now,
+                state = "OK", createdAt = now, newCount = 3,
+                payloadJson = """
+                    {"advice":[],"wechat_points":[
+                     {"conv":"合成会话甲","point":"合成要点甲"},
+                     {"conv":"合成会话甲","point":"合成要点乙"},
+                     {"conv":"合成会话乙","point":"合成要点丙"}],
+                     "memo_status":{"done":0},"plan":{"timeline":[]}}
+                """.trimIndent(),
+            ))
+        }
+        compose.setContent { InfoAgentTheme(darkTheme = false) { InfoAgentAppUi() } }
+        compose.onNode(hasText("简报") and hasClickAction() and hasAnyAncestor(hasTestTag("liquid-dock"))).performClick()
+        val heading = hasText("消息节奏")
+        compose.waitUntil(15_000) {
+            compose.onAllNodes(hasText("简报条目")).fetchSemanticsNodes().isNotEmpty()
+        }
+        val timeline = compose.onNodeWithTag("brief-timeline-list")
+        val expand = hasText("展开依据与原话") and hasClickAction()
+        timeline.performScrollToNode(expand)
+        compose.onNode(expand).assertIsDisplayed().performClick()
+        compose.waitUntil(15_000) {
+            compose.onAllNodes(heading).fetchSemanticsNodes().isNotEmpty()
+        }
+        timeline.performScrollToNode(heading)
+        compose.onNodeWithText("本窗口 2 个会话 · 3 条要点", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("LensCounters(", substring = true).assertDoesNotExist()
+    }
 
     @Test fun realNotificationDestinationOpensCitedOriginalAtLargeFont() {
         val db = InfoAgentDatabase.get(compose.activity.applicationContext)
@@ -86,21 +125,26 @@ class BriefDetailSpaceUiTest {
         compose.waitUntil(15_000) { compose.onAllNodes(hasText("怎么办")).fetchSemanticsNodes().isNotEmpty() }
         val timeline = compose.onNodeWithTag("brief-timeline-list")
         val matcher = hasText("看原文") and hasClickAction()
-        timeline.performScrollToNode(matcher)
-        val original = compose.onNode(matcher)
-        val dockTop = compose.onNodeWithTag("liquid-dock").fetchSemanticsNode().boundsInRoot.top
-        val hitBottom = original.fetchSemanticsNode().boundsInRoot.bottom
-        if (hitBottom >= dockTop) {
-            // Instrumentation's lazy-list matcher can stop behind the deliberately floating dock.
-            // Put the whole action in clear space before doing a real touch, as a person would.
-            timeline.performSemanticsAction(SemanticsActions.ScrollBy) { scroll ->
-                assertTrue(scroll(0f, hitBottom - dockTop + 64))
+        fun touchOriginal(attempt: String) {
+            timeline.performScrollToNode(matcher)
+            val original = compose.onNode(matcher)
+            val dockTop = compose.onNodeWithTag("liquid-dock").fetchSemanticsNode().boundsInRoot.top
+            val before = original.fetchSemanticsNode().boundsInRoot
+            if (before.bottom >= dockTop) {
+                // Lazy-list semantics can find an item below the floating dock; move the
+                // whole touch target above it before each opening, including after Back.
+                timeline.performSemanticsAction(SemanticsActions.ScrollBy) { scroll ->
+                    assertTrue(scroll(0f, before.bottom - dockTop + 64))
+                }
             }
+            original.assertIsDisplayed().assertHeightIsAtLeast(48.dp)
+            val after = original.fetchSemanticsNode().boundsInRoot
+            println("BRIEF_ORIGINAL_TOUCH $attempt preBottom=${before.bottom} preCenter=${before.center.y} dockTop=$dockTop postBottom=${after.bottom}")
+            assertTrue("$attempt original button must not be behind the lower dock (bounds=$after, dock=$dockTop)",
+                after.bottom < dockTop)
+            original.performTouchInput { click() }
         }
-        original.assertIsDisplayed().assertHeightIsAtLeast(48.dp)
-        assertTrue("Original button must not be behind the lower dock",
-            original.fetchSemanticsNode().boundsInRoot.bottom < dockTop)
-        original.performClick()
+        touchOriginal("initial")
         try {
             compose.waitUntil(15_000) { compose.onAllNodes(hasText(text)).fetchSemanticsNodes().isNotEmpty() }
         } catch (error: androidx.compose.ui.test.ComposeTimeoutException) {
@@ -109,5 +153,25 @@ class BriefDetailSpaceUiTest {
         timeline.assertIsNotDisplayed()
         compose.onNodeWithText(text).assertIsDisplayed()
         compose.onNodeWithText("简报依据").assertIsDisplayed()
+        runBlocking { db.messageDao().updateRecalled(evidenceId, 1) }
+        compose.waitUntil(12_000) {
+            compose.onAllNodes(hasText("已撤回")).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText(text).assertDoesNotExist()
+        compose.onNodeWithContentDescription("返回").performClick()
+        touchOriginal("reopen")
+        try {
+            compose.waitUntil(12_000) {
+                compose.onAllNodes(hasText("已撤回")).fetchSemanticsNodes().isNotEmpty()
+            }
+        } catch (error: androidx.compose.ui.test.ComposeTimeoutException) {
+            throw AssertionError("Reopening after recall failed after an unobstructed touch:\n" + compose.onRoot().printToString(), error)
+        }
+        compose.onNodeWithText(text).assertDoesNotExist()
+        runBlocking { com.infoagent.data.repo.MessageRepository(db).deleteMessage(evidenceId) }
+        compose.waitUntil(12_000) {
+            compose.onAllNodes(hasText("这些消息已经被清理，看不到了")).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText(text).assertDoesNotExist()
     }
 }

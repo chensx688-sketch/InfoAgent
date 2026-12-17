@@ -64,9 +64,11 @@ class AgentViewModel internal constructor(
         generation = { com.infoagent.data.db.StoredContentEpoch.current(db) },
         requestScope = { run -> com.infoagent.data.db.StoredContentEpoch.scoped(db, run) },
         history = com.infoagent.data.db.BriefFollowupHistory(db),
+        privacy = com.infoagent.data.db.AiConversationPrivacy(db),
     )
 
     private val suggestionMemos = BriefSuggestionMemo(db)
+    internal fun suggestionLinks(slice: com.infoagent.data.db.BriefSliceEntity) = suggestionMemos.observe(slice)
     internal suspend fun prepareSuggestionMemo(id: Long, payload: String, index: Int, createdAt: Long) =
         suggestionMemos.prepare(id, payload, index, createdAt)
     internal suspend fun saveSuggestionMemo(draft: BriefSuggestionDraft, text: String) = suggestionMemos.save(draft, text)
@@ -382,19 +384,19 @@ class AgentViewModel internal constructor(
         }
     }
 
-    internal suspend fun recommendationReceipts(sliceId: Long, payload: String): Map<Int, String> =
+    internal suspend fun recommendationReceipts(sliceId: Long, payload: String, createdAt: Long): Map<Int, String>? =
         try {
-            com.infoagent.data.repo.BriefVoteStore.receipts(db, sliceId, payload)
+            com.infoagent.data.repo.BriefVoteStore.receipts(db, sliceId, payload, createdAt)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (_: Exception) {
-            // A failed read cannot imply there is no vote; the write path independently re-checks.
-            emptyMap()
+            // Unknown vote state is not equivalent to a successful read with no vote.
+            null
         }
 
-    internal suspend fun voteRecommendation(sliceId: Long, payload: String, index: Int, up: Boolean): String = try {
+    internal suspend fun voteRecommendation(sliceId: Long, payload: String, createdAt: Long, index: Int, up: Boolean): String = try {
         val result = com.infoagent.data.repo.BriefVoteStore.record(
-            db, sliceId, payload, index, up, com.infoagent.data.util.DayBoundary.today(),
+            db, sliceId, payload, createdAt, index, up, com.infoagent.data.util.DayBoundary.today(),
         )
         result
     } catch (e: kotlinx.coroutines.CancellationException) {

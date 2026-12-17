@@ -18,11 +18,12 @@ internal class CaptureScopeGuard(private val db: InfoAgentDatabase) {
     private fun sources(sql: SupportSQLiteDatabase, peers: List<String>): Map<String, Set<Source>> {
         if (peers.isEmpty()) return emptyMap()
         val placeholders = peers.joinToString(",") { "?" }
-        // Only type and attribution metadata. Pasted text and folded/system placeholder rows are
-        // not evidence about which source actually produced a notification for this person.
+        // For this legacy capture setting only, recognize app attribution from a
+        // restored notification too; it does not prove live delivery or allow AI use.
+        // Pasted text and folded/system placeholder rows never grant a source.
         val select =
             "SELECT DISTINCT peer_id, app_source FROM wechat_message WHERE peer_id IN ($placeholders) " +
-                "AND source = 'notification' AND app_source IN ('wechat','qq') " +
+                "AND source IN ('notification','backup_notification') AND app_source IN ('wechat','qq') " +
                 "AND msg_type NOT IN ('folded','system')"
         val result = mutableMapOf<String, MutableSet<Source>>()
         sql.query(select, peers.toTypedArray()).use { cursor ->
@@ -37,6 +38,18 @@ internal class CaptureScopeGuard(private val db: InfoAgentDatabase) {
     fun observe(peers: List<String>) = db.invalidationTrackerFlow("wechat_message")
         .map { db.withTransaction { sources(db.openHelper.writableDatabase, peers) } }
         .distinctUntilChanged()
+
+    /** For the explicit "resume both" confirmation only; this never grants AI use. */
+    suspend fun resumeKnownShared(peer: String): Mutation = db.withTransaction {
+        val dao = db.messageDao()
+        if (dao.conversation(peer)?.muted != 1L ||
+            sources(db.openHelper.writableDatabase, listOf(peer))[peer] != setOf(Source.WECHAT, Source.QQ)) {
+            Mutation.SOURCE_CHANGED
+        } else {
+            dao.setConversationMuted(peer, 0L)
+            Mutation.APPLIED
+        }
+    }
 
     /** Guard and actual change share a transaction with capture, restore and message deletion. */
     suspend fun change(peer: String, expectedSource: Source, muted: Boolean): Mutation =

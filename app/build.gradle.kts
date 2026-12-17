@@ -35,8 +35,8 @@ android {
         applicationId = "com.infoagent"
         minSdk = 26
         targetSdk = 35
-        versionCode = 62
-        versionName = "1.10.11"
+        versionCode = 63
+        versionName = "1.10.12"
         vectorDrawables { useSupportLibrary = true }
     }
 

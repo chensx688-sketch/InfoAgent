@@ -157,7 +157,7 @@ fun TodayScreen(
     Box(Modifier.fillMaxSize()) {
         LazyColumn(
             state = agendaScroll,
-            contentPadding = PaddingValues(start = 19.dp, end = 19.dp, bottom = bottom + 20.dp),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = bottom + 20.dp),
         ) {
             item("today-memos-shelf") {
                 TodayMemoShelfHeader(stamp, onMemos, onAdd = { adding = true })
@@ -196,11 +196,12 @@ fun TodayScreen(
                         modifier = Modifier.padding(vertical = 10.dp))
                 }
             } else {
-                agendaRows(shelf, hero = false)
+                agendaRows(shelf.take(1), hero = true)
+                agendaRows(shelf.drop(1), hero = false)
             }
             if (sections.lead != null) {
                 item("today-other-priority") { AgendaHeading("其余要事") }
-                agendaRows(listOf(sections.lead), hero = true)
+                agendaRows(listOf(sections.lead), hero = shelf.isEmpty())
             }
             if (sections.next.isNotEmpty()) agendaRows(sections.next, hero = false)
             for (group in sections.remaining) {
@@ -245,13 +246,13 @@ internal fun todayMemoShelf(
 @Composable
 private fun TodayMemoShelfHeader(stamp: String, onMemos: () -> Unit, onAdd: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    Column(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 3.dp).testTag("today-memos-shelf")) {
+    Column(Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 8.dp).testTag("today-memos-shelf")) {
         Text(stamp, style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant)
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("备忘", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.weight(1f))
-            LiquidTextButton(onClick = onMemos) { Text("全部备忘") }
+            Text("备忘", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            LiquidTextButton(onClick = onMemos) { Text("全部备忘", maxLines = 1) }
+            Spacer(Modifier.weight(1f))
             LiquidIconButton(onClick = onAdd) {
                 Icon(Icons.Outlined.Add, "添加待办", tint = colors.primary, modifier = Modifier.size(22.dp))
             }
@@ -261,7 +262,7 @@ private fun TodayMemoShelfHeader(stamp: String, onMemos: () -> Unit, onAdd: () -
 
 @Composable
 private fun AgendaHeading(title: String, count: Int? = null) {
-    Row(Modifier.fillMaxWidth().padding(top = 20.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().padding(top = 22.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
         if (count != null) Text("$count 项", style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -277,7 +278,6 @@ private fun AgendaRow(item: AgendaItem, lead: Boolean, now: Long, modifier: Modi
     val note = (item as? AgendaItem.Note)?.receipt
     val due = task?.assignedTime
     val label = when {
-        note != null -> note.kind.label + "  ·  " + note.message.peerName + "  " + TimeFormat.clock(note.message.ts)
         due == null -> if (task?.kind == "DAILY") "每日必做" else "待办"
         due < now -> "已到期  ·  " + TimeFormat.listTime(due)
         due - now <= 3_600_000L -> "即将到期  ·  " + TimeFormat.clock(due)
@@ -289,8 +289,9 @@ private fun AgendaRow(item: AgendaItem, lead: Boolean, now: Long, modifier: Modi
         note?.kind == Attention.Kind.REPLY -> colors.primary
         else -> colors.onSurfaceVariant
     }
-    val surface = if (lead) Modifier.clip(RoundedCornerShape(26.dp))
-        .background(colors.surfaceContainerLow) else Modifier
+    val surface = if (lead) Modifier.clip(RoundedCornerShape(24.dp))
+        .background(if (dark) Color(0xFF181818) else colors.surfaceContainer)
+        .testTag("today-primary-agenda") else Modifier
     Row(modifier.fillMaxWidth().then(surface).clickable {
         if (task != null) onMemo(task.id) else source?.let(onSource)
     }.padding(start = if (lead) 20.dp else 2.dp, end = if (lead) 8.dp else 0.dp,
@@ -298,13 +299,35 @@ private fun AgendaRow(item: AgendaItem, lead: Boolean, now: Long, modifier: Modi
         bottom = if (lead) 14.dp else 8.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
-            Text(label, color = accent, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            if (note == null) {
+                Text(label, color = accent, fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            } else {
+                val metaStyle = LocalTextStyle.current.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    // The weighted left cluster cannot consume the fixed clock's allocation.
+                    Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text(note.kind.label, color = accent, style = metaStyle, maxLines = 1)
+                        Text(note.message.peerName,
+                            modifier = Modifier.weight(1f).testTag("today-note-peer-${note.message.id}"),
+                            color = accent, style = metaStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Text(TimeFormat.clock(note.message.ts), color = accent, style = metaStyle,
+                        maxLines = 1, softWrap = false,
+                        modifier = Modifier.testTag("today-note-time-${note.message.id}"))
+                }
+            }
             Spacer(Modifier.height(4.dp))
             Text(task?.text ?: note?.message?.content.orEmpty(),
                 style = MaterialTheme.typography.bodyLarge.copy(fontSize = if (lead) 21.sp else 16.sp,
                     lineHeight = if (lead) 26.sp else 21.sp),
                 fontWeight = if (lead) FontWeight.SemiBold else FontWeight.Medium,
-                maxLines = if (lead) 4 else 2, overflow = TextOverflow.Ellipsis)
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
             val ai = task != null && com.infoagent.ui.memos.isAiMemo(task.origin)
             if (source != null) {
                 val origin = note?.message?.let {

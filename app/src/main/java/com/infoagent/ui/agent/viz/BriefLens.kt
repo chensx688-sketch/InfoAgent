@@ -173,7 +173,7 @@ object BriefLenser {
         val completionText = if (total <= 0) "今日必做还没建立" else "必做完成 $done/$total"
 
         val densityText = buildString {
-            append("本窗口 $counters.convs 个会话 · $counters.points 条要点")
+            append("本窗口 ${counters.convs} 个会话 · ${counters.points} 条要点")
             metrics?.peak?.let { append(" · 今日高峰 ${"%02d:00".format(it.hour)}（${it.count} 条）") }
             if (counters.slots > 0) append(" · ${counters.slots} 个时间点")
         }

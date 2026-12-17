@@ -21,6 +21,8 @@ data class IncomingMessage(
     /** 结构化消息的去重盐（如 #0/#1），让同分钟同内容的多条消息各自保留 */
     val dedupSalt: String = "",
     val source: String = "notification",
+    val conversationToken: String? = null,
+    val reportedMessageTime: Long = 0,
 )
 
 sealed interface IngestResult {
@@ -87,6 +89,8 @@ class MessageRepository(private val db: InfoAgentDatabase) {
                 source = msg.source,
                 appSource = msg.appSource,
                 dedupKey = dedupKey,
+                conversationToken = msg.conversationToken.takeIf { msg.source == "notification" },
+                reportedMessageTime = msg.reportedMessageTime.takeIf { msg.source == "notification" } ?: 0,
             ),
         )
         // 同事务同连接写 FTS（P0-1 应用层写入点）
@@ -149,7 +153,7 @@ class MessageRepository(private val db: InfoAgentDatabase) {
         if (q.isEmpty()) return emptyList()
         // C10：FTS（bigram）与 LIKE 合并，单字查询/跨词查询也能命中
         val ids = runCatching { db.ftsStore.search(q, limit, appSource) }.getOrDefault(emptyList())
-        val ftsRows = if (ids.isEmpty()) emptyList() else dao.byIds(ids)
+        val ftsRows = if (ids.isEmpty()) emptyList() else dao.visibleSearchHits(ids)
         if (ftsRows.size >= limit) return ftsRows
         val fallback = if (appSource == null) dao.searchLike(q, limit) else dao.searchLikeByApp(q, appSource, limit)
         val likeRows = fallback.filterNot { row -> ftsRows.any { it.id == row.id } }

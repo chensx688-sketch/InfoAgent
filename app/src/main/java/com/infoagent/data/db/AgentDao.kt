@@ -33,6 +33,9 @@ interface AgentDao {
     @Query("SELECT * FROM auto_memo_job WHERE state = :state LIMIT :limit")
     suspend fun jobsByState(state: String, limit: Int): List<AutoMemoJobEntity>
 
+    @Query("SELECT result_json FROM auto_memo_job WHERE state = 'WIRE_DISCARDED' AND updated_at >= :since")
+    suspend fun discardedWireReceipts(since: Long): List<String?>
+
     @Query("SELECT * FROM auto_memo_job WHERE id = :id LIMIT 1")
     suspend fun jobById(id: Long): AutoMemoJobEntity?
 
@@ -75,9 +78,18 @@ interface AgentDao {
     // ---- brief_feedback ----
     @Query("""
         SELECT * FROM brief_feedback WHERE slice_id = :sliceId
-        AND section = 'recommendation' AND item_index = :itemIndex ORDER BY id ASC LIMIT 1
+        AND section = 'recommendation' AND item_index = :itemIndex ORDER BY id ASC
     """)
-    suspend fun firstRecommendationVote(sliceId: Long, itemIndex: Long): BriefFeedbackEntity?
+    suspend fun recommendationVotesAt(sliceId: Long, itemIndex: Long): List<BriefFeedbackEntity>
+
+    @Query("""
+        UPDATE brief_feedback SET vote = :vote, reason = :identity, ts = :now
+        WHERE id = :id AND slice_id = :sliceId AND section = 'recommendation'
+        AND item_index = :itemIndex AND reason = :knownIdentity
+    """)
+    suspend fun replaceRecommendationVote(
+        id: Long, sliceId: Long, itemIndex: Long, knownIdentity: String, identity: String, vote: Long, now: Long,
+    ): Int
 
     @Insert
     suspend fun insertBriefFeedback(feedback: BriefFeedbackEntity)

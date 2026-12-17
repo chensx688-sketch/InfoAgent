@@ -17,6 +17,7 @@ data class StoredContentGeneration(
     @PrimaryKey val id: Int,
     val generation: Long,
     @ColumnInfo(name = "capture_cutoff", defaultValue = "0") val captureCutoff: Long = 0L,
+    @ColumnInfo(name = "backup_revision", defaultValue = "0") val backupRevision: Long = 0L,
 )
 
 @Dao

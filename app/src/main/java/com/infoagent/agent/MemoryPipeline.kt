@@ -3,22 +3,24 @@ package com.infoagent.agent
 import android.content.Context
 import com.infoagent.agent.model.MemoryItem
 import com.infoagent.data.db.InfoAgentDatabase
+import com.infoagent.data.db.AiConversationPrivacy
 import com.infoagent.data.db.StoredContentEpoch
 import com.infoagent.data.db.MemoItemEntity
 import com.infoagent.data.db.MemoryFactEntity
 import com.infoagent.data.repo.MemoryForgetStore
 import com.infoagent.data.util.DayBoundary
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.IOException
 
 /**
- * 记忆提炼流水线（FR-08 / §8.5）：读近期备忘与反馈 → 模型提炼事实 → 幂等合并进 memory_fact。
+ * 记忆提炼流水线：只读取当天逐条授权的手写临时备忘，提炼并幂等合并事实。
  * - 同 subject 合并证据（evidence+1，更新 last_seen）；
  * - 置信度按固定公式重算；DISMISSED 冻结，需新证据 ≥2 且 >40 才复活。
  */
-class MemoryPipeline(
+internal class MemoryPipeline(
     private val context: Context,
     private val db: InfoAgentDatabase,
     private val client: AgentClient,
@@ -29,6 +31,7 @@ class MemoryPipeline(
     private val memoApproved: suspend (MemoItemEntity) -> Boolean = { false },
     private val scheduledClientFactory: ((suspend () -> Unit) -> AgentClient)? = null,
     private val commitWithConsent: suspend (suspend () -> Outcome) -> Outcome = { commit -> commit() },
+    private val wireConsent: MemoryExtractionConsent? = null,
 ) {
 
     private val normalizer = MemoryNormalizer(context)
@@ -52,15 +55,15 @@ class MemoryPipeline(
         if (!extractionAllowed()) return@withContext Outcome.Skipped("未开启夜间记忆提炼")
         val config = configProvider() ?: return@withContext Outcome.Skipped("未配置 API")
         val today = dateProvider()
-        // B4：阶段事件也纳入记忆素材（跨天任务往往是长期习惯/偏好线索）
-        val memos = (db.memoDao().unarchivedDailyBefore(today) +
-            db.memoDao().list(today, "DAILY") +
-            db.memoDao().list(today, "TEMP") +
-            db.memoDao().listKind("STAGE"))
-            .distinctBy { it.id }
-            .filter {
-                memoryCandidate(it) && memoApproved(it) && db.memoDao().sourcesOfMemo(it.id).isEmpty()
-            }
+        val contentGeneration = StoredContentEpoch.current(db)
+        val consentGeneration = wireConsent?.current()
+        if (wireConsent != null && consentGeneration == null) return@withContext Outcome.Skipped("未开启夜间记忆提炼")
+        val privacy = AiConversationPrivacy(db)
+        val policy = privacy.snapshot()
+        val memos = db.memoDao().list(today, "TEMP").filter {
+            memoryCandidate(it, today) && memoApproved(it) && db.memoDao().sourcesOfMemo(it.id).isEmpty() &&
+                privacy.allowsMemo(policy, it)
+        }
         // Never include archives, feedback or unapproved context.
         if (memos.isEmpty()) return@withContext Outcome.Nothing
         val admission = forgotten.admission(memos.map { "memo:${it.id}" })
@@ -68,29 +71,63 @@ class MemoryPipeline(
         if (selected.isEmpty()) return@withContext Outcome.Nothing
         if (!budget.canSpend(BudgetGuard.USE_MEMORY)) return@withContext Outcome.Skipped("今日本地记忆额度已用完")
         val sentRefs = selected.mapTo(linkedSetOf()) { "memo:${it.id}" }
-        suspend fun approvalsStillCurrent(): Boolean = extractionAllowed() && selected.all { snapshot ->
+        suspend fun approvalsStillCurrent(): Boolean = extractionAllowed() && dateProvider() == today &&
+            privacy.snapshot().revision == policy.revision && selected.all { snapshot ->
             val current = db.memoDao().byId(snapshot.id)
             current != null && current.createdAt == snapshot.createdAt && current.text == snapshot.text &&
-                memoryCandidate(current) && memoApproved(current) && db.memoDao().sourcesOfMemo(current.id).isEmpty()
-        } && extractionAllowed()
+                memoryCandidate(current, today) && memoApproved(current) &&
+                db.memoDao().sourcesOfMemo(current.id).isEmpty()
+        } && dateProvider() == today && extractionAllowed()
         val memoLines = selected.map { "memo:${it.id} ${it.text}${if (it.done == 1L) " [已完成]" else ""}" }
         val prompt = listOf(
             ChatMessage("system", Prompts.MEMORY_SYSTEM),
             ChatMessage("user", Prompts.memoryUserPrompt(memoLines, emptyList())),
         )
 
-        suspend fun canSend(): Boolean = forgotten.withAllowedRefs(admission, sentRefs) {
-            StoredContentEpoch.ensure(db)
+        // The same canonical source admission applies before enqueue and at the actual wire.
+        // The captured generation is necessary on OkHttp threads, which have no coroutine ticket.
+        suspend fun admittedToSend(): Boolean = forgotten.withAllowedRefs(admission, sentRefs) {
+            StoredContentEpoch.ensure(db, contentGeneration)
             approvalsStillCurrent()
         } == true
+        suspend fun canSend(): Boolean {
+            StoredContentEpoch.ensure(db)
+            return admittedToSend()
+        }
         if (!canSend()) return@withContext Outcome.Skipped("记忆素材授权已变化")
         // Recheck even for explicit endpoint compatibility fallbacks, before the request enqueues.
         val guardedClient = scheduledClientFactory?.invoke {
             if (!canSend()) throw ConsentChanged()
         } ?: client
+        val guard = ModelWireGuard(
+            check = { if (!canSend()) throw ConsentChanged() },
+            checkAtWire = {
+                // OkHttp executes on its own thread. Fail closed if the date crossed midnight
+                // or authorization/forgotten source changed before connection or body write.
+                if (dateProvider() != today || !extractionAllowed()) throw MemoryWireRevoked()
+                val stillAllowed = runBlocking(Dispatchers.IO) {
+                    try {
+                        admittedToSend()
+                    } catch (_: Exception) {
+                        false
+                    }
+                }
+                if (!stillAllowed) throw MemoryWireRevoked()
+            },
+        ) { permit, go ->
+            if (wireConsent == null || consentGeneration == null) {
+                privacy.enqueue(policy.revision, permit, go)
+            } else {
+                wireConsent.enroll(consentGeneration, selected, permit) { privacy.enqueue(policy.revision, permit, go) }
+            }
+        }
         val result = try {
-            guardedClient.complete(config, prompt)
+            withContext(guard) { guardedClient.complete(config, prompt) }
+        } catch (_: AiConversationPrivacy.Revoked) {
+            return@withContext Outcome.Skipped("会话 AI 隐私设置已变化")
         } catch (_: ConsentChanged) {
+            return@withContext Outcome.Skipped("记忆素材授权已变化")
+        } catch (_: MemoryWireRevoked) {
             return@withContext Outcome.Skipped("记忆素材授权已变化")
         } catch (e: IOException) {
             return@withContext Outcome.Failed("网络异常：${e.message?.take(80)}")

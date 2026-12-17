@@ -9,6 +9,7 @@ import com.infoagent.agent.ChatResult
 import com.infoagent.agent.MemoryPipeline
 import com.infoagent.agent.MemoryExtractionConsent
 import com.infoagent.data.db.InfoAgentDatabase
+import com.infoagent.data.db.MemoAiOrigin
 import com.infoagent.data.db.MemoArchiveEntity
 import com.infoagent.data.db.MemoItemEntity
 import com.infoagent.data.db.MemoryFactEntity
@@ -75,7 +76,7 @@ class MemoryForgetTest {
             assertNotNull(reopened.memoDao().byId(liveId))
             assertEquals(setOf("memo:$liveId", "archive:71", "archive:72"),
                 MemoryForgetStore(reopened).blockedRefs(listOf("memo:$liveId", "archive:71", "archive:72", "memo:999")))
-            val consent = MemoryExtractionConsent(context, reopened)
+            val consent = MemoryExtractionConsent(context, reopened) { day }
             consent.setEnabled(true)
             consent.setApproved(requireNotNull(consent.current()), requireNotNull(reopened.memoDao().byId(liveId)), true)
             val attempted = pipeline(reopened, object : AgentClient {
@@ -104,7 +105,7 @@ class MemoryForgetTest {
             val oldMemo = d.memoDao().insert(memo("Synthetic old source"))
             val newMemo = d.memoDao().insert(memo("Independent source"))
             val forgetId = d.memoryDao().insertFact(fact("Old habit", "memo:$oldMemo"))
-            val consent = MemoryExtractionConsent(context, d)
+            val consent = MemoryExtractionConsent(context, d) { day }
             consent.setEnabled(true)
             val generation = requireNotNull(consent.current())
             for (id in listOf(oldMemo, newMemo)) {
@@ -155,7 +156,7 @@ class MemoryForgetTest {
         try {
             val id = d.memoDao().insert(memo("Synthetic only - exact restored row"))
             val identical = requireNotNull(d.memoDao().byId(id))
-            val consent = MemoryExtractionConsent(context, d)
+            val consent = MemoryExtractionConsent(context, d) { day }
             assertTrue(consent.setEnabled(true))
             val generation = requireNotNull(consent.current())
             consent.setApproved(generation, identical, true)
@@ -169,7 +170,10 @@ class MemoryForgetTest {
             d.openHelper.writableDatabase.execSQL("DELETE FROM memo_item WHERE id=?", arrayOf(id))
             ImportService(d).restore(json)
             val restored = requireNotNull(d.memoDao().byId(id))
-            assertEquals(identical, restored)
+            // Restore must preserve all ordinary fields without granting app-local AI provenance.
+            assertEquals(MemoAiOrigin.USER, identical.aiOriginProof)
+            assertEquals(identical.copy(aiOriginProof = MemoAiOrigin.UNKNOWN), restored)
+            assertEquals(MemoAiOrigin.UNKNOWN, restored.aiOriginProof)
             assertFalse(consent.permits(generation, restored))
             val output = pipeline(d, object : AgentClient {
                 override suspend fun complete(config: ApiConfig, messages: List<ChatMessage>, onDelta: ((String) -> Unit)?): ChatResult =

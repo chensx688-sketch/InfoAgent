@@ -38,8 +38,8 @@ object TimeFormat {
         }
     }
 
-    fun clock(ts: Long): String =
-        if (ts <= 0) "" else Instant.ofEpochMilli(ts).atZone(ZoneId.systemDefault()).format(hm)
+    fun clock(ts: Long, zone: ZoneId = ZoneId.systemDefault()): String =
+        if (ts <= 0) "" else Instant.ofEpochMilli(ts).atZone(zone).format(hm)
 
     fun todayString(): String = DayBoundary.today()
 }
