@@ -68,6 +68,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         com.infoagent.ui.theme.ThemeMode.init(this)
+        com.infoagent.ui.theme.DockFrostPreference.init(this)
         val initialDark = when (com.infoagent.ui.theme.ThemeMode.mode.value) {
             com.infoagent.ui.theme.ThemeMode.LIGHT -> false
             com.infoagent.ui.theme.ThemeMode.DARK -> true

@@ -29,6 +29,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.infoagent.BuildConfig
@@ -38,7 +39,9 @@ import com.infoagent.data.db.StoredContentClear
 import kotlinx.coroutines.CancellationException
 import com.infoagent.data.settings.CloudSettings
 import com.infoagent.remind.BriefingPrefs
+import com.infoagent.ui.theme.DockFrostPreference
 import com.infoagent.ui.theme.ThemeMode
+import com.infoagent.ui.design.LiquidSwitch
 import com.infoagent.ui.design.WorkspaceRow
 import com.infoagent.ui.design.WorkspaceSectionHeading
 import com.infoagent.ui.design.WorkspaceToolbarAction
@@ -64,6 +67,7 @@ fun SettingsHomeScreen(
     val loading by vm.loading.collectAsState()
     val cloud = remember { CloudSettings(context) }
     val themeMode by ThemeMode.mode.collectAsState()
+    val dockFrostEnabled by DockFrostPreference.enabled.collectAsState()
     var confirmClear by remember { mutableStateOf(false) }
     var themePicker by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
@@ -88,7 +92,7 @@ fun SettingsHomeScreen(
         com.infoagent.ui.design.WorkspaceBackHeader("设置", onBack,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
     LazyColumn(
-        modifier = Modifier.weight(1f),
+        modifier = Modifier.weight(1f).testTag("settings-home-list"),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 24.dp),
     ) {
         if (loading) {
@@ -137,6 +141,17 @@ fun SettingsHomeScreen(
                     },
                     onClick = { themePicker = true },
                 )
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("底栏磨砂", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                    LiquidSwitch(
+                        checked = dockFrostEnabled,
+                        label = "底栏磨砂",
+                        onCheckedChange = { DockFrostPreference.set(context, it) },
+                    )
+                }
             }
             item {
                 GroupHeader("本机数据")

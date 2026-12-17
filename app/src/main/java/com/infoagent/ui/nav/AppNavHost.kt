@@ -59,6 +59,10 @@ import com.infoagent.ui.agent.SettingsScreen
 import com.infoagent.ui.agent.SettingsViewModel
 import com.infoagent.ui.design.DockBackdrop
 import com.infoagent.ui.design.DockItem
+import com.infoagent.ui.design.DockFrostMode
+import com.infoagent.ui.design.LocalDockFrostMode
+import com.infoagent.ui.theme.DockFrostPreference
+import androidx.compose.runtime.collectAsState
 import com.infoagent.ui.design.FloatingGlassDock
 import com.infoagent.ui.design.FrostedBackground
 import com.infoagent.ui.design.LiquidIconButton
@@ -103,10 +107,14 @@ fun AppNavHost(startRoute: String = "today", deepLink: DeepLink? = null, request
     var selected by rememberSaveable { mutableIntStateOf(workspaceTabIndex(startRoute) ?: 0) }
     var preview by remember { mutableStateOf<Float?>(null) }
     val messageTools = rememberSaveable { mutableStateOf(false) }
-    val layer = rememberGraphicsLayer()
-    val backdrop = remember(layer) { DockBackdrop(layer) }.takeIf {
-        android.os.Build.VERSION.SDK_INT >= 31 && !isSettings
-    }
+    val frostEnabled by DockFrostPreference.enabled.collectAsState()
+    val dockFrost = if (frostEnabled) DockFrostMode.Local else DockFrostMode.Existing
+    val backdrop = if (dockFrost == DockFrostMode.Existing) {
+        val layer = rememberGraphicsLayer()
+        remember(layer) { DockBackdrop(layer) }.takeIf {
+            android.os.Build.VERSION.SDK_INT >= 31 && !isSettings
+        }
+    } else null // Both local variants keep the full page out of dock rendering.
     fun chooseRoot(index: Int) {
         selected = index
         if (!rootVisible) nav.popBackStack(WORKSPACE, inclusive = false)
@@ -187,19 +195,21 @@ fun AppNavHost(startRoute: String = "today", deepLink: DeepLink? = null, request
         bottomBar = {
             if (!isSettings) {
                 val activeTab = if (deepBrief || route == "brief/search") 2 else selected
-                FloatingGlassDock(
-                    items = tabs,
-                    currentRoute = tabs[activeTab].route,
-                    backdrop = backdrop,
-                    onSelect = { choice -> workspaceTabIndex(choice.route)?.let(::chooseRoot) },
-                    onTabPreview = { event -> if (rootVisible) preview = event?.lensPosition },
-                )
+                CompositionLocalProvider(LocalDockFrostMode provides dockFrost) {
+                    FloatingGlassDock(
+                        items = tabs,
+                        currentRoute = tabs[activeTab].route,
+                        backdrop = backdrop,
+                        onSelect = { choice -> workspaceTabIndex(choice.route)?.let(::chooseRoot) },
+                        onTabPreview = { event -> if (rootVisible) preview = event?.lensPosition },
+                    )
+                }
             }
         },
     ) { padding ->
         val bottom = padding.calculateBottomPadding()
-        // Sample the actual scene, not only the NavHost. The full-screen ambient background
-        // belongs in the same registered display list as cards, text and page transitions.
+        // Only the legacy refraction path records the scene. The local frost variants
+        // draw their own rail and keep the page, including scrolling text, out of that layer.
         Box(Modifier.fillMaxSize().recordBackdrop(if (isSettings) null else backdrop)) {
             FrostedBackground {
                 CompositionLocalProvider(LocalDockInset provides if (isSettings) 0.dp else bottom) {

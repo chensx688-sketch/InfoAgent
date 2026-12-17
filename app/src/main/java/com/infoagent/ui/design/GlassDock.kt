@@ -113,8 +113,10 @@ internal object DockDarkInk {
 
 // A fixed tab backing during a gesture reads as a second, stationary lens. Keep
 // the rail's existing contrast and use ink contrast at the glyph while moving.
+private const val REST_PRESSURE = 0.025f
+
 internal fun dockLensAtRest(fingerDown: Boolean, pressure: Float, position: Float, selected: Int): Boolean =
-    !fingerDown && pressure <= 0.025f && abs(position - selected) <= 0.01f
+    !fingerDown && pressure <= REST_PRESSURE && abs(position - selected) <= 0.01f
 
 private fun Modifier.darkDockInkBacking() = drawWithCache {
     val radiusX = DockDarkInk.radiusX.toPx().coerceAtMost(size.width / 2)
@@ -151,23 +153,48 @@ fun FloatingGlassDock(
     val previewCallback by rememberUpdatedState(onTabPreview)
     val currentSelection by rememberUpdatedState(selected)
     val reduceMotion = rememberReduceMotion()
+    val frost = resolvedDockFrost(reduceMotion)
+    val usesLocalRail = frost != DockFrostMode.Existing
+    val followsFinger = !reduceMotion || usesLocalRail
+    val allowsBounce = frost == DockFrostMode.Local
+    var acceptedRelease by remember { mutableIntStateOf(0) }
+    val pulse = rememberFrostPulse(allowsBounce, acceptedRelease, touch != null)
+    val bounceAllowed by rememberUpdatedState(allowsBounce)
+    fun select(item: DockItem) {
+        if (bounceAllowed) acceptedRelease++
+        choose(item)
+    }
     val index = touch?.roundToInt() ?: selected
-    val position = rememberDirectDragPosition(
+    val settledPosition = rememberDirectDragPosition(
         committed = selected.toFloat(),
         preview = touch,
         animated = !reduceMotion,
-        settle = spring(dampingRatio = 0.78f, stiffness = 500f),
-    ).coerceIn(0f, items.lastIndex.toFloat())
-    val renderedPosition by rememberUpdatedState(position)
-    val rawPressure by animateFloatAsState(
+        settle = if (usesLocalRail) spring(dampingRatio = 1f, stiffness = 900f)
+            else spring(dampingRatio = 0.78f, stiffness = 500f),
+    )
+    val position = (if (followsFinger) touch ?: settledPosition else settledPosition)
+        .coerceIn(0f, items.lastIndex.toFloat())
+    val renderPositionState = rememberUpdatedState(position)
+    val renderedPosition by renderPositionState
+    val pressureState = animateFloatAsState(
         targetValue = if (touch == null || reduceMotion) 0f else 1f,
-        animationSpec = if (reduceMotion) snap() else spring(dampingRatio = 0.74f, stiffness = 765f),
+        animationSpec = when {
+            reduceMotion || frost == DockFrostMode.Lightweight -> snap()
+            usesLocalRail -> spring(dampingRatio = 1f, stiffness = 1100f)
+            else -> spring(dampingRatio = 0.74f, stiffness = 765f)
+        },
         label = "glassLensPressure",
     )
-    val pressure = rawPressure.coerceIn(0f, 1f)
+    // The local rail already reads press/release in its draw phase. Do not read
+    // the per-frame press value here and recompose the entire hit/label row.
+    // The registered legacy viewport still needs its value for layout.
+    val pressure = if (usesLocalRail) 0f else pressureState.value.coerceIn(0f, 1f)
     val lensAtRest = dockLensAtRest(touch != null, pressure, position, selected)
-    val showRestingInk = dark && !compactSegment && lensAtRest
-    val captionInk = if (dark && !compactSegment && !showRestingInk) {
+    val localPressureAtRest by remember(pressureState) {
+        derivedStateOf { pressureState.value <= REST_PRESSURE }
+    }
+    val showRestingInk = !usesLocalRail && dark && !compactSegment && lensAtRest
+    val captionInk = if (!usesLocalRail && dark && !compactSegment && !showRestingInk) {
         MaterialTheme.typography.labelSmall.copy(shadow = Shadow(
             color = DockDarkInk.backing, offset = Offset.Zero,
             blurRadius = with(LocalDensity.current) { 1.5.dp.toPx() },
@@ -199,7 +226,7 @@ fun FloatingGlassDock(
         BoxWithConstraints(
             Modifier.widthIn(max = 440.dp).fillMaxWidth().height(railHeight)
                 .testTag(railTag)
-                .pointerInput(items, reduceMotion) {
+                .pointerInput(items, reduceMotion, frost) {
                     val inset = 4.dp.toPx()
                     val cancelMargin = 8.dp.toPx()
                     var lastPreview: DockTabPreview? = null
@@ -213,7 +240,7 @@ fun FloatingGlassDock(
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                             val pressedFrom = renderedPosition
-                            if (!reduceMotion) touch = pressedFrom
+                            if (followsFinger) touch = pressedFrom
                             val drag = DockDragSession(
                                 size.width.toFloat(), size.height.toFloat(), inset, items.size, currentSelection,
                                 down.position.x, down.position.y, viewConfiguration.touchSlop, cancelMargin, reduceMotion,
@@ -224,10 +251,10 @@ fun FloatingGlassDock(
                                 if (event.changes.size > 1 || point.isConsumed) break
                                 val frame = drag.update(point.position.x, point.position.y, point.pressed)
                                 if (frame.consume) point.consume()
-                                touch = if (reduceMotion || frame.ended) null else
+                                touch = if (!followsFinger || frame.ended) null else
                                     frame.lens ?: pressedFrom
                                 publish(frame.preview)
-                                frame.commit?.let { choose(items[it]) }
+                                frame.commit?.let { select(items[it]) }
                                 if (frame.ended) break
                             }
                             touch = null
@@ -239,63 +266,76 @@ fun FloatingGlassDock(
                     }
                 },
         ) {
-            val railWidth = maxWidth
-            val segment = ((railWidth - 8.dp) / items.size).coerceAtLeast(1.dp)
-            // Grow the pixel viewport rather than scaling an already sampled bitmap.
-            // This keeps each underlying pixel registered throughout touch, expansion and release.
-            val shellWidth = railWidth * (1f + 0.04f * pressure)
-            val shellHeight = railHeight * (1f + 0.08f * pressure)
-            val lensWidth = segment * (1f + 0.36f * pressure)
-            val lensHeight = (railHeight - 8.dp) * (1f + 0.34f * pressure)
-            val shellPull = 4.dp * (position - items.lastIndex * 0.5f) * pressure
-            val lensLeft = 4.dp + segment * position - (lensWidth - segment) * 0.5f
-            Box(
-                Modifier.align(Alignment.Center)
-                    .offset { IntOffset(shellPull.roundToPx(), 0) }
-                    .requiredSize(shellWidth, shellHeight)
-                    .shadow(if (dark) 3.dp else 6.dp, Radius.pill, ambientColor = Color.Black.copy(alpha = 0.09f),
-                        spotColor = Color.Black.copy(alpha = 0.13f))
-                    .clip(Radius.pill)
-                    .background(themeBase.copy(alpha = if (optics == DockOptics.Translucent) (if (compactSegment) 0.38f else 0.84f) else if (dark) 0.10f else 0.12f))
-                    .background(clearShell)
-                    .border(0.65.dp, shellRim, Radius.pill)
-                    .testTag("$railTag-rail"),
-            )
-            Box(
-                Modifier.align(Alignment.CenterStart)
-                    .offset { IntOffset(lensLeft.roundToPx(), 0) }
-                    .requiredSize(lensWidth, lensHeight)
-                    .clip(Radius.pill)
-                    .testTag("$railTag-lens"),
-            ) {
-                // At rest there is no sampled overlay: the original background stays visibly sharp.
-                // Only this moving viewport is refracted; the rail and labels are separate.
-                if (pressure > 0.025f && backdrop != null && optics != DockOptics.Translucent) {
-                    RegisteredLens(Modifier.matchParentSize(), backdrop, pressure, dark, optics)
+            if (usesLocalRail) {
+                LocalFrostRail(
+                    dark = dark, compact = compactSegment, mode = frost, count = items.size,
+                    position = renderPositionState, press = pressureState, release = pulse,
+                    modifier = Modifier.matchParentSize().testTag("$railTag-frost-rail"),
+                )
+            } else {
+                val railWidth = maxWidth
+                val segment = ((railWidth - 8.dp) / items.size).coerceAtLeast(1.dp)
+                // Grow the pixel viewport rather than scaling an already sampled bitmap.
+                // This keeps each underlying pixel registered throughout touch, expansion and release.
+                val shellWidth = railWidth * (1f + 0.04f * pressure)
+                val shellHeight = railHeight * (1f + 0.08f * pressure)
+                val lensWidth = segment * (1f + 0.36f * pressure)
+                val lensHeight = (railHeight - 8.dp) * (1f + 0.34f * pressure)
+                val shellPull = 4.dp * (position - items.lastIndex * 0.5f) * pressure
+                val lensLeft = 4.dp + segment * position - (lensWidth - segment) * 0.5f
+                Box(
+                    Modifier.align(Alignment.Center)
+                        .offset { IntOffset(shellPull.roundToPx(), 0) }
+                        .requiredSize(shellWidth, shellHeight)
+                        .shadow(if (dark) 3.dp else 6.dp, Radius.pill, ambientColor = Color.Black.copy(alpha = 0.09f),
+                            spotColor = Color.Black.copy(alpha = 0.13f))
+                        .clip(Radius.pill)
+                        .background(themeBase.copy(alpha = if (optics == DockOptics.Translucent) (if (compactSegment) 0.38f else 0.84f) else if (dark) 0.10f else 0.12f))
+                        .background(clearShell)
+                        .border(0.65.dp, shellRim, Radius.pill)
+                        .testTag("$railTag-rail"),
+                )
+                Box(
+                    Modifier.align(Alignment.CenterStart)
+                        .offset { IntOffset(lensLeft.roundToPx(), 0) }
+                        .requiredSize(lensWidth, lensHeight)
+                        .clip(Radius.pill)
+                        .testTag("$railTag-lens"),
+                ) {
+                    // At rest there is no sampled overlay: the original background stays visibly sharp.
+                    // Only this moving viewport is refracted; the rail and labels are separate.
+                    if (pressure > 0.025f && backdrop != null && optics != DockOptics.Translucent) {
+                        RegisteredLens(Modifier.matchParentSize(), backdrop, pressure, dark, optics)
+                    }
+                    val fill = if (dark) Color.White.copy(alpha = 0.065f - 0.050f * pressure)
+                    else Color(0xFF171717).copy(alpha = 0.047f - 0.035f * pressure)
+                    // Separate the near-transparent face from a tight top glint and lower rim.
+                    // In dark mode the shoulder is neutral; increasing pressure must not wash it white.
+                    val glint = Brush.verticalGradient(
+                        0f to Color.White.copy(alpha = if (dark) 0.06f + 0.035f * pressure else 0.11f + 0.07f * pressure),
+                        0.085f to Color.Transparent,
+                        1f to Color.Transparent,
+                    )
+                    val rim = Brush.verticalGradient(
+                        0f to Color.White.copy(alpha = if (dark) 0.31f + 0.23f * pressure else 0.82f + 0.06f * pressure),
+                        0.38f to if (dark) Color.White.copy(alpha = 0.13f + 0.06f * pressure) else Color.Black.copy(alpha = 0.11f + 0.09f * pressure),
+                        0.78f to if (dark) Color.White.copy(alpha = 0.16f + 0.06f * pressure) else Color.Black.copy(alpha = 0.14f + 0.12f * pressure),
+                        1f to if (dark) Color.White.copy(alpha = 0.23f + 0.08f * pressure) else Color.Black.copy(alpha = 0.18f + 0.17f * pressure),
+                    )
+                    Box(Modifier.matchParentSize().background(fill).background(glint)
+                        .border(0.7.dp + 0.21.dp * pressure, rim, Radius.pill))
                 }
-                val fill = if (dark) Color.White.copy(alpha = 0.065f - 0.050f * pressure)
-                else Color(0xFF171717).copy(alpha = 0.047f - 0.035f * pressure)
-                // Separate the near-transparent face from a tight top glint and lower rim.
-                // In dark mode the shoulder is neutral; increasing pressure must not wash it white.
-                val glint = Brush.verticalGradient(
-                    0f to Color.White.copy(alpha = if (dark) 0.06f + 0.035f * pressure else 0.11f + 0.07f * pressure),
-                    0.085f to Color.Transparent,
-                    1f to Color.Transparent,
-                )
-                val rim = Brush.verticalGradient(
-                    0f to Color.White.copy(alpha = if (dark) 0.31f + 0.23f * pressure else 0.82f + 0.06f * pressure),
-                    0.38f to if (dark) Color.White.copy(alpha = 0.13f + 0.06f * pressure) else Color.Black.copy(alpha = 0.11f + 0.09f * pressure),
-                    0.78f to if (dark) Color.White.copy(alpha = 0.16f + 0.06f * pressure) else Color.Black.copy(alpha = 0.14f + 0.12f * pressure),
-                    1f to if (dark) Color.White.copy(alpha = 0.23f + 0.08f * pressure) else Color.Black.copy(alpha = 0.18f + 0.17f * pressure),
-                )
-                Box(Modifier.matchParentSize().background(fill).background(glint)
-                    .border(0.7.dp + 0.21.dp * pressure, rim, Radius.pill))
             }
             Row(Modifier.fillMaxSize().padding(4.dp).selectableGroup()) {
                 items.forEachIndexed { i, item ->
                     val active = index == i
                     val tint by animateColorAsState(
                         when {
+                            usesLocalRail -> if (dark) {
+                                if (active) Color(0xFFF4E3D3) else Color(0xFFE5DED7)
+                            } else {
+                                if (active) Color(0xFF64412B) else Color(0xFF51483F)
+                            }
                             dark && !compactSegment -> if (active) DockDarkInk.selected else DockDarkInk.resting
                             active -> colors.primary
                             else -> colors.onSurface.copy(alpha = if (dark) 0.73f else 0.65f)
@@ -315,9 +355,10 @@ fun FloatingGlassDock(
                         // The lens is the press indication. A second Material ripple lingers
                         // at the down location while the lens follows the pointer.
                         .selectable(i == selected, interactionSource = tabInteraction, indication = null,
-                            role = Role.Tab, onClick = { choose(item) })
-                        .then(if (keyboardFocus && lensAtRest) Modifier.border(1.dp, colors.primary, Radius.pill)
-                            else Modifier)
+                            role = Role.Tab, onClick = { select(item) })
+                        .then(if (keyboardFocus && lensAtRest && (!usesLocalRail || localPressureAtRest)) {
+                            Modifier.border(1.dp, colors.primary, Radius.pill)
+                        } else Modifier)
                     if (compactSegment) {
                         Row(tab, horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
                             verticalAlignment = Alignment.CenterVertically) {
