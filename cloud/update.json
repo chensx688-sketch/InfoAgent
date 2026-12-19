@@ -1,15 +1,15 @@
 {
-  "versionCode": 64,
-  "versionName": "1.10.13",
-  "apkUrl": "https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.13/app-release.apk",
+  "versionCode": 65,
+  "versionName": "1.10.14",
+  "apkUrl": "https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.14/app-release.apk",
   "apkUrls": [
-    "https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.13/app-release.apk",
-    "https://ghfast.top/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.13/app-release.apk",
-    "https://gh-proxy.com/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.13/app-release.apk",
-    "https://ghproxy.net/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.13/app-release.apk"
+    "https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.14/app-release.apk",
+    "https://ghfast.top/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.14/app-release.apk",
+    "https://gh-proxy.com/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.14/app-release.apk",
+    "https://ghproxy.net/https://github.com/chensx688-sketch/InfoAgent/releases/download/v1.10.14/app-release.apk"
   ],
-  "sha256": "dd7c6585918d0eea6ef9c8c9044cf68c29833ef8745d15b0635a7d1ee3810901",
-  "notes": "底栏新增暖中性局部磨砂与一次轻回弹。「设置 → 外观 → 底栏磨砂」可关闭，恢复原底栏；系统减少动画时采用没有回弹的轻量效果。此版本没有调整纵向滚动性能，也未加入小米超级岛或 ColorOS 专属实况。",
+  "sha256": "9671454dfd2b72a8e8f0ebd2da48f984f85712a56f39c32310ef45d3ceabcf26",
+  "notes": "待办提醒可直接打开对应任务；改善后台通知监听恢复及定时简报状态显示。小米超级岛和 ColorOS 系统岛尚未通过正式真机验收。",
   "minSdk": 26,
   "keyChange": false
 }
