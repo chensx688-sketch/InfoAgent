@@ -85,7 +85,7 @@ interface ScheduleDao {
     )
     suspend fun stillOwnsReminderClaim(id: Long, claimedAt: Long): Boolean
 
-    @Query("UPDATE reminder SET fired = 0, fired_at = NULL WHERE id = :id AND fired_at = :now")
+    @Query("UPDATE reminder SET fired = 0, fired_at = NULL, tap_token = NULL WHERE id = :id AND fired_at = :now")
     suspend fun releaseReminder(id: Long, now: Long)
 
     @Query("DELETE FROM reminder WHERE id = :id")
@@ -93,6 +93,31 @@ interface ScheduleDao {
 
     @Query("SELECT * FROM reminder WHERE id = :id LIMIT 1")
     suspend fun reminder(id: Long): ReminderEntity?
+
+    /** Must share the transaction that removes or rolls over the memo. Platform cleanup can follow. */
+    @Query("UPDATE reminder SET fired = $RETIRED_TRACKED_REMINDER, fired_at = NULL, tap_token = NULL " +
+        "WHERE memo_id = :memoId AND kind = 'MEMO_TRACKED'")
+    suspend fun retireTrackedOccurrence(memoId: Long)
+
+    @Query("UPDATE reminder SET tap_token = :token, title = (SELECT m.text FROM memo_item m WHERE m.id = reminder.memo_id) " +
+        "WHERE id = :id AND fired = 1 AND fired_at = :claim AND kind = 'MEMO_TRACKED'")
+    suspend fun bindTrackedTap(id: Long, claim: Long, token: String): Int
+
+    @Query(TRACKED_MEMO_SQL + TRACKED_TAP_FILTER)
+    fun observeTrackedTap(id: Long, token: String, epoch: Long, revision: Long): kotlinx.coroutines.flow.Flow<MemoAttentionRow?>
+
+    @Query(TRACKED_MEMO_SQL + TRACKED_TAP_FILTER)
+    suspend fun trackedTap(id: Long, token: String, epoch: Long, revision: Long): MemoAttentionRow?
+
+    @Query(TRACKED_MEMO_SQL + " ORDER BY r.fire_at ASC")
+    fun observeTrackedMemoAttention(): kotlinx.coroutines.flow.Flow<List<MemoAttentionRow>>
+
+    @Query(TRACKED_MEMO_SQL + " AND r.id = :reminderId LIMIT 1")
+    suspend fun trackedMemoAttention(reminderId: Long): MemoAttentionRow?
+
+    @Query("SELECT n.id FROM reminder r JOIN notification_id_map n ON n.entity_key = 'reminder:' || r.id " +
+        "WHERE r.kind = 'MEMO_TRACKED'")
+    suspend fun trackedReminderNotificationIds(): List<Long>
 
     // ---- agent_lock（§10.4：执行中每 2 分钟续租；看门狗只清租约过期且心跳停的）----
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -130,3 +155,15 @@ interface ScheduleDao {
     @Query("SELECT IFNULL(MAX(id), 0) FROM notification_id_map")
     suspend fun maxNotificationId(): Long
 }
+
+private const val TRACKED_MEMO_SQL =
+    "SELECT r.id AS reminderId, m.id AS memoId, m.text AS title, m.created_at AS createdAt, m.updated_at AS updatedAt, " +
+        "r.fire_at AS fireAt, r.fired_at AS claimedAt, COALESCE((SELECT generation FROM stored_content_epoch WHERE id=1),0) AS epoch " +
+        "FROM reminder r INNER JOIN memo_item m ON m.id = r.memo_id " +
+        "WHERE r.kind = 'MEMO_TRACKED' AND r.fired <> $RETIRED_TRACKED_REMINDER AND m.done = 0 AND m.origin = 'MANUAL' AND m.ai_origin_proof = 1 " +
+        "AND m.reminder_lead_minutes = 0 AND m.assigned_time = r.fire_at"
+
+private const val TRACKED_TAP_FILTER =
+    " AND r.id = :id AND r.tap_token = :token AND r.fired = 1 AND r.fired_at >= r.fire_at " +
+        "AND r.title = m.text AND m.updated_at = :revision " +
+        "AND COALESCE((SELECT generation FROM stored_content_epoch WHERE id=1),0) = :epoch LIMIT 1"

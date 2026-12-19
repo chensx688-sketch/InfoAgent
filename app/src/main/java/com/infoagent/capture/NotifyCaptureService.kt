@@ -4,7 +4,6 @@ import androidx.room.withTransaction
 import com.infoagent.data.db.ContentDispatchBoundary
 import android.app.Notification
 import android.app.Person
-import android.content.ComponentName
 import android.content.Context
 import android.os.Build
 import android.os.Bundle
@@ -34,10 +33,7 @@ class NotifyCaptureService : NotificationListenerService() {
         const val KEY_LAST_INGEST_AT = "last_ingest_at"
         const val KEY_LAST_OUTCOME = "last_outcome"
 
-        /** 当前进程里服务是否真的被系统绑上（重装/冻结后可能只是"授权还在"但没绑定） */
-        @Volatile
-        var isConnected: Boolean = false
-            private set
+        val isConnected: Boolean get() = CaptureRecovery.isConnected
 
         fun state(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         internal fun clearStoredSummary(context: Context) {
@@ -45,18 +41,12 @@ class NotifyCaptureService : NotificationListenerService() {
                 .remove(CaptureDiagnostics.LAST_FAILURE_AT).apply()
         }
 
-        /** 请求系统重新绑定（Android 8.1+）；失败返回 false */
-        fun requestRebind(context: Context): Boolean {
-            return runCatching {
-                requestRebind(ComponentName(context, NotifyCaptureService::class.java))
-                true
-            }.getOrElse {
-                Log.w(TAG, "requestRebind failed", it)
-                false
-            }
-        }
+        /** Explicit UI request; acceptance is known only when the system calls back. */
+        fun requestRebind(context: Context) = CaptureRecovery.requestManually(context)
     }
 
+    private val owner = CaptureRecovery.nextOwner()
+    @Volatile private var destroyed = false
     private val scope = CoroutineScope(
         SupervisorJob() + Dispatchers.IO +
             kotlinx.coroutines.CoroutineExceptionHandler { _, e -> Log.e(TAG, "capture coroutine failed", e) },
@@ -64,21 +54,26 @@ class NotifyCaptureService : NotificationListenerService() {
 
     override fun onListenerConnected() {
         super.onListenerConnected()
-        Log.i(TAG, "listener connected")
-        isConnected = true
-        state(this).edit().putLong(KEY_CONNECTED_AT, System.currentTimeMillis()).apply()
+        if (!destroyed && CaptureRecovery.onConnected(this, owner)) {
+            state(this).edit().putLong(KEY_CONNECTED_AT, System.currentTimeMillis()).apply()
+        }
     }
 
     override fun onListenerDisconnected() {
         super.onListenerDisconnected()
-        Log.w(TAG, "listener disconnected → schedule rebind")
-        isConnected = false
-        state(this).edit().putLong(KEY_CONNECTED_AT, 0L).apply()
-        runCatching { CaptureWatchdogWorker.scheduleNow(applicationContext) }
+        if (CaptureRecovery.onDisconnected(this, owner)) state(this).edit().putLong(KEY_CONNECTED_AT, 0L).apply()
+    }
+
+    override fun onDestroy() {
+        destroyed = true
+        if (CaptureRecovery.onDestroyed(this, owner)) state(this).edit().putLong(KEY_CONNECTED_AT, 0L).apply()
+        // System may destroy the connection while an already accepted receipt waits for
+        // the Room dispatch gate. Its existing data-generation fence still owns the write.
+        super.onDestroy()
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
-        if (!NotificationParser.isSupported(sbn.packageName)) return
+        if (destroyed || !NotificationParser.isSupported(sbn.packageName)) return
         val receipt = ContentDispatchBoundary.receipt()
         try {
             handlePosted(sbn, receipt)

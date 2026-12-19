@@ -19,9 +19,11 @@ internal object StoredContentClear {
     suspend fun run(
         db: InfoAgentDatabase,
         clock: () -> Long = System::currentTimeMillis,
+        clearTrackedNotifications: (List<Int>) -> Unit = {},
         clearCaptureSummary: () -> Unit = {},
     ) = ContentDispatchBoundary.reset {
-        db.withTransaction {
+        val previouslyTracked = db.withTransaction {
+            val tracked = db.scheduleDao().trackedReminderNotificationIds().map(Long::toInt)
             val sql = db.openHelper.writableDatabase
             val next = Math.addExact(StoredContentEpoch.current(db), 1L)
             sql.execSQL("INSERT OR IGNORE INTO stored_content_epoch (id, generation) VALUES (1, 0)")
@@ -36,7 +38,10 @@ internal object StoredContentClear {
                 "NOT EXISTS(SELECT 1 FROM ai_conversation_rule WHERE ai_conversation_rule.peer_id = conversation.peer_id)")
             sql.execSQL("UPDATE conversation SET last_ts=NULL WHERE last_ts IS NOT NULL")
             sql.execSQL("DELETE FROM ${MessageFtsStore.TABLE}")
+            tracked
         }
+        // Under the same dispatch fence: cancel only the app's previous owned notification IDs.
+        runCatching { clearTrackedNotifications(previouslyTracked) }
         // Diagnostics are advisory; neither their failure nor cancellation can undo the commit.
         runCatching(clearCaptureSummary)
         Unit

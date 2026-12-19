@@ -18,6 +18,7 @@ import com.infoagent.data.util.DayBoundary
 import kotlinx.coroutines.flow.first
 import org.junit.Assert.assertNull
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -37,6 +38,43 @@ class SystemNotificationCaptureTest {
         val app = ApplicationProvider.getApplicationContext<Application>()
         InfoAgentDatabase.resetSingletonForTest()
         app.deleteDatabase("info_agent.db")
+    }
+
+    @Test fun acceptedFrameworkNotificationStillCommitsAfterListenerInstanceIsDestroyed() = runBlocking<Unit> {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val db = InfoAgentDatabase.get(app)
+        assertEquals(0L, db.messageDao().countAll())
+        val controller = Robolectric.buildService(NotifyCaptureService::class.java).create()
+        val service = controller.get()
+        val entered = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val gate = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            com.infoagent.data.db.ContentDispatchBoundary.dispatch {
+                entered.complete(Unit)
+                release.await()
+            }
+        }
+        val wall = System.currentTimeMillis()
+        val sender = Person.Builder().setName("合成发件人").setKey("synthetic-sender").build()
+        val receiver = Person.Builder().setName("测试收件人").build()
+        val n = Notification.Builder(app, "synthetic").setSmallIcon(android.R.drawable.ic_dialog_email)
+            .setStyle(Notification.MessagingStyle(receiver).setConversationTitle("合成接收")
+                .setGroupConversation(false).addMessage("停连前已收到的合成内容", wall, sender)).build()
+        try {
+            kotlinx.coroutines.withTimeout(5_000L) { entered.await() }
+            service.onNotificationPosted(StatusBarNotification(
+                NotificationParser.WECHAT, NotificationParser.WECHAT, 1, "synthetic-before-destroy", 10000, 1, 0,
+                n, UserHandle.getUserHandleForUid(10000), wall,
+            ))
+            controller.destroy()
+        } finally {
+            release.complete(Unit)
+            gate.join()
+        }
+        kotlinx.coroutines.withTimeout(8_000L) {
+            while (db.messageDao().countAll() == 0L) kotlinx.coroutines.delay(15L)
+        }
+        assertEquals("停连前已收到的合成内容", db.messageDao().messagesAfterId(0L, 2).single().content)
     }
 
     @Test fun frameworkNotificationRoutesIntoRoomWithExactSenderTimesAndMuteDedup() {

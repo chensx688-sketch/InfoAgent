@@ -43,9 +43,10 @@ internal class ModelWireGuard(
 }
 
 /** A later compatibility rejection can settle only the specific observed attempt. */
-internal class WireBodyDelivery {
+internal class WireBodyDelivery(private val firstBody: (() -> Unit)? = null) {
     private val opaque = AtomicBoolean()
     private val unsettled = AtomicInteger()
+    private val firstObserved = AtomicBoolean()
 
     fun entering(client: AgentClient) {
         if (!observesRealBody(client)) opaque.set(true)
@@ -64,6 +65,15 @@ internal class WireBodyDelivery {
             if (!started && !rejected) {
                 started = true
                 unsettled.incrementAndGet()
+                if (firstBody != null && firstObserved.compareAndSet(false, true)) {
+                    try {
+                        firstBody.invoke()
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        // Optional presentation must not prevent the actual transmission.
+                    }
+                }
             }
         }
 

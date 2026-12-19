@@ -61,6 +61,8 @@ fun TodayScreen(
     SideEffect { onOwnHeader(source != null) }
     val openMemo = onOpenMemo ?: { _: Long -> onMemos() }
     val state by vm.state.collectAsState()
+    val pendingReminders by vm.pendingReminders.collectAsState()
+    var showPending by rememberSaveable { mutableStateOf(true) }
     val current = state ?: return Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         CircularProgressIndicator()
     }
@@ -121,9 +123,10 @@ fun TodayScreen(
     }
     val day = Instant.ofEpochMilli(current.now).atZone(ZoneId.systemDefault())
     val stamp = day.format(DateTimeFormatter.ofPattern("M月d日  EEEE", Locale.CHINA))
-    val tasks = current.items.filterIsInstance<AgendaItem.Task>()
+    val shownPending = if (showPending) pendingReminders.mapTo(hashSetOf()) { it.memoId } else emptySet()
+    val tasks = current.items.filterIsInstance<AgendaItem.Task>().filterNot { it.memo.id in shownPending }
     val shelf = todayMemoShelf(tasks, current.freshAiMemos, current.now)
-    val displayedMemoIds = shelf.mapTo(hashSetOf()) { it.memo.id }
+    val displayedMemoIds = shelf.mapTo(shownPending.toMutableSet()) { it.memo.id }
     val representedSources = shelf.mapNotNullTo(hashSetOf()) { it.memo.sourceMsgId }
     val sections = remember(current.items, displayedMemoIds, representedSources) {
         splitTodayAgenda(current.items.filterNot {
@@ -161,6 +164,29 @@ fun TodayScreen(
         ) {
             item("today-memos-shelf") {
                 TodayMemoShelfHeader(stamp, onMemos, onAdd = { adding = true })
+            }
+            if (pendingReminders.isNotEmpty()) {
+                item("today-due-reminders-heading") {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("待处理提醒", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                        LiquidTextButton(onClick = { showPending = !showPending }) {
+                            Text(if (showPending) "收起提醒" else "展开提醒")
+                        }
+                    }
+                }
+                if (showPending) items(pendingReminders, key = { "pending:${it.epoch}:${it.reminderId}" }) { row ->
+                    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(row.title, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        LiquidTextButton(onClick = {
+                            scope.launch {
+                                val saved = try { vm.finishPending(row) }
+                                catch (e: CancellationException) { throw e }
+                                catch (_: Exception) { false }
+                                if (!saved) snackbar.showSnackbar("这条待办已变化，请核对现在的提醒")
+                            }
+                        }) { Text("完成这条") }
+                    }
+                }
             }
             fun androidx.compose.foundation.lazy.LazyListScope.agendaRows(entries: List<AgendaItem>, hero: Boolean) {
                 items(entries, key = { it.key }) { item ->

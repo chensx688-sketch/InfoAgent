@@ -24,7 +24,7 @@ class InfoAgentApp : Application() {
         runCatching { MemoNotifierHolder.current = RemindMemoNotifier(this) }
         runCatching { ArchiveWorker.schedule(this) }          // 每日 00:05 归档
         runCatching { BriefingScheduler.scheduleAll(this) }   // 10:00 / 13:30 / 22:00
-        runCatching { com.infoagent.capture.CaptureWatchdogWorker.schedulePeriodic(this) } // 监听自愈
+        com.infoagent.capture.CaptureRecovery.retireLegacy(this)
         runCatching { com.infoagent.agent.MemoryWorker.schedule(this) } // 每晚 23:30 记忆提炼
         runCatching { com.infoagent.cloud.CloudWorker.schedule(this) } // 每日更新检查/状态上报（默认关闭）
         appScope.launch {
@@ -34,12 +34,7 @@ class InfoAgentApp : Application() {
                 }
             }
         }
-        // 覆盖安装/强制停止后，系统可能保留授权但不重新绑定监听服务 → 启动时自愈一次
-        runCatching {
-            if (!com.infoagent.capture.NotifyCaptureService.isConnected) {
-                com.infoagent.capture.NotifyCaptureService.requestRebind(this)
-            }
-        }
+        com.infoagent.capture.CaptureRecovery.wake(this)
     }
 }
 

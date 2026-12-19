@@ -6,6 +6,7 @@ import com.infoagent.agent.model.AutoMemoItem
 import com.infoagent.data.db.AgentTraceEntity
 import com.infoagent.data.db.AutoMemoJobEntity
 import com.infoagent.data.db.ConversationEntity
+import com.infoagent.data.db.ContentDispatchBoundary
 import com.infoagent.capture.Attention
 import com.infoagent.capture.NotificationRelevance
 import com.infoagent.data.db.AiConversationPrivacy
@@ -14,6 +15,7 @@ import com.infoagent.data.db.StoredContentEpoch
 import com.infoagent.data.db.MemoItemEntity
 import com.infoagent.data.db.MemoSourceEntity
 import com.infoagent.data.db.WechatMessageEntity
+import com.infoagent.data.repo.ExactAutoMemoReview
 import com.infoagent.data.util.AgentLockGuard
 import com.infoagent.data.util.DayBoundary
 import com.infoagent.data.util.DedupKeys
@@ -41,6 +43,7 @@ class AutoMemoPipeline(
     private val clock: () -> Long = System::currentTimeMillis,
     private val dateProvider: () -> String = { DayBoundary.today() },
     private val isPaused: () -> Boolean = { false },
+    private val reviewNotifier: () -> MemoNotifier? = { MemoNotifierHolder.current },
 ) {
 
     sealed interface Outcome {
@@ -318,27 +321,48 @@ class AutoMemoPipeline(
                 authorityLost()?.let { stopForAuthority(it, alreadyAccounted = true) } ?: fail(parsed.reason, "parse")
             }
             is SafeParser.Result.Ok -> {
-                val created = StoredContentEpoch.write(db) {
+                val receipt = ExactAutoMemoReview(db)
+                val notifier = reviewNotifier()
+                val committed = StoredContentEpoch.write(db) {
                     authorityLost()?.let { reason ->
                         stopForAuthority(reason, alreadyAccounted = true)
                         return@write null
                     }
                     val inserted = insertItems(parsed.value, messages, zone)
-                    db.agentDao().updateJob(
-                        jobId,
-                        "DONE",
-                        JSONObject()
-                            .put("count", inserted.ids.size)
-                            .put("dropped", inserted.dropped)
-                            .put("maxMsgId", batchMaxId)
-                            .put("attempts", attemptNow)
-                            .toString(),
-                        clock(),
-                    )
+                    val summary = JSONObject().put("count", inserted.ids.size)
+                        .put("dropped", inserted.dropped).put("maxMsgId", batchMaxId)
+                        .put("attempts", attemptNow)
+                    val ticket = if (notifier == null || inserted.ids.isEmpty()) null else try {
+                        receipt.prepare(jobId, summary, inserted.ids, StoredContentEpoch.current(db))
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        // Missing optional presentation must not invalidate the committed result.
+                        null
+                    }
+                    db.agentDao().updateJob(jobId, "DONE", summary.toString(), clock())
                     db.agentDao().advanceAutoMemoProgress(batchMaxId)
-                    inserted.ids
+                    inserted.ids to ticket
                 }
-                if (created.isNullOrEmpty()) Outcome.Nothing else Outcome.Created(created.size, created)
+                val created = committed?.first.orEmpty()
+                if (created.isEmpty()) return@withContext Outcome.Nothing
+                val ticket = committed?.second
+                if (ticket != null && notifier != null) try {
+                    val prepared = notifier.prepareReviewCue(ticket)
+                    if (prepared != null) ContentDispatchBoundary.dispatch {
+                        StoredContentEpoch.write(db) {
+                            if (!isPaused() && privacy.snapshot().revision == policy.revision) {
+                                val live = receipt.rowsInTransaction(ticket).size
+                                if (live > 0) prepared.send(live)
+                            }
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // The exact batch is already durable; never re-run it to deliver a cue.
+                }
+                Outcome.Created(created.size, created)
             }
         }
     }

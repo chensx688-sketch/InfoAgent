@@ -63,6 +63,8 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         // A9：回前台通知备忘页重算日期（跨 0 点场景）
         com.infoagent.data.util.DayTicker.bump()
+        com.infoagent.capture.CaptureRecovery.wake(this, visible = true)
+        com.infoagent.remind.ReminderRecoveryWorker.foreground(this)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

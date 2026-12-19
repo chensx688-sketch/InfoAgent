@@ -127,6 +127,7 @@ class RecycleController(private val db: InfoAgentDatabase) {
                 )
             }
             db.ftsStore.writeRow(sqldb, id, entity.content, entity.sender, entity.peerName)
+            com.infoagent.data.repo.ExactAutoMemoReview(db).retireRestored(sourceIds = setOf(id))
             if (entity.recalled == 0L) com.infoagent.data.db.BackupPrivacyRevision.advance(sqldb)
             return RestoreResult.Restored()
         }
@@ -162,6 +163,7 @@ class RecycleController(private val db: InfoAgentDatabase) {
                             revision = saved.getString("revision"), slot = slot, memoId = memoId))
                     }
                 }
+                com.infoagent.data.repo.ExactAutoMemoReview(db).retireRestored(memoIds = setOf(memoId))
                 RestoreResult.Restored(memoId)
             }
             "wechat_message" -> restoreMessage()

@@ -69,7 +69,7 @@ data class CaptureUiState(
     val lastOutcome: String = "",
     val todayCount: Long = 0L,
     val rebinding: Boolean = false,
-    /** 前台保活是否在跑（常驻通知） */
+    /** 用户是否允许自动请求重连；这不是系统权限或连接状态。 */
     val keepAlive: Boolean = false,
     /** 上一次动作的结果，直接给用户看（不美化） */
     val message: String? = null,
@@ -108,93 +108,98 @@ class MessagesViewModel internal constructor(
     private val _capture = kotlinx.coroutines.flow.MutableStateFlow(CaptureUiState())
     val capture: kotlinx.coroutines.flow.StateFlow<CaptureUiState> = _capture
 
+    private sealed interface FeedbackWhile {
+        data object Always : FeedbackWhile
+        data object PermissionMissing : FeedbackWhile
+        data object NotBound : FeedbackWhile
+        data class ThisBinding(val owner: com.infoagent.capture.CaptureBinding.Snapshot) : FeedbackWhile
+    }
+
+    private data class Feedback(val text: String, val validWhile: FeedbackWhile)
+    private var feedback: Feedback? = null
+
+    private fun updateCaptureBinding(ctx: Application) {
+        val granted = NotificationAccess.isGranted(ctx)
+        val binding = com.infoagent.capture.CaptureRecovery.connection.value
+        val actuallyBound = granted && binding.owner != null
+        val currentFeedback = feedback
+        val show = when (val gate = currentFeedback?.validWhile) {
+            null -> false
+            FeedbackWhile.Always -> true
+            FeedbackWhile.PermissionMissing -> !granted
+            FeedbackWhile.NotBound -> granted && !actuallyBound
+            is FeedbackWhile.ThisBinding -> actuallyBound && gate.owner == binding
+        }
+        if (!show) feedback = null
+        _capture.update { it.copy(permission = granted, serviceBound = actuallyBound,
+            message = currentFeedback?.text?.takeIf { show }, checked = true) }
+    }
+
+    private fun captureFeedback(ctx: Application, text: String, validWhile: FeedbackWhile = FeedbackWhile.Always) {
+        feedback = Feedback(text, validWhile)
+        updateCaptureBinding(ctx)
+    }
+
     fun refreshCaptureState() = viewModelScope.launch {
         val ctx = getApplication<Application>()
+        // Reveal live connection state before the optional metrics/Room query. Do not restore
+        // a stale feedback snapshot when the query completes after a disconnect or new owner.
+        updateCaptureBinding(ctx)
         val prefs = com.infoagent.capture.NotifyCaptureService.state(ctx)
         val startOfDay = com.infoagent.data.util.DayBoundary.dayRange(
             com.infoagent.data.util.DayBoundary.today(),
         )[0]
-        val current = _capture.value
-        _capture.value = CaptureUiState(
-            permission = NotificationAccess.isGranted(ctx),
-            serviceBound = com.infoagent.capture.NotifyCaptureService.isConnected,
+        val count = db.messageDao().countSince(startOfDay)
+        _capture.update { it.copy(
             connectedAt = prefs.getLong(com.infoagent.capture.NotifyCaptureService.KEY_CONNECTED_AT, 0L),
             lastIngestAt = prefs.getLong(com.infoagent.capture.NotifyCaptureService.KEY_LAST_INGEST_AT, 0L),
             lastOutcome = prefs.getString(com.infoagent.capture.NotifyCaptureService.KEY_LAST_OUTCOME, "").orEmpty(),
-            todayCount = db.messageDao().countSince(startOfDay),
-            keepAlive = com.infoagent.capture.CaptureKeepAliveService.isRunning(ctx),
-            message = current.message,
-            rebinding = current.rebinding,
-            checked = true,
-        )
+            todayCount = count,
+            keepAlive = com.infoagent.capture.CaptureRecovery.enabled(ctx),
+        ) }
     }
 
-    /**
-     * 一键启动后台采集：真正把监听绑上 + 起前台保活，并把结果如实回报。
-     *
-     * 这是用户真正想要的按钮——不是「请求重绑一下」，而是「点了之后消息真的开始进」。
-     */
     fun startBackgroundCapture() = viewModelScope.launch {
         val ctx = getApplication<Application>()
-        _capture.update { it.copy(rebinding = true, message = null) }
-        val outcome = runCatching {
-            com.infoagent.capture.CaptureBootstrap.ensureConnected(ctx, keepAlive = true)
-        }.getOrElse { com.infoagent.capture.CaptureBootstrap.Outcome.StillDown("启动失败：${it.message?.take(80)}") }
-        val text = when (outcome) {
-            com.infoagent.capture.CaptureBootstrap.Outcome.NeedPermission ->
-                "还没开通知使用权：点「通知使用权设置」把我们勾上，回来再点这个按钮"
-            com.infoagent.capture.CaptureBootstrap.Outcome.AlreadyConnected -> "监听本来就在线，保活已开启"
-            com.infoagent.capture.CaptureBootstrap.Outcome.Connected -> "已连上并开启保活：之后微信/QQ 通知会静默入库"
-            is com.infoagent.capture.CaptureBootstrap.Outcome.StillDown -> outcome.hint
-        }
-        _capture.update { it.copy(rebinding = false, message = text) }
+        val saved = com.infoagent.capture.CaptureRecovery.setEnabled(ctx, true)
+        captureFeedback(ctx, if (saved) "已开启自动重连；实际监听状态以系统连接为准" else "未能保存，请重试")
         refreshCaptureState()
     }
 
-    /** 停止保活（监听本身会继续由系统绑定，只是不再常驻保进程） */
     fun stopBackgroundCapture() = viewModelScope.launch {
         val ctx = getApplication<Application>()
-        com.infoagent.capture.CaptureKeepAliveService.stop(ctx)
-        _capture.update { it.copy(message = "已停止保活：系统仍可能在省电时冻结进程") }
+        val saved = com.infoagent.capture.CaptureRecovery.setEnabled(ctx, false)
+        captureFeedback(ctx, if (saved) "已关闭自动重连，不会替你关闭系统通知使用权" else "未能保存，请重试")
         refreshCaptureState()
     }
 
-    /**
-     * 只靠 App 自己恢复：先 requestRebind，等 1.2s；还没连上再请求一次；最后刷新真实状态。
-     * 不需要 adb，也不需要用户去系统设置里来回切（设置页只是兜底）。
-     */
     fun rebindCapture() = viewModelScope.launch {
+        if (_capture.value.rebinding) return@launch
         val ctx = getApplication<Application>()
-        if (!NotificationAccess.isGranted(ctx)) {
+        feedback = null
+        _capture.update { it.copy(rebinding = true, message = null) }
+        try {
+            val outcome = com.infoagent.capture.CaptureBootstrap.ensureConnected(ctx)
+            val liveIdentity = com.infoagent.capture.CaptureRecovery.connection.value
+            when (outcome) {
+                com.infoagent.capture.CaptureBootstrap.Outcome.NeedPermission ->
+                    captureFeedback(ctx, "请先在系统设置打开通知使用权", FeedbackWhile.PermissionMissing)
+                com.infoagent.capture.CaptureBootstrap.Outcome.AlreadyConnected ->
+                    captureFeedback(ctx, "监听已经连上", FeedbackWhile.ThisBinding(liveIdentity))
+                com.infoagent.capture.CaptureBootstrap.Outcome.Connected ->
+                    captureFeedback(ctx, "监听已连上", FeedbackWhile.ThisBinding(liveIdentity))
+                is com.infoagent.capture.CaptureBootstrap.Outcome.StillDown ->
+                    captureFeedback(ctx, outcome.hint, FeedbackWhile.NotBound)
+            }
+        } finally {
+            _capture.update { it.copy(rebinding = false) }
             refreshCaptureState()
-            return@launch
         }
-        _capture.update { it.copy(rebinding = true) }
-        com.infoagent.capture.NotifyCaptureService.requestRebind(ctx)
-        kotlinx.coroutines.delay(1_200)
-        if (!com.infoagent.capture.NotifyCaptureService.isConnected) {
-            com.infoagent.capture.NotifyCaptureService.requestRebind(ctx)
-            kotlinx.coroutines.delay(1_500)
-        }
-        refreshCaptureState()
-        _capture.update { it.copy(rebinding = false) }
     }
 
-    /** 进消息页时若发现没绑上，自动尝试一次（用户什么都不用点） */
-    fun ensureCaptureBound() = viewModelScope.launch {
-        val ctx = getApplication<Application>()
+    fun ensureCaptureBound() {
+        com.infoagent.capture.CaptureRecovery.wake(getApplication<Application>(), visible = true)
         refreshCaptureState()
-        if (NotificationAccess.isGranted(ctx) && !com.infoagent.capture.NotifyCaptureService.isConnected) {
-            _capture.update { it.copy(rebinding = true) }
-            try {
-                kotlinx.coroutines.delay(400)
-                com.infoagent.capture.NotifyCaptureService.requestRebind(ctx)
-                kotlinx.coroutines.delay(1_500)
-            } finally {
-                _capture.update { it.copy(rebinding = false) }
-                refreshCaptureState()
-            }
-        }
     }
 
     private val _convPoints = kotlinx.coroutines.flow.MutableStateFlow<Map<String, String>>(emptyMap())
@@ -265,6 +270,9 @@ class MessagesViewModel internal constructor(
     val focusPeers: kotlinx.coroutines.flow.StateFlow<Set<String>> = _focusPeers
 
     init {
+        viewModelScope.launch {
+            com.infoagent.capture.CaptureRecovery.connection.collect { refreshCaptureState() }
+        }
         viewModelScope.launch {
             _focusPeers.value = runCatching { db.messageDao().focusPeers().toSet() }.getOrDefault(emptySet())
         }

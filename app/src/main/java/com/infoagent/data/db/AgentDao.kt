@@ -39,6 +39,20 @@ interface AgentDao {
     @Query("SELECT * FROM auto_memo_job WHERE id = :id LIMIT 1")
     suspend fun jobById(id: Long): AutoMemoJobEntity?
 
+    @Query("SELECT MAX(id) FROM auto_memo_job")
+    suspend fun latestAutoMemoReviewJobId(): Long?
+
+    @Query("SELECT * FROM auto_memo_job WHERE id >= :firstId AND state = 'DONE' " +
+        "AND instr(result_json, :receiptMarker) > 0 ORDER BY id")
+    suspend fun recentJobsWithReview(firstId: Long, receiptMarker: String): List<AutoMemoJobEntity>
+
+    @Query("SELECT * FROM auto_memo_job WHERE id >= :firstId AND state = 'DONE' " +
+        "AND instr(result_json, :receiptMarker) > 0 ORDER BY id DESC LIMIT :limit")
+    suspend fun reviewInboxJobHeads(firstId: Long, receiptMarker: String, limit: Int): List<AutoMemoJobEntity>
+
+    @Query("UPDATE auto_memo_job SET result_json = :next WHERE id = :id AND state = 'DONE' AND result_json = :before")
+    suspend fun updateReviewReceipt(id: Long, before: String, next: String): Int
+
     // ---- agent_run ----
     @Insert
     suspend fun insertRun(run: AgentRunEntity): Long

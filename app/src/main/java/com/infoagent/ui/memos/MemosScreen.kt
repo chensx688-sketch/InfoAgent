@@ -197,6 +197,11 @@ fun MemosScreen(vm: MemosViewModel = viewModel(), onOwnHeader: (Boolean) -> Unit
                             }) { Text(name) }
                         }
                     }
+                    if (aiOnly) {
+                        LiquidTextButton(onClick = { AiBatchReviewActivity.openInbox(editorContext) }) {
+                            Text("待核对的 AI 批次")
+                        }
+                    }
                 }
             }
             if (visibleKind == "ALL" || aiOnly || visibleKind == "DAILY") {

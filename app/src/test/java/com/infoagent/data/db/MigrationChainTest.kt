@@ -142,6 +142,14 @@ class MigrationChainTest {
                         arrayOf("brief-vote-v1:" + DedupKeys.contentHash("4:旧库建议依据")),
                     )
                 }
+                if (version == 24) {
+                    raw.execSQL("INSERT INTO memo_item(id,kind,text,sort_order,done,cycle_date,origin,created_at,updated_at,assigned_time,ai_origin_proof) " +
+                        "VALUES(92,'TEMP','kept task',1,0,'2026-12-19','MANUAL',1,1,99,1)")
+                    raw.execSQL("INSERT INTO reminder(id,kind,memo_id,title,fire_at,fired,fired_at) " +
+                        "VALUES(93,'MEMO_TRACKED',92,'kept task',99,1,100)")
+                    raw.execSQL("INSERT INTO wechat_message(id,peer_id,peer_name,sender,direction,msg_type,content,ts,first_ts,last_ts,source,app_source,dedup_key,recalled,archived,flagged) " +
+                        "VALUES(94,'old','old','synthetic','IN','text','kept capture',1,1,1,'notification','qq','v24-test',0,0,0)")
+                }
                 raw.version = version
             } finally {
                 raw.close()
@@ -157,6 +165,13 @@ class MigrationChainTest {
                 val tables = mutableSetOf<String>()
                 db.query("SELECT name FROM sqlite_master WHERE type='table'").use { c ->
                     while (c.moveToNext()) tables.add(c.getString(0))
+                }
+                if (version == 24) {
+                    db.query("SELECT r.tap_token,m.text,r.fired,w.content FROM reminder r JOIN memo_item m ON r.memo_id=m.id " +
+                        "JOIN wechat_message w ON w.id=94 WHERE r.id=93").use {
+                        assertTrue(it.moveToFirst()); assertTrue(it.isNull(0)); assertEquals("kept task",it.getString(1))
+                        assertEquals(1L,it.getLong(2)); assertEquals("kept capture",it.getString(3))
+                    }
                 }
                 assertTrue("v$version 迁移后缺 brief_slice", "brief_slice" in tables)
                 assertTrue("v$version 迁移后缺 memory_fact", "memory_fact" in tables)

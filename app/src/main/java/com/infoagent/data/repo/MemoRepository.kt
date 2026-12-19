@@ -161,6 +161,8 @@ class MemoRepository(private val db: InfoAgentDatabase) {
                 .put("created_at", item.createdAt)
                 .put("updated_at", item.updatedAt),
         )
+        // This must commit with removal, not wait for the UI's later AlarmManager cleanup.
+        db.scheduleDao().retireTrackedOccurrence(id)
         dao.delete(id)
         true
     }
@@ -225,6 +227,7 @@ class MemoRepository(private val db: InfoAgentDatabase) {
                 val localTime = java.time.Instant.ofEpochMilli(millis).atZone(DayBoundary.zone).toLocalTime()
                 java.time.LocalDate.parse(today).atTime(localTime).atZone(DayBoundary.zone).toInstant().toEpochMilli()
             }
+            db.scheduleDao().retireTrackedOccurrence(m.id)
             dao.rolloverDaily(m.id, today, nextTime, now)
             archived++
         }
@@ -242,6 +245,7 @@ class MemoRepository(private val db: InfoAgentDatabase) {
                     sourceConv = m.sourceConv,
                 ),
             )
+            db.scheduleDao().retireTrackedOccurrence(m.id)
             dao.delete(m.id)
             archived++
         }

@@ -136,6 +136,7 @@ class ImportService(private val db: InfoAgentDatabase) {
         var imported = 0
         var skipped = 0
         val messageIdMap = mutableMapOf<Long, Long>()
+        val addedReviewSources = mutableSetOf<Long>()
         val inaccessibleAttachmentOwners = mutableSetOf<Long>()
         rows("wechat_message").forEach { r ->
             val dedup = r.optString("dedup_key")
@@ -180,6 +181,7 @@ class ImportService(private val db: InfoAgentDatabase) {
                     ),
                 )
                 messageIdMap[oldId] = newId
+                addedReviewSources.add(newId)
                 val peer = r.optString("peer_id")
                 if (peer in privatePeers) sqldb.execSQL(
                     "UPDATE conversation SET last_ts=MAX(COALESCE(last_ts,0),?) WHERE peer_id=?",
@@ -231,6 +233,7 @@ class ImportService(private val db: InfoAgentDatabase) {
 
         // 3) 备忘族
         var memoCount = 0
+        val changedReviewMemos = mutableSetOf<Long>()
         rows("repeat_rule").forEach { r ->
             sqldb.insertPreserving(
                 "repeat_rule", "id,memo_text,freq,weekdays,active,created_at",
@@ -251,8 +254,10 @@ class ImportService(private val db: InfoAgentDatabase) {
                 ),
                 localOnly = setOf("ai_origin_proof"),
             )
-            if (inserted) memoCount++
-            else if (com.infoagent.data.db.MemoAiOrigin.fromBackup(r.optInt("ai_origin_proof")) ==
+            if (inserted) {
+                memoCount++
+                changedReviewMemos.add(r.optLong("id"))
+            } else if (com.infoagent.data.db.MemoAiOrigin.fromBackup(r.optInt("ai_origin_proof")) ==
                 com.infoagent.data.db.MemoAiOrigin.BRIEF) {
                 sqldb.execSQL("UPDATE memo_item SET ai_origin_proof=? WHERE id=?",
                     arrayOf(com.infoagent.data.db.MemoAiOrigin.BRIEF, r.optLong("id")))
@@ -262,9 +267,13 @@ class ImportService(private val db: InfoAgentDatabase) {
             val oldMsg = r.optLong("msg_id")
             val newMsg = messageIdMap[oldMsg]
             if (newMsg != null) {
-                sqldb.insertPreserving("memo_source", "memo_id,msg_id", arrayOf(r.optLong("memo_id"), newMsg))
+                val memoId = r.optLong("memo_id")
+                if (sqldb.insertPreserving("memo_source", "memo_id,msg_id", arrayOf(memoId, newMsg))) {
+                    changedReviewMemos.add(memoId)
+                }
             }
         }
+        com.infoagent.data.repo.ExactAutoMemoReview(db).retireRestored(changedReviewMemos, addedReviewSources)
         rows("memo_archive").forEach { r ->
             sqldb.insertPreserving(
                 "memo_archive", "id,memo_id,archived_date,text,done,origin,source_conv",
@@ -295,6 +304,9 @@ class ImportService(private val db: InfoAgentDatabase) {
             )
         }
         rows("reminder").forEach { r ->
+            // Local pending shelf state is not portable consent. Future entries can
+            // be armed afresh from their restored memo; never replay this old occurrence.
+            if (r.optString("kind") == "MEMO_TRACKED") return@forEach
             sqldb.insertPreserving(
                 "reminder", "id,kind,memo_id,run_id,title,fire_at,fired,fired_at",
                 arrayOf(

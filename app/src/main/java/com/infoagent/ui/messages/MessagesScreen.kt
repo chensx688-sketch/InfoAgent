@@ -728,14 +728,9 @@ private fun CaptureStatusCard(
     val title = when {
         rebinding -> "正在连接通知监听"
         connected -> "采集正常"
-        else -> "监听已断开"
+        else -> "监听未连接"
     }
-    val subtitle = when {
-        rebinding -> null
-        message != null -> message
-        connected -> null
-        else -> "后台监听被系统回收了，点「立即重连」通常能恢复。"
-    }
+    val subtitle = captureStatusSubtitle(connected, rebinding, message)
 
     if (normal && !details) {
         // 一切正常：只留一行玻璃细条，把首屏让给会话列表
@@ -811,7 +806,7 @@ private fun CaptureStatusCard(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 com.infoagent.ui.design.TintedPill(
-                    text = if (rebinding) "正在启动…" else if (keepAlive) "停止保活" else "启动后台采集",
+                    text = if (keepAlive) "关闭自动重连" else "开启自动重连",
                     onClick = { if (keepAlive) onStopKeepAlive() else onStartCapture() },
                 )
                 if (!connected) com.infoagent.ui.design.TintedPill(
@@ -822,6 +817,13 @@ private fun CaptureStatusCard(
         }
     }
 }
+internal fun captureStatusSubtitle(connected: Boolean, rebinding: Boolean, message: String?): String? = when {
+    rebinding -> null
+    message != null -> message
+    connected -> null
+    else -> "系统尚未连接通知监听。可以点「立即重连」，或检查系统里的通知使用权。"
+}
+
 @Composable
 private fun EmptyConversations(
     capture: CaptureUiState,

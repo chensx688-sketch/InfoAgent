@@ -55,6 +55,8 @@ private suspend fun deliverReminderLocked(app: Context, id: Long, generation: Lo
     if (keyTimeChannel(app) != ReminderChannel.PERMITTED) return
     val dao = db.scheduleDao()
     val now = System.currentTimeMillis()
+    val initial = dao.reminder(id) ?: return
+    if (initial.kind == "MEMO_TRACKED" && !ReminderAttention.isDeliveryFresh(initial.fireAt, now)) return
     if (dao.claimReminder(id, now) == 0) return
     try {
         val reminder = dao.reminder(id) ?: return
@@ -66,9 +68,28 @@ private suspend fun deliverReminderLocked(app: Context, id: Long, generation: Lo
             dao.releaseReminder(id, now)
             return
         }
+        val tracked = reminder.kind == "MEMO_TRACKED"
+        if (tracked) {
+            val ticket = TrackedTap.issue(db, id, now) ?: run {
+                dao.releaseReminder(id, now)
+                return
+            }
+            builder.setContentTitle("待办到点")
+                .setContentText("点开查看这条待办")
+                .setVisibility(Notification.VISIBILITY_PRIVATE)
+                .setAutoCancel(false)
+                .setContentIntent(ticket.open(app))
+        }
         val notification = builder.build()
         if (!dao.stillOwnsReminderClaim(id, now)) return
-        if (testSend == null) manager.notify(notificationId, notification)
+        if (tracked && !ReminderAttention.isDeliveryFresh(reminder.fireAt, System.currentTimeMillis())) {
+            dao.releaseReminder(id, now)
+            return
+        }
+        if (testSend == null) {
+            if (tracked) manager.notify(ReminderAttention.SYSTEM_TAG, notificationId, notification)
+            else manager.notify(notificationId, notification)
+        }
         else testSend(notificationId, notification)
     } catch (_: SecurityException) {
         // Permission can be revoked after both channel checks and before the system call.

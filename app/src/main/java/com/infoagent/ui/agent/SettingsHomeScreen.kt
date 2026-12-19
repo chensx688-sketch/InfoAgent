@@ -227,7 +227,10 @@ fun SettingsHomeScreen(
                     confirmClear = false
                     scope.launch {
                         try {
-                            StoredContentClear.run(InfoAgentDatabase.get(context)) {
+                            StoredContentClear.run(
+                                InfoAgentDatabase.get(context),
+                                clearTrackedNotifications = { com.infoagent.remind.ReminderAttention.cancel(context, it) },
+                            ) {
                                 com.infoagent.capture.NotifyCaptureService.clearStoredSummary(context)
                             }
                             runCatching { com.infoagent.remind.BriefingScheduler.wake(context.applicationContext) }

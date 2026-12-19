@@ -73,6 +73,13 @@ class TodayViewModel(app: Application) : AndroidViewModel(app) {
         true
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
+    internal val pendingReminders = combine(db.scheduleDao().observeTrackedMemoAttention(), clock) { rows, now ->
+        rows.filter { it.isDueAt(now) }
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    internal suspend fun finishPending(row: com.infoagent.data.db.MemoAttentionRow): Boolean =
+        kotlinx.coroutines.withContext(Dispatchers.IO) { ReminderScheduler.completeAttention(getApplication(), row) }
+
     suspend fun original(id: Long) = RefFocusBuilder.load(messages, listOf(id))
 
     suspend fun setDone(item: AgendaItem, done: Boolean) {

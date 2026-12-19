@@ -4,6 +4,7 @@ import android.app.ActivityManager
 import android.app.NotificationManager
 import android.content.Context
 import android.os.Build
+import android.util.Log
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -13,8 +14,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.room.InvalidationTracker
 import com.infoagent.capture.NotificationAccess
 import com.infoagent.capture.NotifyCaptureService
 import com.infoagent.data.db.InfoAgentDatabase
@@ -27,6 +30,15 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.withContext
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -215,33 +227,97 @@ private fun BriefHealthRecord(entry: BriefHealthEntry) {
 internal fun ScheduledBriefHealthSection(context: Context, configurationChanged: Int, onOpenSection: ((String) -> Unit)? = null) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     var refresh by remember { mutableIntStateOf(0) }
-    var health by remember { mutableStateOf<BriefHealthUi?>(null) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var health by remember(context, lifecycle, configurationChanged, refresh) { mutableStateOf<BriefHealthUi?>(null) }
     LaunchedEffect(context, lifecycle, configurationChanged, refresh) {
-        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            health = readBriefHealth(context)
-        }
+        lifecycle.collectBriefHealthWhileStarted(context) { health = it }
     }
     BriefHealthCard(health, expanded, { expanded = !expanded }, { ++refresh }, onOpenSection)
 }
 
-private suspend fun readBriefHealth(context: Context): BriefHealthUi {
-    // Read current settings and platform facts without touching any capture/work/notification action.
-    val allowed = NotificationManagerCompat.from(context).areNotificationsEnabled()
-    val manager = context.getSystemService(NotificationManager::class.java)
-    val channel = manager?.getNotificationChannel(NotificationChannels.BRIEFING)
-    val alert = when {
-        !allowed -> BriefAlertSetting.Disabled
-        channel == null -> BriefAlertSetting.Unknown
-        channel.importance == NotificationManager.IMPORTANCE_NONE -> BriefAlertSetting.ChannelBlocked
-        else -> BriefAlertSetting.Enabled
+@OptIn(ExperimentalCoroutinesApi::class)
+internal suspend fun Lifecycle.collectBriefHealthWhileStarted(
+    context: Context,
+    database: () -> InfoAgentDatabase = { InfoAgentDatabase.get(context.applicationContext) },
+    render: (BriefHealthUi?) -> Unit,
+) {
+    repeatOnLifecycle(Lifecycle.State.STARTED) {
+        try {
+            // Room observes persisted scheduling evidence; resuming rechecks permissions
+            // independently, even without a database write.
+            merge(briefHealthRoomChanges(database), briefHealthResumes())
+                .conflate()
+                .map { readBriefHealth(context, database) }
+                .distinctUntilChanged()
+                .collect { render(it) }
+        } finally {
+            // Completion of the old repeat block precedes any subsequent STARTED block.
+            render(null)
+        }
+    }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+private fun Lifecycle.briefHealthResumes() = callbackFlow {
+    val lifecycle = this@briefHealthResumes
+    var registering = true
+    val observer = LifecycleEventObserver { _, event ->
+        // The Room subscription already schedules the first read. addObserver may
+        // synchronously replay ON_RESUME while catching up to the current state.
+        if (!registering && event == Lifecycle.Event.ON_RESUME) trySend(Unit)
+    }
+    lifecycle.addObserver(observer)
+    registering = false
+    awaitClose { lifecycle.removeObserver(observer) }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+private fun briefHealthRoomChanges(database: () -> InfoAgentDatabase) = callbackFlow {
+    val tracker = database().invalidationTracker
+    val observer = object : InvalidationTracker.Observer("scheduled_run", "stored_content_epoch") {
+        override fun onInvalidated(tables: Set<String>) { trySend(Unit) }
+    }
+    tracker.addObserver(observer)
+    // Read after registration so a commit during first rendering cannot be lost.
+    trySend(Unit)
+    awaitClose { tracker.removeObserver(observer) }
+}.flowOn(Dispatchers.IO).catch { error ->
+    if (error is CancellationException) throw error
+    // Still allow the normal read/failure state, on-resume reads and explicit reload.
+    Log.w("ScheduledBriefHealth", "无法监听本机档期变化", error)
+    emit(Unit)
+}
+
+private suspend fun readBriefHealth(
+    context: Context, database: () -> InfoAgentDatabase,
+): BriefHealthUi = withContext(Dispatchers.IO) {
+    // Read current settings and platform facts without triggering capture, work, or notification actions.
+    val alert = try {
+        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) {
+            BriefAlertSetting.Disabled
+        } else {
+            val manager = context.getSystemService(NotificationManager::class.java)
+            val channel = manager?.getNotificationChannel(NotificationChannels.BRIEFING)
+            when {
+                channel == null -> BriefAlertSetting.Unknown
+                channel.importance == NotificationManager.IMPORTANCE_NONE -> BriefAlertSetting.ChannelBlocked
+                else -> BriefAlertSetting.Enabled
+            }
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w("ScheduledBriefHealth", "无法核对系统简报通知状态", e)
+        BriefAlertSetting.Unknown
     }
     val capture = when {
         !NotificationAccess.isGranted(context) -> BriefCaptureSetting.Denied
         NotifyCaptureService.isConnected -> BriefCaptureSetting.Connected
         else -> BriefCaptureSetting.NotConnected
     }
-    val restricted = if (Build.VERSION.SDK_INT >= 28) context.getSystemService(ActivityManager::class.java)?.isBackgroundRestricted else null
+    val restricted = if (Build.VERSION.SDK_INT >= 28) runCatching {
+        context.getSystemService(ActivityManager::class.java)?.isBackgroundRestricted
+    }.getOrNull() else null
     val memo = readReminderPermissions(context)
     val basic = BriefHealthUi(
         alert = alert,
@@ -250,29 +326,27 @@ private suspend fun readBriefHealth(context: Context): BriefHealthUi {
         capture = capture,
         backgroundRestricted = restricted,
     )
-    return try {
-        withContext(Dispatchers.IO) {
-            val now = System.currentTimeMillis()
-            val snapshot = BriefingScheduler.snapshot(context)
-            val health = BriefDurablePlanStore.health(InfoAgentDatabase.get(context), snapshot, now)
-            fun entryFor(record: BriefDurablePlanStore.SlotHealth) =
-                BriefHealthEntry(
-                    windowLabel = record.slot.label,
-                    scheduledLabel = record.expectedAt?.let { briefHealthTime(it, now, snapshot.zone) }
-                        ?: "%02d:%02d".format(record.slot.hour, record.slot.minute),
-                    phase = briefHealthPhase(record.phase),
-                    completionLabel = record.completedAt?.let { briefHealthTime(it, now, snapshot.zone) },
-                )
-            val recent = health.slots.map(::entryFor)
-            val localNow = Instant.ofEpochMilli(now).atZone(snapshot.zone)
-            val next = health.nextPlanAt?.let { at ->
-                val label = snapshot.slots.firstOrNull { slot ->
-                    BriefingScheduler.nextTrigger(localNow, slot.hour, slot.minute).toInstant().toEpochMilli() == at
-                }?.label.orEmpty()
-                BriefHealthEntry(label, briefHealthTime(at, now, snapshot.zone), BriefHealthPhase.Planned)
-            }
-            basic.copy(next = next, recent = recent, lastMissed = health.lastMissed?.let(::entryFor), scheduledPaused = !snapshot.enabled)
+    try {
+        val now = System.currentTimeMillis()
+        val snapshot = BriefingScheduler.snapshot(context)
+        val health = BriefDurablePlanStore.health(database(), snapshot, now)
+        fun entryFor(record: BriefDurablePlanStore.SlotHealth) =
+            BriefHealthEntry(
+                windowLabel = record.slot.label,
+                scheduledLabel = record.expectedAt?.let { briefHealthTime(it, now, snapshot.zone) }
+                    ?: "%02d:%02d".format(record.slot.hour, record.slot.minute),
+                phase = briefHealthPhase(record.phase),
+                completionLabel = record.completedAt?.let { briefHealthTime(it, now, snapshot.zone) },
+            )
+        val recent = health.slots.map(::entryFor)
+        val localNow = Instant.ofEpochMilli(now).atZone(snapshot.zone)
+        val next = health.nextPlanAt?.let { at ->
+            val label = snapshot.slots.firstOrNull { slot ->
+                BriefingScheduler.nextTrigger(localNow, slot.hour, slot.minute).toInstant().toEpochMilli() == at
+            }?.label.orEmpty()
+            BriefHealthEntry(label, briefHealthTime(at, now, snapshot.zone), BriefHealthPhase.Planned)
         }
+        basic.copy(next = next, recent = recent, lastMissed = health.lastMissed?.let(::entryFor), scheduledPaused = !snapshot.enabled)
     } catch (e: CancellationException) {
         throw e
     } catch (_: Exception) {

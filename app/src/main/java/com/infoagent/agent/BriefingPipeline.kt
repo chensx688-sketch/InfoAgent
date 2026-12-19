@@ -339,9 +339,10 @@ class BriefingPipeline(
         historicalUpperBoundTs: Long? = null,
         /** Scheduled content can belong to an older day; real model calls still use today's quota. */
         scheduledBizDate: String? = null,
+        onFirstModelBody: (() -> Unit)? = null,
     ): SliceRun = try {
         StoredContentEpoch.scoped(db) {
-            generateSliceInGeneration(trigger, force, retryOf, historicalUpperBoundTs, scheduledBizDate)
+            generateSliceInGeneration(trigger, force, retryOf, historicalUpperBoundTs, scheduledBizDate, onFirstModelBody)
         }
     } catch (_: StoredContentEpoch.Changed) {
         SliceRun(
@@ -358,6 +359,7 @@ class BriefingPipeline(
 
     private suspend fun generateSliceInGeneration(
         trigger: String, force: Boolean, retryOf: Long?, historicalUpperBoundTs: Long?, scheduledBizDate: String?,
+        onFirstModelBody: (() -> Unit)?,
     ): SliceRun = withContext(Dispatchers.Default) {
         val original = retryOf?.let { db.briefSliceDao().byId(it) }
         if (retryOf != null && original == null) {
@@ -659,7 +661,7 @@ class BriefingPipeline(
                 "SKIPPED", null, null, 0, 0, 0, "有暂存消息的来源或权限发生变化，本次未发送", true, 0,
             )
         }
-        val delivery = WireBodyDelivery()
+        val delivery = WireBodyDelivery(onFirstModelBody)
         val result = try {
             val started = clock()
             StoredContentEpoch.ensure(db)

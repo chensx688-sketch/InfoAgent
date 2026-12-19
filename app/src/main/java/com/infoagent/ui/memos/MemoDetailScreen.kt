@@ -56,13 +56,12 @@ internal fun MemoDetailScreen(target: String, id: Long, onMemos: () -> Unit) {
     val repo = remember(db) { MemoRepository(db) }
     val scope = rememberCoroutineScope()
     val dock = LocalDockInset.current
-    // Once a specific reminder resolves once, keep following that memo even after editing its reminder.
-    var resolvedMemoId by rememberSaveable(target, id) { mutableStateOf<Long?>(id.takeIf { target == "item" && it > 0L }) }
     var readFailed by remember(target, id) { mutableStateOf(false) }
-    val observed = remember(dao, target, id, resolvedMemoId) {
+    val observed = remember(dao, target, id) {
         when {
             target == "brief" && id > 0L -> db.briefMemoLinkDao().observeTarget(id)
-            resolvedMemoId != null -> dao.observeExactMemo(requireNotNull(resolvedMemoId))
+            target == "item" && id > 0L -> dao.observeExactMemo(id)
+            // Keep resolving the current ordinary relation; never promote it to a bare memo ID.
             target == "reminder" && id > 0L -> dao.observeMemoForReminder(id)
             else -> flowOf(emptyList())
         }
@@ -77,11 +76,12 @@ internal fun MemoDetailScreen(target: String, id: Long, onMemos: () -> Unit) {
     var edit by remember { mutableStateOf<MemoItemEntity?>(null) }
     var focus by remember { mutableStateOf<RefFocus?>(null) }
     var feedback by remember { mutableStateOf<String?>(null) }
+    // A success receipt carries only status text, never a memo ID or a fallback link.
+    var legacySaved by rememberSaveable(target, id) { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var canShowSource by remember(memo?.id) { mutableStateOf(false) }
     LaunchedEffect(memo?.id) {
         val item = memo ?: return@LaunchedEffect
-        if (target == "reminder" && resolvedMemoId == null) resolvedMemoId = item.id
         canShowSource = item.sourceMsgId != null || try {
             dao.sourcesOfMemo(item.id).isNotEmpty()
         } catch (e: CancellationException) {
@@ -97,9 +97,15 @@ internal fun MemoDetailScreen(target: String, id: Long, onMemos: () -> Unit) {
         scope.launch {
             try {
                 val now = maxOf(System.currentTimeMillis(), memo.updatedAt + 1)
-                val affected = if (target != "brief") write(now) else db.withTransaction {
-                    // A stale editor cannot write to an unrelated restored memo with the same ID.
-                    if (db.briefMemoLinkDao().forMemo(memo.id)?.id != id) 0 else write(now)
+                val affected = when (target) {
+                    "brief" -> db.withTransaction {
+                        // A stale editor cannot write to an unrelated restored memo with the same ID.
+                        if (db.briefMemoLinkDao().forMemo(memo.id)?.id != id) 0 else write(now)
+                    }
+                    "reminder" -> db.withTransaction {
+                        if (dao.memoForLegacyReminder(id) != memo) 0 else write(now)
+                    }
+                    else -> write(now)
                 }
                 if (affected != 1) {
                     feedback = "这条待办已变化，请返回详情确认后再操作"
@@ -107,11 +113,18 @@ internal fun MemoDetailScreen(target: String, id: Long, onMemos: () -> Unit) {
                 }
                 if (changingText) edit = null
                 feedback = try {
-                    ReminderScheduler.sync(app, memo.id)
+                    val currentReminder = ReminderScheduler.sync(app, memo.id)
+                    val message = when {
+                        changingText -> "待办已保存"
+                        memo.done == 0L -> "待办已完成"
+                        else -> "已恢复为未完成"
+                    }
+                    if (target == "reminder" && currentReminder != id) legacySaved = message
                     if (changingText) "已保存" else "状态已更新"
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
+                    if (target == "reminder") legacySaved = "待办已更新，提醒未同步"
                     "待办已更新，提醒未同步，请核对提醒设置"
                 }
             } catch (e: CancellationException) {
@@ -135,8 +148,15 @@ internal fun MemoDetailScreen(target: String, id: Long, onMemos: () -> Unit) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
         .padding(start = 20.dp, end = 20.dp, bottom = dock + 20.dp).testTag("exact-memo-detail"),
         verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        if (memo == null) {
-            if (readFailed) WorkspaceMessage("没能读取待办", "请返回重试。")
+        val completed = legacySaved
+        if (target == "reminder" && completed != null) {
+            // Once completing or moving supersedes the old schedule, show what happened instead
+            // of redirecting to an ID that might now refer to a different task.
+            WorkspaceMessage(completed, "可返回全部备忘查看。",
+                actionLabel = "查看全部备忘", onAction = onMemos)
+        } else if (memo == null) {
+            if (target == "reminder" && busy) WorkspaceMessage("正在保存待办", "正在同步提醒。")
+            else if (readFailed) WorkspaceMessage("没能读取待办", "请返回重试。")
             else if (rows == null) WorkspaceMessage("正在读取待办", "正在查找这条待办。")
             else WorkspaceMessage("找不到这条待办", "它可能已删除、归档，或这条提醒已失效。",
                 actionLabel = "查看全部备忘", onAction = onMemos)
@@ -177,7 +197,7 @@ internal fun MemoDetailScreen(target: String, id: Long, onMemos: () -> Unit) {
                 }) { Text("查看原话") }
             }
         }
-        feedback?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+        if (completed == null) feedback?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
     }
     edit?.let { draft ->
         var lead by remember(draft.id, draft.updatedAt) {

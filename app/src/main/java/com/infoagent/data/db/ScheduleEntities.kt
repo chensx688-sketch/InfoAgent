@@ -29,7 +29,12 @@ data class ReminderEntity(
     @ColumnInfo(name = "fire_at") val fireAt: Long,
     @ColumnInfo(name = "fired") val fired: Long = 0,
     @ColumnInfo(name = "fired_at") val firedAt: Long? = null,
+    // Local to this exact delivery; never included in backup/import or notification text.
+    @ColumnInfo(name = "tap_token") val tapToken: String? = null,
 )
+
+/** Preserve only the old occurrence ID for platform cleanup; no pending or delivered claim. */
+internal const val RETIRED_TRACKED_REMINDER = 2L
 
 // 全局 Agent 串行锁（§10：执行中每 2 分钟续租；看门狗只清租约过期且心跳停的）
 @Entity(tableName = "agent_lock")
@@ -46,3 +51,9 @@ data class NotificationIdMapEntity(
     @PrimaryKey @ColumnInfo(name = "entity_key") val entityKey: String,
     @ColumnInfo(name = "id") val id: Long,
 )
+
+/** One local occurrence; imported alarms do not get this designation. */
+data class MemoAttentionRow(val reminderId: Long, val memoId: Long, val title: String, val createdAt: Long,
+    val updatedAt: Long, val fireAt: Long, val claimedAt: Long?, val epoch: Long) {
+    fun isDueAt(now: Long): Boolean = fireAt > 0L && (fireAt <= now || claimedAt?.let { it >= fireAt } == true)
+}

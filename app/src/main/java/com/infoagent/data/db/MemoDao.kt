@@ -32,8 +32,11 @@ interface MemoDao {
     @Query("SELECT * FROM memo_item WHERE id = :id")
     fun observeExactMemo(id: Long): Flow<List<MemoItemEntity>>
 
-    @Query("SELECT m.* FROM memo_item m JOIN reminder r ON r.memo_id = m.id WHERE r.id = :reminderId AND r.kind = 'MEMO'")
+    @Query(ORDINARY_MEMO_REMINDER_SQL)
     fun observeMemoForReminder(reminderId: Long): Flow<List<MemoItemEntity>>
+
+    @Query(ORDINARY_MEMO_REMINDER_SQL)
+    suspend fun memoForLegacyReminder(reminderId: Long): MemoItemEntity?
 
     @Query("UPDATE memo_item SET text = :text, assigned_time = :time, reminder_lead_minutes = COALESCE(:lead, reminder_lead_minutes), updated_at = :now " +
         "WHERE id = :id AND updated_at = :expectedUpdatedAt")
@@ -94,6 +97,7 @@ interface MemoDao {
     @Query(
         "SELECT id FROM memo_item m WHERE done = 0 AND reminder_lead_minutes IN (0,15) AND assigned_time - reminder_lead_minutes * 60000 > :now " +
             "AND m.origin != 'AI' AND NOT EXISTS (SELECT 1 FROM reminder r WHERE r.memo_id = m.id " +
+            "AND (r.kind <> 'MEMO_TRACKED' OR r.fired <> $RETIRED_TRACKED_REMINDER) " +
             "AND r.fire_at = m.assigned_time - m.reminder_lead_minutes * 60000)",
     )
     suspend fun missingReminders(now: Long): List<Long>
@@ -120,6 +124,19 @@ interface MemoDao {
             "ORDER BY created_at DESC, id DESC LIMIT :limit",
     )
     fun observeOpenAiMessageMemos(limit: Int): Flow<List<MemoItemEntity>>
+
+    @Query("SELECT * FROM memo_item WHERE id IN (:ids) AND origin = 'AI' AND done = 0 ORDER BY id")
+    suspend fun pendingAutoMemoReview(ids: List<Long>): List<MemoItemEntity>
+
+    @Query("""
+        SELECT m.id AS memoId, m.created_at AS memoCreatedAt, s.msg_id AS messageId, w.app_source AS appSource,
+               w.peer_id AS peerId, w.dedup_key AS dedupKey, w.source AS captureSource,
+               w.ts AS sentAt, w.recalled AS recalled
+        FROM memo_item m JOIN memo_source s ON s.memo_id = m.id
+        LEFT JOIN wechat_message w ON w.id = s.msg_id
+        WHERE m.id IN (:ids) AND m.origin = 'AI' AND m.done = 0 ORDER BY m.id, s.msg_id
+    """)
+    suspend fun autoMemoReviewSources(ids: List<Long>): List<AutoMemoReviewSource>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSource(source: MemoSourceEntity)
@@ -165,3 +182,20 @@ interface MemoDao {
     @Query("SELECT * FROM repeat_rule WHERE active = 1")
     fun observeRepeatRules(): Flow<List<RepeatRuleEntity>>
 }
+
+
+data class AutoMemoReviewSource(
+    val memoId: Long,
+    val memoCreatedAt: Long,
+    val messageId: Long,
+    val appSource: String?,
+    val peerId: String?,
+    val dedupKey: String?,
+    val captureSource: String?,
+    val sentAt: Long?,
+    val recalled: Long?,
+)
+
+// The legacy numeric route is used only by ordinary MEMO cards, never a tracked receipt.
+private const val ORDINARY_MEMO_REMINDER_SQL =
+    "SELECT m.* FROM memo_item m JOIN reminder r ON r.memo_id = m.id WHERE r.id = :reminderId AND r.kind = 'MEMO'"

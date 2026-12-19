@@ -10,7 +10,13 @@ import android.os.Build
 import androidx.room.withTransaction
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
+import com.infoagent.data.db.MemoAiOrigin
+import com.infoagent.data.db.MemoAttentionRow
 import kotlinx.coroutines.sync.withLock
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
@@ -18,6 +24,7 @@ import androidx.work.WorkManager
 import androidx.work.workDataOf
 import com.infoagent.data.db.InfoAgentDatabase
 import com.infoagent.data.db.ReminderEntity
+import com.infoagent.data.db.RETIRED_TRACKED_REMINDER
 import com.infoagent.data.db.MemoScheduleTime
 import java.util.concurrent.TimeUnit
 
@@ -48,6 +55,33 @@ object ReminderScheduler {
     }
 
     suspend fun sync(context: Context, memoId: Long): Long? = mutate { replace(context, memoId) }
+
+    /** Mark only the precise current reminder row complete, then retract its owned Android card. */
+    internal suspend fun completeAttention(context: Context, expected: MemoAttentionRow,
+        tapToken: String? = null, now: () -> Long = System::currentTimeMillis): Boolean = mutate {
+        val db = InfoAgentDatabase.get(context)
+        val dao = db.scheduleDao()
+        val caller = currentCoroutineContext()[Job]
+        withContext(NonCancellable) {
+            val cleaned = db.withTransaction {
+                val actual = dao.trackedMemoAttention(expected.reminderId)
+                    ?.takeIf { it.copy(claimedAt = expected.claimedAt) == expected } ?: return@withTransaction null
+                if (tapToken != null && dao.trackedTap(expected.reminderId, tapToken, expected.epoch, expected.updatedAt) != actual)
+                    return@withTransaction null
+                val clock = now()
+                if (!actual.isDueAt(clock) || caller?.isActive == false) return@withTransaction null
+                val prior = dao.reminder(actual.reminderId) ?: return@withTransaction null
+                val card = dao.notificationId("reminder:${actual.reminderId}")?.toInt()
+                if (db.memoDao().finishExactMemo(actual.memoId, actual.updatedAt, 1L, clock.coerceAtLeast(actual.updatedAt)) != 1)
+                    return@withTransaction null
+                dao.deleteReminder(prior.id)
+                Triple(prior, actual.epoch, card)
+            } ?: return@withContext false
+            ReminderAttention.cancel(context, listOfNotNull(cleaned.third))
+            disarmPlatform(context, cleaned.first, cleaned.second)
+            true
+        }
+    }
 
     /** Explicit UI action. These are scheduling receipts, never delivery guarantees. */
     suspend fun confirmAiReminder(context: Context, memoId: Long): ReminderReceipt = mutate {
@@ -90,7 +124,15 @@ object ReminderScheduler {
         old to next.copy(id = dao.insertReminder(next))
     }
 
-    private fun disarm(context: Context, reminder: ReminderEntity, generation: Long) {
+    private suspend fun disarm(context: Context, reminder: ReminderEntity, generation: Long) {
+        if (reminder.kind == "MEMO_TRACKED") {
+            val n = InfoAgentDatabase.get(context).scheduleDao().notificationId("reminder:${reminder.id}")
+            ReminderAttention.cancel(context, listOfNotNull(n?.toInt()))
+        }
+        disarmPlatform(context, reminder, generation)
+    }
+
+    private fun disarmPlatform(context: Context, reminder: ReminderEntity, generation: Long) {
         runCatching { alarmIntent(context, reminder.id, generation, existingOnly = true)?.let { context.getSystemService(AlarmManager::class.java)?.cancel(it) } }
         runCatching { WorkManager.getInstance(context).cancelUniqueWork(workName(reminder.id, generation)) }
     }
@@ -102,10 +144,14 @@ object ReminderScheduler {
             val old = dao.reminderOfMemo(memoId)
             val memo = db.memoDao().byId(memoId)
             val fireAt = if (cancel) null else memo?.let(MemoScheduleTime::at)
-            if (fireAt != null && old?.fireAt == fireAt) return@withTransaction null to old
+            val retired = old != null && old.kind == "MEMO_TRACKED" && old.fired == RETIRED_TRACKED_REMINDER
+            if (fireAt != null && old?.fireAt == fireAt && !retired) return@withTransaction null to old
             dao.deleteRemindersOfMemo(memoId)
             val next = fireAt?.takeIf { it > System.currentTimeMillis() && memo?.origin != "AI" }?.let {
-                val row = ReminderEntity(kind = "MEMO", memoId = memoId, title = memo?.text.orEmpty(), fireAt = it)
+                val tracked = memo?.origin == "MANUAL" && memo.aiOriginProof == MemoAiOrigin.USER &&
+                    memo.reminderLeadMinutes == 0
+                val row = ReminderEntity(kind = if (tracked) "MEMO_TRACKED" else "MEMO",
+                    memoId = memoId, title = memo?.text.orEmpty(), fireAt = it)
                 row.copy(id = dao.insertReminder(row))
             }
             old to next
@@ -144,7 +190,11 @@ object ReminderScheduler {
         for (item in due) {
             mutate {
                 if (StoredContentEpoch.current(db) != generation || dao.reminder(item.id) != item) return@mutate
-                if (System.currentTimeMillis() - item.fireAt <= TimeUnit.MINUTES.toMillis(30)) {
+                val now = System.currentTimeMillis()
+                if (item.kind == "MEMO_TRACKED") {
+                    // A genuine overdue task can stay visible today, but never arrive hours later as a new alert.
+                    if (ReminderAttention.isDeliveryFresh(item.fireAt, now)) queue(context, item.id, 0, generation)
+                } else if (now - item.fireAt <= TimeUnit.MINUTES.toMillis(30)) {
                     queue(context, item.id, 0, generation)
                 } else {
                     dao.deleteReminder(item.id)
